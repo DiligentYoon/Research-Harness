@@ -83,18 +83,36 @@ Consequence: Codex cannot call Herdr. Lead-to-Codex delegation uses Herdr (`agen
 | `git worktree list` | 0 | Readable |
 | `$CODEX_SANDBOX_NETWORK_DISABLED` | — | `1` |
 
-`codex sandbox -c sandbox_mode="workspace-write"` (lead-side isolated re-runs, 2026-12-14):
-- cwd writable;
-- `$HOME` read-only (lead store protected);
-- `/tmp` read-only;
-- `socket.socket()` → EPERM.
+`codex sandbox` for lead-side isolated re-runs (D-014). **Corrected 2026-12-14 during step 3.3:** an earlier note recorded `/tmp` as read-only. That was wrong for workspace-write: `/tmp` and `$TMPDIR` are writable roots by default. The harness therefore always runs:
 
-In the default (read-only) mode, the cwd is also read-only. The `-c` override is marked deprecated; Phase 3 moves it to a `config.toml` profile.
+```
+codex sandbox -c sandbox_mode="workspace-write" \
+  -c sandbox_workspace_write.exclude_slash_tmp=true \
+  -c sandbox_workspace_write.exclude_tmpdir_env_var=true -- <argv>
+```
+
+With the cwd under `~/.research-harness/<project>/reruns/`, the probes (`env -i`, Python `-ISB`) give:
+
+| Probe | Without exclusions | With exclusions (harness) |
+|---|---|---|
+| Write the cwd | allowed | allowed |
+| Write `/tmp/...` | **allowed** | denied (EROFS) |
+| Write `$HOME/...`, `/var/tmp/...` | denied | denied |
+| Create `AF_INET` TCP/UDP, `AF_INET6` | EPERM | EPERM |
+| Create `AF_UNIX` | allowed | allowed |
+| Connect to the Herdr sockets (`herdr.sock`, `herdr.sock.agent`, `herdr-client.sock`), the D-Bus session bus, and the snapd session socket | — | EPERM |
+
+Other notes:
+- In the default (read-only) mode, the cwd is also read-only.
+- The `-c` override is marked deprecated.
+- Untested: device nodes (no serial or video devices on this host), read access (the sandbox can **read** most of `$HOME`, so secrets readable by the user are readable by checks; network egress is denied, but checks can write what they read into their own workdir), and abstract-namespace Unix sockets.
+- Regression fixture: F-ISO-1 (`tests/test_channel_accept.py`).
 
 The socket result is scoped: the default IPv4 TCP socket was tested; other families were not exhaustively tested.
 
 Trust boundary summary (see ARCHITECTURE §2):
-- **Codex:** writes only its cwd and `/tmp` (OS-enforced). Herdr socket and IPv4 socket creation are denied.
+- **Codex (interactive agent):** writes only its cwd and `/tmp` (OS-enforced). Herdr socket and IPv4 socket creation are denied.
+- **Lead re-runs (`codex sandbox` with exclusions):** write only the per-run workdir. IP sockets are denied and the tested Unix-socket connects are denied.
 - **Claude Code:** has no OS sandbox; permission rules are client policy. It cannot `sudo` without the human's password (`sudo -n true` → "a password is required").
 - **Root-owned paths:** writable only by the human. They hold contract approvals (`/var/lib/research-approvals/`) and the trusted checker (`/usr/local/lib/research-harness/`), both created in Phase 3 with human `sudo` (D-006).
 

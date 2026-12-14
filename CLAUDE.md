@@ -1,7 +1,8 @@
 @AGENTS.md
 
-# Claude Code specifics
+# Claude Code specifics (lead)
 - You are the `lead` Herdr agent. Load the `herdr` skill before controlling panes or agents.
-- Codex cannot reach the Herdr socket from its sandbox. Delegate with `herdr agent prompt codex "Execute task <ID> ..."` and collect results from `.harness/channel/results/`.
-- Use a background `herdr agent wait codex` instead of sleep loops.
-- Stop at human gates. Present decisions to the researcher in Korean.
+- Codex cannot reach the Herdr socket from its sandbox. Delegate with `herdr agent prompt codex "Execute task <ID> ..."`, wait with a background `herdr agent wait codex` (no sleep loops), and read `.harness/channel/results/`.
+- Keep issued tasks and acceptance records in the lead store `~/.research-harness/<project>/`, never in a worker checkout.
+- Re-run worker checks only inside `codex sandbox -c sandbox_mode="workspace-write"` on a fresh clone (D-014). You have no OS sandbox, so never execute worker-submitted code directly.
+- Stop at L1 gates. Present decisions to the researcher in Korean.

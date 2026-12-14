@@ -42,7 +42,7 @@ No project algorithms live in the shared harness (R-D9). Domain APIs live only i
 | Actor | Can write | Cannot | Evidence |
 |---|---|---|---|
 | Codex (workspace-write sandbox) | its cwd checkout, `/tmp` | `$HOME` outside cwd, `/var/tmp`, root-owned paths; Herdr socket (`PermissionDenied`); default IPv4 TCP socket creation (`EPERM`). Other socket families were not exhaustively tested. | SETUP.md probes; T004 (a–g) |
-| `codex sandbox` (workspace-write, used by the lead for acceptance re-runs) | its cwd only (`/tmp` is read-only in this mode) | `$HOME` incl. the lead store; IPv4 socket creation (`EPERM`) | 2026-12-14 probe (SETUP.md) |
+| `codex sandbox` (workspace-write **with `exclude_slash_tmp` and `exclude_tmpdir_env_var`**, used by the lead for acceptance re-runs) | its cwd only (`<store>/reruns/<task>-*`) | `$HOME` incl. the lead store; `/tmp`; IPv4/IPv6 socket creation; Unix connects to Herdr, D-Bus, and snapd (EPERM). **Reads are not restricted** | 2026-12-14 probes and F-ISO-1 (SETUP.md) |
 | Claude Code (lead) | anything the user can (no OS sandbox; permission rules are client policy only) | root-owned paths (no sudo without the human's password: `sudo -n true` → "a password is required") | 2026-12-14 host check |
 | Human | everything, incl. `sudo` | — | — |
 

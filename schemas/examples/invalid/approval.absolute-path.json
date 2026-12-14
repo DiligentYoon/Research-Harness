@@ -1,0 +1,58 @@
+{
+  "schema": "approval/1",
+  "project": "toy",
+  "contract_path": "research/CONTRACT.md",
+  "contract_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "base_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "frozen": [
+    {
+      "path": "/etc/passwd",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "path": "eval/metrics.py",
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  ],
+  "editable": [
+    "policy/"
+  ],
+  "command": {
+    "argv_template": [
+      "/usr/bin/python3",
+      "-I",
+      "-S",
+      "train.py",
+      "--seed",
+      "{seed}",
+      "--run_name",
+      "{run_id}"
+    ],
+    "slots": {
+      "seed": "[0-9]{1,6}",
+      "run_id": "R[0-9]{3,}"
+    }
+  },
+  "environment": {
+    "isaaclab": "2.3.2",
+    "torch": "2.7.0+cu128"
+  },
+  "seeds": {
+    "train": [
+      1,
+      2,
+      3
+    ],
+    "eval": [
+      101,
+      102
+    ]
+  },
+  "budget": {
+    "runs": 4,
+    "gpu_hours": 2.0
+  },
+  "expires": "2027-01-31T23:59:59+09:00",
+  "approved_by": "human",
+  "approved_at": "2026-12-14T23:00:00+09:00"
+}

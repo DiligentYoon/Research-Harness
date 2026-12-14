@@ -1,0 +1,35 @@
+{
+  "schema": "acceptance/1",
+  "task_id": "T101",
+  "task_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "result_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "target_commit": "3333333333333333333333333333333333333333",
+  "target_tree": "4444444444444444444444444444444444444444",
+  "contract_sha256": null,
+  "approval_sha256": null,
+  "evidence": [
+    {
+      "path": "tests/out.txt",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  ],
+  "reruns": [
+    {
+      "id": "unit",
+      "exit_code": 0,
+      "context": "codex-sandbox-workspace-write"
+    }
+  ],
+  "review": {
+    "result_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+    "author_families": [
+      "gpt"
+    ],
+    "reviewer_family": "claude",
+    "relation": "different-family",
+    "verdict": "approve"
+  },
+  "verdict": "rejected",
+  "reasons": [],
+  "decided_at": "2026-12-14T23:10:00+09:00"
+}

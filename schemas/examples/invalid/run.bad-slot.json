@@ -1,0 +1,35 @@
+{
+  "schema": "run/1",
+  "run_id": "R001",
+  "task_id": "T101",
+  "project": "toy",
+  "approval_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "snapshot_commit": "ffffffffffffffffffffffffffffffffffffffff",
+  "snapshot_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "argv": [
+    "/usr/bin/python3",
+    "-I",
+    "-S",
+    "train.py",
+    "--seed",
+    "1; rm -rf ~",
+    "--run_name",
+    "R001"
+  ],
+  "env": {
+    "CUDA_VISIBLE_DEVICES": ""
+  },
+  "environment": {
+    "isaaclab": "2.3.2",
+    "torch": "2.7.0+cu128"
+  },
+  "seeds": [
+    1
+  ],
+  "reservation": {
+    "runs": 1,
+    "gpu_hours": 0.5
+  },
+  "launch": null,
+  "outcome": null
+}

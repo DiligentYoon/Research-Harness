@@ -39,6 +39,8 @@ The human researcher approved the overall architecture direction and authorized 
 | D-014 | Accepted (2026-12-14) | Acceptance re-runs of worker checks execute inside `codex sandbox` (workspace-write) on a fresh clone, never with lead authority [V2]. |
 | D-015 | Accepted (2026-12-14) | The trusted path (approval, run packet, budget state, checker, wrapper) uses strict JSON and stdlib Python only [V4]. |
 | D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
+| D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
+| D-018 | Accepted (human, 2026-12-14) | Dependency decisions: analysis env stage 1 (resolve only); CPU-only PyTorch, preferring 2.7.0 parity; copy-mode skill install at 3.9. |
 
 ---
 
@@ -210,6 +212,39 @@ Agents may run unit tests and CPU-only offline checks.
   - pinned executable hashes;
   - stale acceptance rejected by digest re-binding (ARCHITECTURE §6 rule 6).
 - **Review before install:** the checker and wrapper source plus tests are presented to the human before any privileged installation.
+
+### D-017 Permission levels (human, 2026-12-14)
+These do not override sandbox, filesystem, or security restrictions.
+
+**L0: autonomous; no repeated approval.** Within the sandbox and approved scope:
+- reference study, source inspection, documentation;
+- harness source code, schemas, protocol implementation;
+- agent delegation and cross-model review;
+- stdlib unit tests and approved CPU-only verification;
+- local git commits after artifact and secret checks;
+- debugging and corrections.
+
+**L1: human approval required.**
+- dependency installation;
+- execution of unapproved third-party helper scripts;
+- changes to research objectives, metrics, seeds, or budgets;
+- simulator and GPU launches;
+- privileged installation or modification of protected components;
+- scope expansion beyond the approved architecture;
+- remote git publication or transfer.
+
+**L2: prohibited for agents.**
+- agent-executed `sudo`;
+- sandbox or approval bypass;
+- unauthorized modification of protected approval records;
+- physical robot operation;
+- disclosure of credentials or private research data;
+- unapproved experiment execution.
+
+### D-018 Dependency decisions (human, 2026-12-14)
+1. **Analysis env:** stage 1 only. Resolve the exact set (versions, sources, dependencies, install risks) without installing or creating the env.
+2. **Torch:** option (a), CPU-only PyTorch in the analysis env, preferring parity with the research torch 2.7.0. Version differences are recorded. No CUDA dependencies.
+3. **Skills:** copy-mode install at 3.9 from reviewed, pinned clones, preserving provenance, commit and file hashes, licenses, and local modifications. Skill instructions are reviewed before activation. Third-party helper execution stays separately gated.
 
 ### D-013 Privacy
 - Evidence collection redacts env-var values, CLI secret arguments, tokens, and free text matching secret patterns before writing results or manifests. This extends ENPIRE's key-based `security.py`.
