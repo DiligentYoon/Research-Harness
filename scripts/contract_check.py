@@ -356,8 +356,11 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
     a_sha = hashlib.sha256(abytes).hexdigest()
     if run["approval_sha256"] != a_sha:
         raise Reject("approval digest mismatch")
-    if trusted_uid == 0 and Path(os.path.abspath(approval_p)).parent != APPROVAL_ROOT / approval["project"]:
+    store_dir = Path(os.path.abspath(approval_p)).parent
+    if trusted_uid == 0 and store_dir != APPROVAL_ROOT / approval["project"]:
         raise Reject("approval is not in the protected approval store for its project")
+    if Path(os.path.abspath(budget_p)).parent != store_dir:
+        raise Reject("budget ledger must live beside the approval in the protected store")
     if run["project"] != approval["project"]:
         raise Reject("project mismatch")
     if parse_time(approval["expires"], "expires") <= now:
