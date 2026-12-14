@@ -37,12 +37,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import contract_check as cc  # noqa: E402
 
 
-def resolve(argv: list[str], snapshot: str, run_dir: str) -> list[str]:
+def resolve(argv: list[str], template: list[str], snapshot: str, run_dir: str) -> list[str]:
+    """Expand builtins ONLY where the approved template element declares them; slot values
+    (user-chosen) are never expanded."""
     out = []
-    for a in argv:
-        if a.startswith("{snapshot}"):
+    for a, t in zip(argv, template):
+        if t.startswith("{snapshot}") and a == t:
             a = snapshot + a[len("{snapshot}"):]
-        elif a.startswith("{run_dir}"):
+        elif t.startswith("{run_dir}") and a == t:
             a = run_dir + a[len("{run_dir}"):]
         out.append(a)
     return out
@@ -63,7 +65,7 @@ def prepare(ns, trusted_uid: int):
     if Path(snapshot) in run_dir.parents or run_dir == Path(snapshot):
         raise cc.Reject("run dir must be outside the sealed snapshot")
     os.mkdir(run_dir, 0o755)  # exclusive: one RUN, one directory, one launch
-    argv = resolve(run["argv"], snapshot, str(run_dir))
+    argv = resolve(run["argv"], spec["argv_template"], snapshot, str(run_dir))
     if not argv[0].startswith("/"):
         raise cc.Reject("resolved argv[0] must be absolute")
     user = pwd.getpwuid(os.getuid())

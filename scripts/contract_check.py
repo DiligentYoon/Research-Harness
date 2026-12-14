@@ -12,6 +12,7 @@ Never run as root. Standard library only; no config files; all inputs are argume
           reserve: RUN ID new, fits the budget -> prints exactly one budget/1 line
                    (appended by the human under flock; docs/PROTECTED_OPS.md).
           launch:  RUN reserved exactly once for this exact packet (run_sha256).
+          consume / release (+ --gpu-hours for consume): prints the finalizing line.
 Exit: 0 pass; 1 rejected (reason on stderr); 2 usage error.
 
 Trusted mode (the CLI; trusted uid 0): approval and ledger live in
@@ -95,6 +96,13 @@ def is_num(x):
 
 def milli(x) -> int:
     return int(round(x * MILLI))
+
+
+def exact_milli(x, what) -> int:
+    """Positive amount with at most milli-hour precision (no silent rounding to zero)."""
+    if not is_num(x) or x <= 0 or abs(milli(x) - x * MILLI) > 1e-6:
+        raise Reject(f"{what}: gpu_hours must be positive with at most 3 decimals")
+    return milli(x)
 
 
 def relpath(s, what="path") -> str:
@@ -371,10 +379,12 @@ def validate_approval(a):
     for k in ("train", "eval"):
         if not isinstance(a["seeds"][k], list) or not all(is_int(s) for s in a["seeds"][k]):
             raise Reject("approval: seeds must be integer lists")
+    if set(a["seeds"]["train"]) & set(a["seeds"]["eval"]):
+        raise Reject("approval: train and eval seed lists must be disjoint")
     keys(a["budget"], {"runs", "gpu_hours"}, "approval budget")
-    if not is_int(a["budget"]["runs"]) or a["budget"]["runs"] < 1 or not is_num(a["budget"]["gpu_hours"]) \
-            or a["budget"]["gpu_hours"] <= 0:
+    if not is_int(a["budget"]["runs"]) or a["budget"]["runs"] < 1:
         raise Reject("approval: budget invalid")
+    exact_milli(a["budget"]["gpu_hours"], "approval budget")
     if not isinstance(a["approved_by"], str):
         raise Reject("approval: approved_by must be a string")
     parse_time(a["expires"], "approval expires")
@@ -398,9 +408,9 @@ def validate_run(r):
     if not isinstance(r["seeds"], list) or not r["seeds"] or not all(is_int(s) for s in r["seeds"]):
         raise Reject("run: seeds must be a non-empty integer list")
     keys(r["reservation"], {"runs", "gpu_hours"}, "run reservation")
-    if not is_int(r["reservation"]["runs"]) or r["reservation"]["runs"] != 1 \
-            or not is_num(r["reservation"]["gpu_hours"]) or r["reservation"]["gpu_hours"] <= 0:
+    if not is_int(r["reservation"]["runs"]) or r["reservation"]["runs"] != 1:
         raise Reject("run: reservation must be runs=1 and positive gpu_hours")
+    exact_milli(r["reservation"]["gpu_hours"], "run reservation")
     if r["launch"] is not None or r["outcome"] is not None:
         raise Reject("run: packet already has launch/outcome (reuse)")
 
@@ -457,7 +467,7 @@ def check_argv(a, r):
 
 
 def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: Path, repo: Path,
-          trusted_uid: int = 0, now: _dt.datetime | None = None) -> dict:
+          trusted_uid: int = 0, now: _dt.datetime | None = None, actual_hours=None) -> dict:
     """Validate once from captured bytes and return the validated, immutable run spec."""
     now = now or _dt.datetime.now().astimezone()
     production = trusted_uid == 0
@@ -529,7 +539,8 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
     mine = per.get(run["run_id"], [])
     res = run["reservation"]
     cap_runs, cap_mh = approval["budget"]["runs"], milli(approval["budget"]["gpu_hours"])
-    spec = {"approval_sha256": a_sha, "run_sha256": r_sha, "run": run, "snapshot": str(snap_abs)}
+    spec = {"approval_sha256": a_sha, "run_sha256": r_sha, "run": run, "snapshot": str(snap_abs),
+            "argv_template": list(approval["command"]["argv_template"])}
     if phase == "reserve":
         if mine:
             raise Reject("reused RUN ID")
@@ -546,6 +557,17 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
         if used_runs > cap_runs or used_mh > cap_mh:
             raise Reject("ledger over budget (unresolved overage)")
         return dict(spec, ok=True, phase=phase)
+    if phase in ("consume", "release"):
+        if [e["kind"] for e in mine] != ["reserve"] or mine[0]["run_sha256"] != r_sha:
+            raise Reject("RUN is not reserved exactly once for this exact packet (or already finalized)")
+        hours = res["gpu_hours"] if phase == "release" else actual_hours
+        if phase == "consume":
+            if actual_hours is None or not is_num(actual_hours) or actual_hours < 0 \
+                    or abs(milli(actual_hours) - actual_hours * MILLI) > 1e-6:
+                raise Reject("consume needs --gpu-hours >= 0 with at most 3 decimals")
+        line = {"schema": "budget/1", "kind": phase, "run_id": run["run_id"], "approval_sha256": a_sha,
+                "run_sha256": r_sha, "runs": 1, "gpu_hours": hours, "at": now.isoformat(timespec="seconds")}
+        return dict(spec, ok=True, phase=phase, ledger_line=json.dumps(line, separators=(",", ":")))
     raise Reject(f"unknown phase {phase}")
 
 
@@ -559,7 +581,8 @@ def main(argv=None, trusted_uid: int = 0) -> int:
     for k in ("--repo", "--commit", "--dest"):
         e.add_argument(k, required=True)
     c = sub.add_parser("check")
-    c.add_argument("--phase", required=True, choices=("reserve", "launch"))
+    c.add_argument("--phase", required=True, choices=("reserve", "launch", "consume", "release"))
+    c.add_argument("--gpu-hours", type=float, help="actual GPU-hours (phase consume)")
     for k in ("--approval", "--run", "--budget", "--snapshot", "--repo"):
         c.add_argument(k, required=True)
     ns = ap.parse_args(argv)
@@ -569,11 +592,11 @@ def main(argv=None, trusted_uid: int = 0) -> int:
             print(json.dumps({"commit": ns.commit, "tree": tree, "dest": os.path.abspath(ns.dest)}))
             return 0
         out = check(ns.phase, Path(ns.approval), Path(ns.run), Path(ns.budget), Path(ns.snapshot),
-                    Path(ns.repo), trusted_uid=trusted_uid)
+                    Path(ns.repo), trusted_uid=trusted_uid, actual_hours=ns.gpu_hours)
     except (Reject, OSError, UnicodeDecodeError) as e:
         print(f"contract-check: REJECT: {e}", file=sys.stderr)
         return 1
-    if ns.phase == "reserve":
+    if ns.phase != "launch":
         print(out["ledger_line"])
     else:
         print(json.dumps({"ok": True, "run_sha256": out["run_sha256"]}), file=sys.stderr)

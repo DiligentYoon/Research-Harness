@@ -56,5 +56,24 @@
 | T007 | Inventory review | DONE: 2 B / 3 M / 1 m |
 | T008 | Inventory re-check | DONE: ready for gate |
 
+### Phase 3.1–3.10 — implementation (2026-12-14, L0 autonomous per D-017)
+| Step | State | Evidence |
+|---|---|---|
+| 3.1 schemas + fixture specs | done | `schemas/README.md`, examples validated by tests; `evals/fixtures/README.md` |
+| 3.2 AGENTS/CLAUDE final | done; fresh-session rule quiz pending (Phase 4) | `AGENTS.md`, `CLAUDE.md` |
+| 3.3 file channel v1 | done; reviewed T009 → rewrite (D-019) → T010/T011 | `scripts/channel_accept.py`, 35 tests incl. F-CH-2a–g, F-CH-3, F-ISO-1, F-ACC-1 |
+| 3.4 checker + launcher | **source ready; HUMAN GATE 1 (source review)** | `scripts/contract_check.py`, `scripts/research_launch.py`, `docs/PROTECTED_OPS.md`, F-GATE-2a/2b/2c; Codex T011: Gate-1 readiness YES |
+| 3.5 research-contract | skill + template + `draft_approval.py`; live check needs 3.4 install | |
+| 3.6 experiment-loop | skill + `exp_audit.py`, `redact.py`; **Codex T011: 2 BLOCKING + 6 MAJOR open** | next lead iteration |
+| 3.7 math-verification | skill + template; worked examples PENDING-ENV (analysis env) | |
+| 3.8 cross-model-review | skill + templates; planted-bug drill pending (Phase 4) | |
+| 3.9 vendored skills | copied from verified blobs; **not activated** (review + human approval) | `skills/vendor/`, `skills/INVENTORY.jsonl` |
+| 3.10 Isaac Lab 2.3.2 adapter template | done; F-VER-1 passing (10 CPU tests); guard matches local env | `templates/project-overlay/` |
+
+Findings during implementation:
+- `codex sandbox` workspace-write leaves `/tmp` writable by default. It is now excluded (SETUP corrected).
+- The local `isaaclab` env installs IsaacLab **and AISL-RL** in editable mode, so sealed snapshots do not cover that code (PROTECTED_OPS §4, adapter README).
+
 ### Next
-Human decisions (DEPENDENCY_INVENTORY §6), then Phase 3.1 (schemas + fixture specs; no installs needed).
+Human gate 3.4-1 (source review). Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
+

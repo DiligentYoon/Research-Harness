@@ -17,7 +17,7 @@ description: Use when running a research iteration under an approved contract, p
    - Copy the metrics and log *paths* and their sha256 into the manifest `outcome`.
    - Run `scripts/redact.py` over anything you persist (D-013).
    - Failed or crashed runs are recorded, never deleted.
-7. **Audit before any claim:** `/usr/bin/python3 -I -S -B scripts/exp_audit.py --ledger experiments/ledger.jsonl --claim claim.json`. It enforces:
+7. **Audit before any claim:** `/usr/bin/python3 -I -S -B scripts/exp_audit.py --ledger experiments/ledger.jsonl --claim claim.json --primary-metric <metric named in CONTRACT.md>`. It enforces:
    - every reserved RUN is in the denominator;
    - no selection on test data;
    - ambiguous runs are flagged.

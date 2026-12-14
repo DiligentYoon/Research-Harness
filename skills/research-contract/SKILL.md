@@ -11,7 +11,7 @@ The contract fixes **what counts as evidence before any result exists**. Agents 
 1. Copy `templates/CONTRACT.md` to the project's `research/CONTRACT.md`. Fill **every** field. Write "N/A — <reason>" instead of deleting a field.
 2. List the frozen surface **as files**: evaluator, reward, termination, reset, safety limits and filters, configs, **and every helper module they import**. Trace imports; don't guess. List the editable surface as path prefixes.
 3. Commit the contract and the base code. Draft the approval:
-   `/usr/bin/python3 -I -S -B scripts/draft_approval.py --repo <repo> --commit <base> --contract research/CONTRACT.md --frozen <files...> --editable <prefixes...> --argv-template '<json list>' --slots '<json obj>' --environment '<json obj>' --seeds-train ... --seeds-eval ... --runs N --gpu-hours H --expires <ISO time> > approval.draft.json`
+   `/usr/bin/python3 -I -S -B scripts/draft_approval.py --repo <repo> --commit <full 40-hex base commit> --project <project> --contract research/CONTRACT.md --frozen <files...> --editable <prefixes...> --argv-template '<json list>' --slots '<json obj>' --environment '<json obj>' --env '<json obj of exact run env vars>' --seeds-train ... --seeds-eval ... --runs N --gpu-hours H --expires <ISO time> > approval.draft.json`
 4. Stop with `NEEDS-INPUT — contract and approval draft ready for human review`. The human edits and approves it, then stores it with `sudo install` (docs/PROTECTED_OPS.md §2). **Agents never write the protected store.**
 
 ## Rules

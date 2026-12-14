@@ -18,7 +18,7 @@ Channel records (task, result) are Markdown files whose **first block** is a fen
 |---|---|---|
 | schema | `"task/1"` | |
 | id | string `T[0-9]{3,}` | Unique per project, never reused; retries get a new ID |
-| parent | string or null | Prior task ID (retry or follow-up) |
+| parent | string or null | **Supersession only:** the task this one replaces (retry). Issuing a child closes the parent to submissions. Follow-ups to an accepted task use `parent: null` and cite the earlier task ID in `goal` |
 | project | string `[a-z0-9][a-z0-9_-]*` | |
 | owner | `"lead"` | Issuer |
 | worker | string | Herdr agent name |

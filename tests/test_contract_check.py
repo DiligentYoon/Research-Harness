@@ -301,6 +301,31 @@ class FGate2a(Gate):
         self.write_run(launch={"pid": 1, "host": "h", "started_at": "2026-12-14T00:00:00+09:00"})
         self.rejects("already has launch/outcome")
 
+    def test_finalize_consume_and_release(self):
+        self.reserve()
+        line = json.loads(cc.check("consume", self.store / "approval.json", self.run_p, self.ledger, self.snapshot,
+                                   self.repo, trusted_uid=UID, now=NOW, actual_hours=0.4)["ledger_line"])
+        self.assertEqual((line["kind"], line["gpu_hours"], line["run_sha256"]), ("consume", 0.4, sha(self.run_p.read_bytes())))
+        with open(self.ledger, "a") as f:
+            f.write(json.dumps(line) + "\n")
+        with self.assertRaises(cc.Reject):
+            cc.check("release", self.store / "approval.json", self.run_p, self.ledger, self.snapshot, self.repo,
+                     trusted_uid=UID, now=NOW)
+
+    def test_precision_and_disjoint_seeds(self):
+        self.write_run(reservation={"runs": 1, "gpu_hours": 0.0001})
+        self.rejects("at most 3 decimals")
+        self.approval["seeds"]["eval"] = [1]
+        self.write_approval()
+        self.write_run()
+        self.rejects("must be disjoint")
+
+    def test_builtin_not_expanded_inside_slot_values(self):
+        import research_launch as rlm
+        tpl = ["/usr/bin/python3", "{snapshot}/x.py", "--name", "{run_id}"]
+        out = rlm.resolve(["/usr/bin/python3", "{snapshot}/x.py", "--name", "{snapshot}"], tpl, "/S", "/D")
+        self.assertEqual(out, ["/usr/bin/python3", "/S/x.py", "--name", "{snapshot}"])
+
     def test_bool_reservation_rejected(self):
         self.write_run(reservation={"runs": True, "gpu_hours": 0.5})
         self.rejects("reservation must be runs=1")

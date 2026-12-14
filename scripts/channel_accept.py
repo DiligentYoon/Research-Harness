@@ -545,7 +545,9 @@ def evaluate(st: Store, mailbox: Path, checkout: Path, task_id: str, codex: str)
         raise Reject("submitted tree listing does not hash to the submitted tree")
     if cc.commit_tree(checkout, target) != tree:
         raise Reject("commit object does not name the submitted tree")
-    cc.commit_tree(checkout, base)  # verifies the base commit object's own hash
+    base_tree = cc.commit_tree(checkout, base)  # verifies the base commit object's own hash
+    if cc.tree_id({p: (m, bytes.fromhex(o)) for p, (m, o) in b_list.items()}) != base_tree:
+        raise Reject("base tree listing does not hash to the base commit's tree")
     changed = sorted(p for p in set(t_list) | set(b_list) if t_list.get(p) != b_list.get(p))
     for p in changed:
         if not under(p, task["allowed_writes"]) or under(p, task["exclusions"]):

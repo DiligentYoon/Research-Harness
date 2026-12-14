@@ -2,7 +2,7 @@
 """exp_audit: block experiment claims that hide failures, leak test data, or skip ambiguous runs.
 
   /usr/bin/python3 -I -S -B exp_audit.py --ledger experiments/ledger.jsonl --claim claim.json \
-      --primary-metric NAME [--manifests-root DIR]
+      --primary-metric NAME
 
 claim.json:
   {"metric": str, "arms": [str, ...], "n": {"<arm>": int}, "values": {"<arm>": [number|null, ...]},
