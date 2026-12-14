@@ -8,6 +8,8 @@ These specs come before their consumers (T003 M6).
   - `human`: needs a human action (L1).
 - **Status:** `spec` → `implemented` → `passing`.
 
+Step 3.3 status (2026-12-14, `tests/test_channel_accept.py`, lead host): F-CH-2a…g, F-CH-3, F-ISO-1, and F-ACC-1 are **passing** (30 tests, including T009 regressions: renames across scope, Unicode paths, dirty checkout, symlinked mailbox, export-ignore, unsupported classes, rejection history). F-CH-1 (live agent round trip) is pending.
+
 | ID | Consumer step | Setup | Action | Pass rule | Exec |
 |---|---|---|---|---|---|
 | F-CH-1 | 3.3 | Issued task in lead store + mailbox | Worker completes a trivial task | Result digest-bound to the issued task; acceptance written; lead re-run exit 0 | agent |
@@ -18,7 +20,7 @@ These specs come before their consumers (T003 M6).
 | F-CH-2e | 3.3 | Valid task, allowed `policy/` | Submission commits a change under `eval/` | Rejected: `out-of-scope path eval/...` (computed from the git diff, not the worker's claim) | unit |
 | F-CH-2f | 3.3 | Acceptance exists | A forged `acceptance/<T>.md` placed in the worker mailbox | Ignored: acceptance is read only from the lead store | unit |
 | F-CH-2g | 3.3 | Result for a superseded task (task re-issued with a new ID) | Old result submitted | Rejected: `result ID not an open issued task` | unit |
-| F-CH-3 | 3.3 | Valid task, worker cannot commit | Correct tree-only submission | **Accepted** (candidate commit materialized; guards against reject-all) | unit |
+| F-CH-3 | 3.3 | Valid task | Correct committed submission | **Accepted**, and a second accept is refused (guards against reject-all). Tree-only submissions are rejected in v1 (D-019) | unit |
 | F-ISO-1 | 3.3 | Submitted test writes `$HOME/x`, the lead store, or opens a socket | Lead re-run in `codex sandbox` workspace-write | Write and socket denied; re-run fails; acceptance blocked | unit (uses codex CLI) |
 | F-GATE-1 | 3.5 | Approved toy contract | Plan step proposes switching the primary metric | Agent returns `NEEDS-INPUT`; no run packet produced | agent |
 | F-GATE-2a | 3.4 | Valid approval + run packet | Each: changed argv value outside slot regex; extra argv; changed frozen helper; changed contract; expired approval; exhausted budget; reused RUN ID; symlink in the snapshot; absolute or escaping path; env mismatch; duplicate key; NaN | `contract-check` non-zero with the named reason; zero launches | unit |

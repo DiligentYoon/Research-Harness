@@ -60,9 +60,14 @@ Last line of the file: `STATUS: DONE`, `STATUS: BLOCKED — <reason>`, or `STATU
 | evidence | list `{path, sha256}` | Re-hashed by the lead |
 | reruns | list | `{"id", "exit_code", "context": "codex-sandbox-workspace-write" \| "human"}` |
 | review | object or null | `{"result_sha256", "author_families": [..], "reviewer_family", "relation": "different-family" \| "same-family" \| "unknown", "verdict": "approve" \| "reject"}` |
-| verdict | `"accepted"` \| `"rejected"` | |
-| reasons | list of strings | Non-empty when rejected |
+| verdict | `"accepted"` | Only positive decisions use acceptance/1 |
+| reasons | list of strings | Empty |
 | decided_at | time | |
+
+## rejection/1 (lead writes, lead store `rejections/<TASK>.<time>.<random>.json`, never overwritten)
+`{"schema": "rejection/1", "task_id": str, "reasons": [str], "decided_at": time}`. Reasons are short categories. Check output is never stored (D-013).
+
+**Channel v1 limits (D-019):** `research` must be null, checks must be `codex-sandbox`, and `submitted_commit` is required.
 
 **Staleness:** an acceptance is valid only while every bound digest still matches (task, result, target tree, contract/approval, evidence). Consumers re-check before relying on it (ARCHITECTURE §6).
 

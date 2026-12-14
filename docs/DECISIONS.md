@@ -40,6 +40,7 @@ The human researcher approved the overall architecture direction and authorized 
 | D-015 | Accepted (2026-12-14) | The trusted path (approval, run packet, budget state, checker, wrapper) uses strict JSON and stdlib Python only [V4]. |
 | D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
 | D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
+| D-019 | Accepted (lead, after Codex T009) | File-channel v1 scope: engineering tasks only; worker commits; blob-verified materialization; fail-closed staleness. |
 | D-018 | Accepted (human, 2026-12-14) | Dependency decisions: analysis env stage 1 (resolve only); CPU-only PyTorch, preferring 2.7.0 parity; copy-mode skill install at 3.9. |
 
 ---
@@ -245,6 +246,16 @@ These do not override sandbox, filesystem, or security restrictions.
 1. **Analysis env:** stage 1 only. Resolve the exact set (versions, sources, dependencies, install risks) without installing or creating the env.
 2. **Torch:** option (a), CPU-only PyTorch in the analysis env, preferring parity with the research torch 2.7.0. Version differences are recorded. No CUDA dependencies.
 3. **Skills:** copy-mode install at 3.9 from reviewed, pinned clones, preserving provenance, commit and file hashes, licenses, and local modifications. Skill instructions are reviewed before activation. Third-party helper execution stays separately gated.
+
+### D-019 File-channel v1 scope and mechanics (lead, 2026-12-14, after Codex review T009)
+Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`docs/study/codex-channel-review.md`). Resolution, keeping scope minimal:
+1. **Supported class:** engineering tasks only (`research: null`, every check `runs_in: codex-sandbox`). Research tasks and human-run checks are **refused at issue** and accepted manually per ARCHITECTURE §6, until step 3.6 adds run manifests and review binding.
+2. **Worker commits.** Tree-only submissions are rejected. The earlier "candidate commit" from the worker's working tree is removed: `git add` would run worker-configured clean filters under lead authority. A worker that cannot commit (linked worktree) uses a full clone instead.
+3. **The checkout must equal the submitted commit.** Tracked files are compared by blob id and exec bit with no git filters. Untracked non-ignored files outside the mailbox cause rejection. Ignored files are never part of a submission ("relevant ignored files" from ARCHITECTURE §6 is not supported in v1).
+4. **Exact materialization.** Each check gets a fresh directory written from `git cat-file --batch` blobs, each verified against its id. There is no `git archive`, so no export-ignore or export-subst, and no `.git` (checks needing git metadata are unsupported). Gitlinks and symlinks are refused.
+5. **Git hardening:** fixed `/usr/bin/git`, no system or global config, `core.fsmonitor=false`, `core.hooksPath=/dev/null`, plumbing only, NUL-delimited, UTF-8 paths.
+6. **Records:** written under a store lock with atomic create-no-replace. Rejections use `rejection/1` with unique names. Re-run output is **not** persisted (D-013). A launcher preflight separates sandbox failure from check failure.
+7. **Staleness fails closed:** it requires the current commit and verifies the record schema and verdict, supersession, task, result, target tree, and evidence blobs.
 
 ### D-013 Privacy
 - Evidence collection redacts env-var values, CLI secret arguments, tokens, and free text matching secret patterns before writing results or manifests. This extends ENPIRE's key-based `security.py`.
