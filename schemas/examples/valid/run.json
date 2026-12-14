@@ -3,6 +3,7 @@
   "run_id": "R001",
   "task_id": "T101",
   "project": "toy",
+  "kind": "train",
   "approval_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "snapshot_commit": "ffffffffffffffffffffffffffffffffffffffff",
   "snapshot_tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -17,7 +18,7 @@
     "R001"
   ],
   "env": {
-    "CUDA_VISIBLE_DEVICES": ""
+    "CUDA_VISIBLE_DEVICES": "0"
   },
   "environment": {
     "isaaclab": "2.3.2",

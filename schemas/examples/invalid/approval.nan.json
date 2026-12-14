@@ -28,6 +28,7 @@
       "--run_name",
       "{run_id}"
     ],
+    "env": {"CUDA_VISIBLE_DEVICES": "0"},
     "slots": {
       "seed": "[0-9]{1,6}",
       "run_id": "R[0-9]{3,}"

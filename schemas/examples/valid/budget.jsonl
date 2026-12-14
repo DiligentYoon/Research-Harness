@@ -1,1 +1,1 @@
-{"schema": "budget/1", "kind": "reserve", "run_id": "R001", "approval_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "runs": 1, "gpu_hours": 0.5, "at": "2026-12-14T23:20:00+09:00"}
+{"schema": "budget/1", "kind": "reserve", "run_id": "R001", "approval_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "run_sha256": "9999999999999999999999999999999999999999999999999999999999999999", "runs": 1, "gpu_hours": 0.5, "at": "2026-12-14T23:20:00+09:00"}

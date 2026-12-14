@@ -26,7 +26,7 @@ LAUNCHER = "sandbox launcher unavailable"
 GITENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@localhost", "GIT_COMMITTER_NAME": "t",
           "GIT_COMMITTER_EMAIL": "t@localhost", "GIT_CONFIG_GLOBAL": "/dev/null",
           "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin", "HOME": str(Path.home())}
-TEST_ROOT = Path.home() / ".research-harness" / "_tests"
+TEST_ROOT = Path(os.environ.get("HARNESS_TEST_ROOT", Path.home() / ".research-harness" / "_tests"))
 CHECK = "import sys\nfrom policy.clip import clip\nsys.exit(0 if clip(5, 0, 1) == 1 else 1)\n"
 
 
@@ -203,6 +203,44 @@ class StaticChecks(Base):
         self.assertRejected(LAUNCHER)
         self.e.write("notes.txt", "x")
         self.assertRejected("untracked file outside the mailbox: notes.txt")
+
+    def test_staged_extra_file_rejected(self):
+        self.submit_good()
+        self.e.write("eval/extra.py", "x\n")
+        sh(self.e.repo, "add", "eval/extra.py")
+        (self.e.repo / "eval" / "extra.py").unlink()
+        self.assertRejected("index differs from submitted commit: eval/extra.py")
+
+    def test_staged_excluded_edit_restored_in_worktree_rejected(self):
+        self.submit_good()
+        self.e.write("eval/metric.py", "M = 9\n")
+        sh(self.e.repo, "add", "eval/metric.py")
+        self.e.write("eval/metric.py", "M = 1\n")
+        self.assertRejected("index differs from submitted commit: eval/metric.py")
+
+    def test_head_must_be_submitted_commit(self):
+        s, c = self.submit_good()
+        sh(self.e.repo, "commit", "-q", "--allow-empty", "-m", "later")
+        self.assertRejected("checkout HEAD is not the submitted commit")
+
+    def test_interrupted_issue_can_be_retried(self):
+        p = self.e.task()
+        st = ca.Store(self.e.store)
+        (st.issued / "T101.md").write_bytes(p.read_bytes())  # issued, delivery never happened
+        self.assertEqual(ca.cmd_issue(self.e.store, self.e.mailbox, p), 0)
+        self.assertTrue((self.e.mailbox / "tasks" / "T101.md").is_file())
+        other = self.e.task(checks=[{"id": "u2", "argv": ["true"], "runs_in": "codex-sandbox"}])
+        with self.assertRaises(ca.Reject):
+            ca.cmd_issue(self.e.store, self.e.mailbox, other)
+
+    def test_mailbox_under_symlinked_parent_creates_nothing_outside(self):
+        outside = Path(self._td.name) / "outside"
+        outside.mkdir()
+        link = self.e.repo / "lnk"
+        link.symlink_to(outside)
+        with self.assertRaises(ca.Reject):
+            ca.mailbox_dirs(link / "channel")
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_tree_only_submission_rejected_in_v1(self):
         s = self.e.issue()

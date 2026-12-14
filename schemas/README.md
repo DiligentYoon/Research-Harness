@@ -81,7 +81,7 @@ Last line of the file: `STATUS: DONE`, `STATUS: BLOCKED — <reason>`, or `STATU
 | base_tree | 40-hex | The editable-surface diff is computed against this tree |
 | frozen | list | `{"path": relpath, "sha256": hex}`, file entries only (directories are expanded to files when the approval is drafted) |
 | editable | list of path prefixes | |
-| command | object | `{"argv_template": [str,...], "slots": {"<name>": "<full-match regex>"}}`; `{name}` placeholders are allowed only as entire argv elements |
+| command | object | `{"argv_template": [str,...], "slots": {"<name>": "<full-match regex>"}, "env": {"NAME": "value"}}`. `{name}` placeholders are allowed only as entire argv elements; the builtins `{snapshot}` / `{run_dir}` only as one leading prefix. A slot used twice must have one value. Slot `seed` must equal the packet's single seed; slot `run_id` must equal the RUN ID. `env` is the **exact** environment added at launch; loader and interpreter variables are refused |
 | environment | object | Exact string values (e.g. `"isaaclab": "2.3.2"`); compared to the run packet |
 | seeds | object | `{"train": [int], "eval": [int]}` |
 | budget | object | `{"runs": int, "gpu_hours": number}` |
@@ -96,10 +96,11 @@ Last line of the file: `STATUS: DONE`, `STATUS: BLOCKED — <reason>`, or `STATU
 | run_id | string `R[0-9]{3,}` | Never reused (checked against the budget ledger) |
 | task_id | string | |
 | project | string | |
+| kind | `"train"` \| `"eval"` | Seeds must come from the approval's list of this kind |
 | approval_sha256 | hex | |
 | snapshot_commit, snapshot_tree | 40-hex | |
 | argv | list of strings | Must match the approval template with valid slot values |
-| env | object of strings | Environment variables set for the run |
+| env | object of strings | Must equal the approval's `command.env` exactly |
 | environment | object | Must equal approval `environment` |
 | seeds | list of ints | Subset of approval seeds |
 | reservation | object | `{"runs": 1, "gpu_hours": number}` |
@@ -108,10 +109,19 @@ Last line of the file: `STATUS: DONE`, `STATUS: BLOCKED — <reason>`, or `STATU
 
 ## budget/1 (root-owned append-only JSONL ledger; one object per line)
 
-`{"schema": "budget/1", "kind": "reserve" | "consume" | "release", "run_id": str, "approval_sha256": hex, "runs": int, "gpu_hours": number, "at": time}`
+`{"schema": "budget/1", "kind": "reserve" | "consume" | "release", "run_id": str, "approval_sha256": hex, "run_sha256": hex, "runs": 1, "gpu_hours": number >= 0, "at": time}`
 
 Rules:
-- A `reserve` for an existing `run_id` is a reuse, and is rejected.
-- Remaining = approved − Σreserve + Σrelease.
+- Per RUN: exactly one `reserve`, then at most one `consume` (actual use) **or** `release` (never started; same amount).
+- Every line repeats the reservation's `approval_sha256` and `run_sha256` (the sha256 of the exact run packet bytes).
+- Used = Σ over non-released runs of max(reserved, consumed), in integer milli-GPU-hours. An overage therefore blocks further reservations.
+
+## launch/1 (written by research-launch, create-only, in `~/research-runs/<project>/<RUN>/`)
+`launch.json`:
+`{"schema": "launch/1", "state": "exec", "run_id", "task_id", "run_sha256", "approval_sha256", "snapshot_commit", "snapshot_tree", "argv", "env_names", "pid", "host", "started_at"}`
+
+`launch_failed.json` (exec failed): `{"schema": "launch/1", "state": "exec-failed", "error"}`.
+
+The run packet itself is never modified. The experiment ledger and the manifest `outcome` record what happened.
 
 Examples: `schemas/examples/{valid,invalid}/`. Every invalid example states the rule it violates in its filename.

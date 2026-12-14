@@ -30,6 +30,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import contract_check as cc  # noqa: E402  (tree_id, commit_tree, Reject)
+
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 TASK_ID = re.compile(r"T[0-9]{3,}")
@@ -39,12 +42,11 @@ STATUS = re.compile(r"STATUS: (DONE|BLOCKED — .+|NEEDS-INPUT — .+)")
 FENCE = re.compile(rb"\A```json\n(.*?)\n```", re.S)
 GIT = "/usr/bin/git"
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
-           "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LANG": "C", "PATH": "/usr/bin:/bin"}
+           "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1", "LANG": "C", "PATH": "/usr/bin:/bin"}
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false"]
 
 
-class Reject(Exception):
-    """A validation failure that blocks acceptance (or issue)."""
+Reject = cc.Reject  # one exception type across the harness tools
 
 
 # ----------------------------------------------------------------- strict JSON
@@ -134,9 +136,24 @@ def write_exclusive(p: Path, data: bytes, what: str) -> None:
         os.unlink(tmp)
 
 
+def ensure_dir(p: Path, what: str) -> Path:
+    """Create p one component at a time, refusing any existing symlink before creating below it."""
+    p = Path(os.path.abspath(p))
+    for q in list(reversed(p.parents)) + [p]:
+        try:
+            st = os.lstat(q)
+        except FileNotFoundError:
+            os.mkdir(q, 0o700)
+            st = os.lstat(q)
+        if stat.S_ISLNK(st.st_mode):
+            raise Reject(f"{what}: symlink in path: {q}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise Reject(f"{what}: not a directory: {q}")
+    return p
+
+
 def mkdirs(p: Path) -> Path:
-    p.mkdir(parents=True, exist_ok=True)
-    return real_dir(p, "store directory")
+    return ensure_dir(p, "store directory")
 
 
 def sha256(b: bytes) -> str:
@@ -171,6 +188,11 @@ def validate_task(t) -> None:
         raise Reject("task: owner/project invalid")
     if not isinstance(t["worker"], str) or not isinstance(t["goal"], str) or not isinstance(t["issued_at"], str):
         raise Reject("task: worker/goal/issued_at must be strings")
+    try:
+        if _dt.datetime.fromisoformat(t["issued_at"]).tzinfo is None:
+            raise ValueError
+    except ValueError:
+        raise Reject("task: issued_at must be ISO-8601 with an offset") from None
     if not isinstance(t["checkout"], str) or not t["checkout"].startswith("/"):
         raise Reject("task: checkout must be an absolute path")
     if not isinstance(t["base_commit"], str) or not HEX40.fullmatch(t["base_commit"]):
@@ -336,6 +358,27 @@ def checkout_matches(checkout: Path, listing, mailbox_rel: str | None) -> None:
                 raise Reject(f"untracked file outside the mailbox: {path}")
 
 
+def index_matches(checkout: Path, listing, mailbox_rel: str | None) -> None:
+    """The index must equal the submitted tree (no staged extras, no conflict stages)."""
+    skip = [mailbox_rel] if mailbox_rel else []
+    seen = {}
+    for rec in git(checkout, "ls-files", "-s", "-z").split(b"\0"):
+        if not rec:
+            continue
+        meta, raw = rec.split(b"\t", 1)
+        mode, oid, stage = meta.decode("ascii").split(" ")
+        path = raw.decode("utf-8", errors="replace")
+        if under(path, skip):
+            continue
+        if stage != "0":
+            raise Reject(f"index has a conflict entry: {path}")
+        seen[path] = (mode, oid)
+    want = {p: v for p, v in listing.items() if not under(p, skip)}
+    if seen != want:
+        diff = sorted(set(seen.items()) ^ set(want.items()))
+        raise Reject(f"index differs from submitted commit: {diff[0][0]}")
+
+
 # -------------------------------------------------------------------- re-runs
 def sandbox_cmd(codex: str, argv: list[str]) -> list[str]:
     # /tmp and $TMPDIR are writable roots by default in workspace-write; exclude them so
@@ -398,15 +441,8 @@ class Store:
 
 
 def mailbox_dirs(mailbox: Path) -> tuple[Path, Path]:
-    if not os.path.lexists(mailbox):
-        os.makedirs(mailbox)
-    mb = real_dir(mailbox, "mailbox")
-    for sub in ("tasks", "results"):
-        p = mb / sub
-        if not p.exists() and not p.is_symlink():
-            p.mkdir()
-        real_dir(p, f"mailbox/{sub}")
-    return mb / "tasks", mb / "results"
+    mb = ensure_dir(mailbox, "mailbox")
+    return ensure_dir(mb / "tasks", "mailbox/tasks"), ensure_dir(mb / "results", "mailbox/results")
 
 
 def cmd_issue(store_p: Path, mailbox: Path, task_md: Path) -> int:
@@ -418,20 +454,29 @@ def cmd_issue(store_p: Path, mailbox: Path, task_md: Path) -> int:
     fd = st.lock()
     try:
         tid = task["id"]
-        if (st.issued / f"{tid}.md").exists():
-            raise Reject(f"task ID already issued: {tid}")
+        issued_p = st.issued / f"{tid}.md"
+        retry = issued_p.exists()
+        if retry and read_nofollow(issued_p, "issued task") != raw:
+            raise Reject(f"task ID already issued with different content: {tid}")
         if task["parent"] is not None:
             if not (st.issued / f"{task['parent']}.md").exists():
                 raise Reject("parent task was never issued")
             if (st.acceptance / f"{task['parent']}.json").exists():
                 raise Reject("parent task already accepted; a follow-up needs parent=null")
         tasks_dir, _ = mailbox_dirs(mailbox)
-        write_exclusive(st.issued / f"{tid}.md", raw, "issued task")
+        if not retry:
+            write_exclusive(issued_p, raw, "issued task")
+        delivered = tasks_dir / f"{tid}.md"
+        if os.path.lexists(delivered):
+            if read_nofollow(delivered, "delivered task") != raw:
+                raise Reject("a different task file is already delivered under this ID")
+        else:
+            write_exclusive(delivered, raw, "delivered task")
+        # Supersede only after successful delivery (an interrupted issue can be retried).
         if task["parent"] is not None:
             p = st.superseded / task["parent"]
             if not p.exists():
                 write_exclusive(p, (tid + "\n").encode(), "supersession marker")
-        write_exclusive(tasks_dir / f"{tid}.md", raw, "delivered task")
     finally:
         os.close(fd)
     print(json.dumps({"issued": tid, "task_sha256": sha256(raw)}))
@@ -473,6 +518,8 @@ def evaluate(st: Store, mailbox: Path, checkout: Path, task_id: str, codex: str)
         raise Reject(f"worker status is not DONE: {status.split(' ')[0]}")
     if result["blockers"]:
         raise Reject("result lists blockers")
+    if result["runs"]:
+        raise Reject("result links RUNs; research runs are unsupported in channel v1")
     mandatory = {c["id"] for c in task["mandatory_checks"]}
     reported = {c["id"]: c for c in result["checks"]}
     if set(reported) != mandatory:
@@ -494,11 +541,20 @@ def evaluate(st: Store, mailbox: Path, checkout: Path, task_id: str, codex: str)
 
     t_list = tree_listing(checkout, target)
     b_list = tree_listing(checkout, base)
+    if cc.tree_id({p: (m, bytes.fromhex(o)) for p, (m, o) in t_list.items()}) != tree:
+        raise Reject("submitted tree listing does not hash to the submitted tree")
+    if cc.commit_tree(checkout, target) != tree:
+        raise Reject("commit object does not name the submitted tree")
+    cc.commit_tree(checkout, base)  # verifies the base commit object's own hash
     changed = sorted(p for p in set(t_list) | set(b_list) if t_list.get(p) != b_list.get(p))
     for p in changed:
         if not under(p, task["allowed_writes"]) or under(p, task["exclusions"]):
             raise Reject(f"out-of-scope path {p}")
     checkout_matches(checkout, t_list, mailbox_rel)
+    head = git(checkout, "rev-parse", "--verify", "HEAD").decode().strip()
+    if head != target:
+        raise Reject("checkout HEAD is not the submitted commit")
+    index_matches(checkout, t_list, mailbox_rel)
 
     blobs = read_blobs(checkout, [oid for _, oid in t_list.values()])
     evidence = []

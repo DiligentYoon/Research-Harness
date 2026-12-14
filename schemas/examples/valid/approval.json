@@ -31,6 +31,9 @@
     "slots": {
       "seed": "[0-9]{1,6}",
       "run_id": "R[0-9]{3,}"
+    },
+    "env": {
+      "CUDA_VISIBLE_DEVICES": "0"
     }
   },
   "environment": {

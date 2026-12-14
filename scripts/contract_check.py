@@ -1,17 +1,23 @@
 #!/usr/bin/python3 -ISB
 """contract-check: verify a run packet against a human approval before launch (D-006, D-016).
 
-Run ONLY as the ordinary user:  /usr/bin/python3 -I -S -B contract_check.py ...
+Run ONLY as the ordinary user:  /usr/bin/python3 -I -S -B contract_check.py <command> ...
 Never run as root. Standard library only; no config files; all inputs are arguments.
 
-  contract_check.py --phase {reserve,launch} --approval A.json --run RUN.json
-                    --budget budget.jsonl --snapshot DIR --repo GITREPO
-
-phase reserve: the RUN ID must be new and the reservation must fit the remaining budget.
-               On success prints exactly one budget/1 JSON line (to be appended by the human
-               with `sudo tee -a` while holding `flock` on the ledger).
-phase launch:  the RUN ID must have exactly one matching reservation and no consume/release.
+  export  --repo GITREPO --commit SHA --dest NEWDIR
+          Materialize the commit from verified git blobs (regular files only, no links,
+          no export attributes) into a new directory, for the human to seal.
+  check   --phase {reserve,launch} --approval A.json --run RUN.json --budget budget.jsonl
+          --snapshot DIR --repo GITREPO
+          reserve: RUN ID new, fits the budget -> prints exactly one budget/1 line
+                   (appended by the human under flock; docs/PROTECTED_OPS.md).
+          launch:  RUN reserved exactly once for this exact packet (run_sha256).
 Exit: 0 pass; 1 rejected (reason on stderr); 2 usage error.
+
+Trusted mode (the CLI; trusted uid 0): approval and ledger live in
+/var/lib/research-approvals/<project>/, the sealed snapshot in
+/var/lib/research-runs/<project>/<RUN>/src; every file and ancestor must be owned by root and
+not writable by group/other. Tests call check() with trusted_uid = their own uid.
 """
 from __future__ import annotations
 
@@ -30,15 +36,23 @@ from pathlib import Path
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 RUN_ID = re.compile(r"R[0-9]{3,}")
+TASK_ID = re.compile(r"T[0-9]{3,}")
 PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 ENV_KEY = re.compile(r"[A-Z_][A-Z0-9_]*")
 SLOT = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 BUILTIN = ("{snapshot}", "{run_dir}")
-ENV_DENY_PREFIX = ("LD_", "DYLD_", "PYTHON", "PERL5", "RUBY", "NODE_", "BASH_", "GIT_")
+ENV_DENY_PREFIX = ("LD_", "DYLD_", "PYTHON", "PERL5", "RUBY", "NODE_", "BASH_", "GIT_", "RESEARCH_")
 ENV_DENY = {"ENV", "PATH", "HOME", "SHELL", "IFS", "CDPATH"}
 ENV_ALLOW = {"PYTHONHASHSEED"}
 APPROVAL_ROOT = Path("/var/lib/research-approvals")
+RUNS_ROOT = Path("/var/lib/research-runs")
+LEDGER_NAME = "budget.jsonl"
 GIT = "/usr/bin/git"
+GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
+           "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0",
+           "LANG": "C", "PATH": "/usr/bin:/bin"}
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+MILLI = 1000  # budget arithmetic in integer milli-GPU-hours
 
 
 class Reject(Exception):
@@ -68,8 +82,7 @@ def loads(text: str):
 
 def keys(obj, need: set, what: str):
     if not isinstance(obj, dict) or set(obj) != need:
-        got = set(obj) if isinstance(obj, dict) else type(obj).__name__
-        raise Reject(f"{what}: fields mismatch (expected {sorted(need)}, got {sorted(got) if isinstance(got, set) else got})")
+        raise Reject(f"{what}: fields mismatch (expected {sorted(need)})")
 
 
 def is_int(x):
@@ -78,6 +91,10 @@ def is_int(x):
 
 def is_num(x):
     return (is_int(x) or isinstance(x, float)) and math.isfinite(x)
+
+
+def milli(x) -> int:
+    return int(round(x * MILLI))
 
 
 def relpath(s, what="path") -> str:
@@ -99,30 +116,46 @@ def parse_time(s, what):
     return t
 
 
+def under(path, prefixes):
+    return any(path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/") for p in prefixes)
+
+
+def check_env(env, what):
+    if not isinstance(env, dict):
+        raise Reject(f"{what}: env must be an object")
+    for k, v in env.items():
+        if not ENV_KEY.fullmatch(k) or not isinstance(v, str) or "\0" in v:
+            raise Reject(f"{what}: env entry invalid: {k}")
+        if k not in ENV_ALLOW and (k in ENV_DENY or k.startswith(ENV_DENY_PREFIX)):
+            raise Reject(f"{what}: env variable not allowed: {k}")
+
+
 # ------------------------------------------------------------- trusted files
-def read_trusted(p: Path, trusted_uid: int, what: str) -> bytes:
-    """Read a file that must be owned by trusted_uid and not writable by anyone else,
-    with no symlink anywhere on its path and trusted, non-writable parents."""
+def trusted_chain(p: Path, trusted_uid: int, stop: Path | None, what: str) -> None:
+    """No symlink anywhere on p's path; p and its ancestors up to `stop` (inclusive) are
+    owned by trusted_uid and not writable by group/other."""
     p = Path(os.path.abspath(p))
-    for parent in reversed(p.parents):
-        st = os.lstat(parent)
-        if stat.S_ISLNK(st.st_mode):
-            raise Reject(f"{what}: symlink in path: {parent}")
-    for parent in (p.parent, p.parent.parent):
-        st = os.lstat(parent)
+    for q in list(reversed(p.parents)) + [p]:
+        if stat.S_ISLNK(os.lstat(q).st_mode):
+            raise Reject(f"{what}: symlink in path: {q}")
+    chain = [p] + list(p.parents)
+    if stop is not None:
+        stop = Path(os.path.abspath(stop))
+        if stop not in chain:
+            raise Reject(f"{what}: not under {stop}")
+        chain = chain[:chain.index(stop) + 1]
+    else:
+        chain = chain[:3]
+    for q in chain:
+        st = os.lstat(q)
         if st.st_uid != trusted_uid or st.st_mode & 0o022:
-            raise Reject(f"{what}: parent directory not trusted (owner/mode): {parent}")
-    try:
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as e:
-        raise Reject(f"{what}: cannot open without following links: {e.strerror}") from None
-    with os.fdopen(fd, "rb") as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise Reject(f"{what}: not a regular file")
-        if st.st_uid != trusted_uid or st.st_mode & 0o022:
-            raise Reject(f"{what}: not owned by the trusted user or writable by others")
-        return f.read()
+            raise Reject(f"{what}: not trusted (owner/mode): {q}")
+
+
+def read_trusted(p: Path, trusted_uid: int, stop: Path | None, what: str) -> bytes:
+    trusted_chain(p, trusted_uid, stop, what)
+    data = read_plain(p, what)
+    return data
 
 
 def read_plain(p: Path, what: str) -> bytes:
@@ -136,9 +169,49 @@ def read_plain(p: Path, what: str) -> bytes:
         return f.read()
 
 
-# --------------------------------------------------------- git tree hashing
+# ---------------------------------------------------------- git object layer
+def git(repo: Path, *args, inp: bytes | None = None) -> bytes:
+    r = subprocess.run([GIT, *GIT_SAFE, "-C", str(repo), *args], input=inp, capture_output=True,
+                       env=GIT_ENV, check=False)
+    if r.returncode != 0:
+        raise Reject(f"git {args[0]} failed: {r.stderr.decode(errors='replace').strip()[:200]}")
+    return r.stdout
+
+
 def _blob_id(data: bytes) -> bytes:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).digest()
+
+
+def read_objects(repo: Path, oids: list[str], typ: str) -> dict[str, bytes]:
+    """Read objects with cat-file --batch (no filters, no replacements) and verify each hash."""
+    uniq = sorted(set(oids))
+    if not uniq:
+        return {}
+    raw = git(repo, "cat-file", "--batch", inp=("\n".join(uniq) + "\n").encode())
+    out, i = {}, 0
+    for oid in uniq:
+        nl = raw.index(b"\n", i)
+        head = raw[i:nl].decode("ascii").split(" ")
+        if len(head) != 3 or head[0] != oid or head[1] != typ:
+            raise Reject(f"{typ} unavailable: {oid}")
+        size = int(head[2])
+        data = raw[nl + 1:nl + 1 + size]
+        if hashlib.sha1(f"{typ} {size}\0".encode() + data).hexdigest() != oid:
+            raise Reject(f"{typ} content does not match its id: {oid}")
+        out[oid] = data
+        i = nl + 1 + size + 1
+    return out
+
+
+def commit_tree(repo: Path, commit: str) -> str:
+    """Tree named by a verified commit object."""
+    if not HEX40.fullmatch(str(commit)):
+        raise Reject("commit must be 40-hex")
+    data = read_objects(repo, [commit], "commit")[commit]
+    first = data.split(b"\n", 1)[0].decode("ascii", errors="replace")
+    if not first.startswith("tree ") or not HEX40.fullmatch(first[5:]):
+        raise Reject("malformed commit object")
+    return first[5:]
 
 
 def tree_id(files: dict[str, tuple[str, bytes]]) -> str:
@@ -158,30 +231,77 @@ def tree_id(files: dict[str, tuple[str, bytes]]) -> str:
     def write(node: dict) -> bytes:
         entries = []
         for name, v in node.items():
+            try:
+                nb = name.encode("utf-8")
+            except UnicodeEncodeError:
+                raise Reject("non-UTF-8 file name") from None
             if isinstance(v, dict):
-                entries.append((name.encode() + b"/", b"40000 " + name.encode() + b"\0" + write(v)))
+                entries.append((nb + b"/", b"40000 " + nb + b"\0" + write(v)))
             else:
-                entries.append((name.encode(), v[0].encode() + b" " + name.encode() + b"\0" + v[1]))
+                entries.append((nb, v[0].encode() + b" " + nb + b"\0" + v[1]))
         body = b"".join(e for _, e in sorted(entries))
         return hashlib.sha1(b"tree %d\0" % len(body) + body).digest()
 
     return write(root).hex()
 
 
-def snapshot_files(root: Path) -> dict[str, tuple[str, bytes]]:
-    """Walk the sealed snapshot without following links. Reject anything but regular files
-    and directories. Empty directories are ignored (git does not track them)."""
+def tree_files(repo: Path, tree: str) -> dict[str, tuple[str, bytes]]:
+    """List a tree with plumbing and re-derive its hash, so a tampered object database or
+    listing cannot lie about it."""
+    out = {}
+    for rec in git(repo, "ls-tree", "-r", "-z", "--full-tree", tree).split(b"\0"):
+        if not rec:
+            continue
+        meta, path = rec.split(b"\t", 1)
+        mode, typ, oid = meta.decode().split(" ")
+        try:
+            p = path.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Reject("non-UTF-8 path in tree") from None
+        if typ != "blob" or mode not in ("100644", "100755"):
+            raise Reject(f"tree has unsupported entry ({mode} {typ}): {p}")
+        out[p] = (mode, bytes.fromhex(oid))
+    if tree_id(out) != tree:
+        raise Reject("tree listing does not hash to the tree id")
+    return out
+
+
+def export_commit(repo: Path, commit: str, dest: Path) -> str:
+    """Write the commit's tree into a NEW directory from verified blobs. Returns the tree id."""
+    tree = commit_tree(repo, commit)
+    files = tree_files(repo, tree)
+    blobs = read_objects(repo, [o.hex() for _, o in files.values()], "blob")
+    os.mkdir(dest, 0o755)  # must not exist
+    for path, (mode, oid) in sorted(files.items()):
+        target = Path(dest) / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o755 if mode == "100755" else 0o644)
+        with os.fdopen(fd, "wb") as f:
+            f.write(blobs[oid.hex()])
+    return tree
+
+
+def snapshot_files(root: Path, trusted_uid: int | None) -> dict[str, tuple[str, bytes]]:
+    """Walk the sealed snapshot without following links. Only regular files and directories;
+    with trusted_uid, every entry must be owned by it and not group/other writable."""
     out = {}
     root = Path(os.path.abspath(root))
     if os.path.islink(root) or not root.is_dir():
         raise Reject("snapshot is not a real directory")
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+
+    def onerror(e):
+        raise Reject(f"snapshot unreadable: {e}")
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=onerror):
         for name in dirnames + filenames:
             full = os.path.join(dirpath, name)
             st = os.lstat(full)
             rel = os.path.relpath(full, root).replace(os.sep, "/")
             if stat.S_ISLNK(st.st_mode):
                 raise Reject(f"symlink in snapshot: {rel}")
+            if trusted_uid is not None and (st.st_uid != trusted_uid or st.st_mode & 0o022):
+                raise Reject(f"snapshot entry not sealed (owner/mode): {rel}")
             if stat.S_ISDIR(st.st_mode):
                 if rel.split("/")[0] == ".git":
                     raise Reject("snapshot contains .git")
@@ -193,36 +313,12 @@ def snapshot_files(root: Path) -> dict[str, tuple[str, bytes]]:
     return out
 
 
-def base_files(repo: Path, base_tree: str) -> dict[str, tuple[str, bytes]]:
-    """List base_tree with git plumbing, then re-derive its hash so a tampered object
-    database cannot lie about the baseline (the listing must hash to base_tree)."""
-    env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
-           "GIT_TERMINAL_PROMPT": "0", "LANG": "C", "PATH": "/usr/bin:/bin"}
-    r = subprocess.run([GIT, "-C", str(repo), "ls-tree", "-r", "-z", "--full-tree", base_tree],
-                       capture_output=True, env=env, check=False)
-    if r.returncode != 0:
-        raise Reject(f"base_tree not readable in repo: {r.stderr.decode(errors='replace').strip()}")
-    out = {}
-    for rec in r.stdout.split(b"\0"):
-        if not rec:
-            continue
-        meta, path = rec.split(b"\t", 1)
-        mode, typ, oid = meta.decode().split(" ")
-        p = path.decode("utf-8", errors="strict")
-        if typ != "blob" or mode not in ("100644", "100755"):
-            raise Reject(f"base tree has unsupported entry ({mode} {typ}): {p}")
-        out[p] = (mode, bytes.fromhex(oid))
-    if tree_id(out) != base_tree:
-        raise Reject("base tree listing does not hash to base_tree")
-    return out
-
-
 # ------------------------------------------------------------------ schemas
 APPROVAL_KEYS = {"schema", "project", "contract_path", "contract_sha256", "base_tree", "frozen", "editable",
                  "command", "environment", "seeds", "budget", "expires", "approved_by", "approved_at"}
-RUN_KEYS = {"schema", "run_id", "task_id", "project", "approval_sha256", "snapshot_commit", "snapshot_tree",
-            "argv", "env", "environment", "seeds", "reservation", "launch", "outcome"}
-LEDGER_KEYS = {"schema", "kind", "run_id", "approval_sha256", "runs", "gpu_hours", "at"}
+RUN_KEYS = {"schema", "run_id", "task_id", "project", "kind", "approval_sha256", "snapshot_commit",
+            "snapshot_tree", "argv", "env", "environment", "seeds", "reservation", "launch", "outcome"}
+LEDGER_KEYS = {"schema", "kind", "run_id", "approval_sha256", "run_sha256", "runs", "gpu_hours", "at"}
 
 
 def validate_approval(a):
@@ -247,8 +343,9 @@ def validate_approval(a):
         raise Reject("approval: editable must be a non-empty list")
     for e in a["editable"]:
         relpath(e, "editable path")
-    keys(a["command"], {"argv_template", "slots"}, "approval command")
+    keys(a["command"], {"argv_template", "slots", "env"}, "approval command")
     tpl, slots = a["command"]["argv_template"], a["command"]["slots"]
+    check_env(a["command"]["env"], "approval command")
     if not isinstance(tpl, list) or not tpl or not all(isinstance(x, str) for x in tpl):
         raise Reject("approval: argv_template must be a non-empty list of strings")
     if not tpl[0].startswith("/"):
@@ -266,8 +363,8 @@ def validate_approval(a):
         m = SLOT.fullmatch(el)
         if m and m.group(1) not in slots and el not in BUILTIN:
             raise Reject(f"approval: template uses undeclared slot {el}")
-        if not m and "{" in el and not any(el.startswith(b) for b in BUILTIN):
-            raise Reject(f"approval: placeholders must be whole elements or a leading builtin: {el}")
+        if not m and "{" in el and not any(el.startswith(b) and "{" not in el[len(b):] for b in BUILTIN):
+            raise Reject(f"approval: placeholders must be whole elements or one leading builtin: {el}")
     if not isinstance(a["environment"], dict) or not all(isinstance(v, str) for v in a["environment"].values()):
         raise Reject("approval: environment must map names to strings")
     keys(a["seeds"], {"train", "eval"}, "approval seeds")
@@ -278,6 +375,8 @@ def validate_approval(a):
     if not is_int(a["budget"]["runs"]) or a["budget"]["runs"] < 1 or not is_num(a["budget"]["gpu_hours"]) \
             or a["budget"]["gpu_hours"] <= 0:
         raise Reject("approval: budget invalid")
+    if not isinstance(a["approved_by"], str):
+        raise Reject("approval: approved_by must be a string")
     parse_time(a["expires"], "approval expires")
     parse_time(a["approved_at"], "approval approved_at")
 
@@ -286,139 +385,167 @@ def validate_run(r):
     keys(r, RUN_KEYS, "run")
     if r["schema"] != "run/1" or not isinstance(r["run_id"], str) or not RUN_ID.fullmatch(r["run_id"]):
         raise Reject("run: schema/run_id invalid")
+    if not isinstance(r["task_id"], str) or not TASK_ID.fullmatch(r["task_id"]):
+        raise Reject("run: task_id invalid")
+    if r["kind"] not in ("train", "eval"):
+        raise Reject("run: kind must be train or eval")
     for k, rx in (("approval_sha256", HEX64), ("snapshot_commit", HEX40), ("snapshot_tree", HEX40)):
         if not isinstance(r[k], str) or not rx.fullmatch(r[k]):
             raise Reject(f"run: {k} invalid")
     if not isinstance(r["argv"], list) or not all(isinstance(x, str) and "\0" not in x for x in r["argv"]):
         raise Reject("run: argv must be a list of strings")
-    if not isinstance(r["env"], dict):
-        raise Reject("run: env must be an object")
-    for k, v in r["env"].items():
-        if not ENV_KEY.fullmatch(k) or not isinstance(v, str) or "\0" in v:
-            raise Reject(f"run: env entry invalid: {k}")
-        if k not in ENV_ALLOW and (k in ENV_DENY or k.startswith(ENV_DENY_PREFIX)):
-            raise Reject(f"run: env variable not allowed: {k}")
+    check_env(r["env"], "run")
     if not isinstance(r["seeds"], list) or not r["seeds"] or not all(is_int(s) for s in r["seeds"]):
         raise Reject("run: seeds must be a non-empty integer list")
     keys(r["reservation"], {"runs", "gpu_hours"}, "run reservation")
-    if r["reservation"]["runs"] != 1 or not is_num(r["reservation"]["gpu_hours"]) or r["reservation"]["gpu_hours"] <= 0:
+    if not is_int(r["reservation"]["runs"]) or r["reservation"]["runs"] != 1 \
+            or not is_num(r["reservation"]["gpu_hours"]) or r["reservation"]["gpu_hours"] <= 0:
         raise Reject("run: reservation must be runs=1 and positive gpu_hours")
     if r["launch"] is not None or r["outcome"] is not None:
         raise Reject("run: packet already has launch/outcome (reuse)")
 
 
-def parse_ledger(text: str):
-    out = []
+def parse_ledger(text: str) -> dict[str, list[dict]]:
+    """Per-RUN entry lists with legal transitions: reserve, then at most one consume or release."""
+    per: dict[str, list[dict]] = {}
     for i, line in enumerate(text.split("\n"), 1):
         if not line.strip():
             continue
         e = loads(line)
         keys(e, LEDGER_KEYS, f"ledger line {i}")
-        if e["schema"] != "budget/1" or e["kind"] not in ("reserve", "consume", "release") \
-                or not RUN_ID.fullmatch(str(e["run_id"])) or not is_int(e["runs"]) or not is_num(e["gpu_hours"]):
+        ok = (e["schema"] == "budget/1" and e["kind"] in ("reserve", "consume", "release")
+              and isinstance(e["run_id"], str) and RUN_ID.fullmatch(e["run_id"])
+              and isinstance(e["approval_sha256"], str) and HEX64.fullmatch(e["approval_sha256"])
+              and isinstance(e["run_sha256"], str) and HEX64.fullmatch(e["run_sha256"])
+              and is_int(e["runs"]) and e["runs"] == 1 and is_num(e["gpu_hours"]) and e["gpu_hours"] >= 0)
+        if not ok:
             raise Reject(f"ledger line {i} invalid")
-        out.append(e)
-    return out
+        parse_time(e["at"], f"ledger line {i}")
+        seq = per.setdefault(e["run_id"], [])
+        if (e["kind"] == "reserve") != (not seq) or len(seq) >= 2:
+            raise Reject(f"ledger line {i}: illegal transition for {e['run_id']}")
+        if seq and (e["approval_sha256"] != seq[0]["approval_sha256"] or e["run_sha256"] != seq[0]["run_sha256"]):
+            raise Reject(f"ledger line {i}: binding differs from the reservation")
+        if e["kind"] == "release" and milli(e["gpu_hours"]) != milli(seq[0]["gpu_hours"]):
+            raise Reject(f"ledger line {i}: release must equal the reservation")
+        seq.append(e)
+    return per
 
 
 # ------------------------------------------------------------------- checks
-def under(path, prefixes):
-    return any(path == p.rstrip("/") or path.startswith(p.rstrip("/") + "/") for p in prefixes)
-
-
 def check_argv(a, r):
     tpl, slots = a["command"]["argv_template"], a["command"]["slots"]
     argv = r["argv"]
     if len(argv) != len(tpl):
         raise Reject(f"argv length {len(argv)} differs from the approved template ({len(tpl)})")
+    values: dict[str, str] = {}
     for i, (t, v) in enumerate(zip(tpl, argv)):
         m = SLOT.fullmatch(t)
         if m and t not in BUILTIN:
             name = m.group(1)
             if not re.fullmatch(slots[name], v, flags=re.ASCII):
                 raise Reject(f"argv[{i}] value {v!r} does not match slot {name}")
-            if name == "run_id" and v != r["run_id"]:
-                raise Reject("argv run_id slot differs from the packet RUN ID")
-            if name == "seed" and (not v.isdigit() or int(v) not in r["seeds"]):
-                raise Reject("argv seed slot not in the packet seeds")
+            if values.setdefault(name, v) != v:
+                raise Reject(f"slot {name} used with inconsistent values")
         elif v != t:
             raise Reject(f"argv[{i}] {v!r} differs from the approved template element {t!r}")
+    if "run_id" in values and values["run_id"] != r["run_id"]:
+        raise Reject("argv run_id slot differs from the packet RUN ID")
+    if "seed" in values:
+        if not values["seed"].isdigit() or [int(values["seed"])] != r["seeds"]:
+            raise Reject("argv seed slot must equal the packet's single seed")
 
 
 def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: Path, repo: Path,
           trusted_uid: int = 0, now: _dt.datetime | None = None) -> dict:
+    """Validate once from captured bytes and return the validated, immutable run spec."""
     now = now or _dt.datetime.now().astimezone()
-    abytes = read_trusted(approval_p, trusted_uid, "approval")
+    production = trusted_uid == 0
+    abytes = read_trusted(approval_p, trusted_uid, APPROVAL_ROOT if production else None, "approval")
     approval = loads(abytes.decode("utf-8"))
     validate_approval(approval)
-    run = loads(read_plain(run_p, "run packet").decode("utf-8"))
+    rbytes = read_plain(run_p, "run packet")
+    run = loads(rbytes.decode("utf-8"))
     validate_run(run)
-    a_sha = hashlib.sha256(abytes).hexdigest()
+    a_sha, r_sha = hashlib.sha256(abytes).hexdigest(), hashlib.sha256(rbytes).hexdigest()
+    store_dir = Path(os.path.abspath(approval_p)).parent
+    if production and store_dir != APPROVAL_ROOT / approval["project"]:
+        raise Reject("approval is not in the protected approval store for its project")
+    if Path(os.path.abspath(budget_p)) != store_dir / LEDGER_NAME:
+        raise Reject(f"budget ledger must be {LEDGER_NAME} beside the approval")
+    if approval["approved_by"].strip() in ("", "PENDING-HUMAN"):
+        raise Reject("approval not signed off by the human (approved_by)")
     if run["approval_sha256"] != a_sha:
         raise Reject("approval digest mismatch")
-    store_dir = Path(os.path.abspath(approval_p)).parent
-    if trusted_uid == 0 and store_dir != APPROVAL_ROOT / approval["project"]:
-        raise Reject("approval is not in the protected approval store for its project")
-    if Path(os.path.abspath(budget_p)).parent != store_dir:
-        raise Reject("budget ledger must live beside the approval in the protected store")
     if run["project"] != approval["project"]:
         raise Reject("project mismatch")
     if parse_time(approval["expires"], "expires") <= now:
         raise Reject("approval expired")
 
-    # environment and seeds
     if run["environment"] != approval["environment"]:
         raise Reject("environment mismatch")
-    allowed_seeds = set(approval["seeds"]["train"]) | set(approval["seeds"]["eval"])
-    if not set(run["seeds"]) <= allowed_seeds:
-        raise Reject("seeds not in the approved lists")
+    if run["env"] != approval["command"]["env"]:
+        raise Reject("run env differs from the approved command env")
+    if not set(run["seeds"]) <= set(approval["seeds"][run["kind"]]):
+        raise Reject(f"seeds not in the approved {run['kind']} list")
     check_argv(approval, run)
 
-    # snapshot identity, frozen surface, editable surface
-    snap = snapshot_files(snapshot)
+    # sealed snapshot identity: location, ownership, content, and commit binding
+    snap_abs = Path(os.path.abspath(snapshot))
+    if production:
+        if snap_abs != RUNS_ROOT / approval["project"] / run["run_id"] / "src":
+            raise Reject("snapshot is not the protected sealed copy for this project and RUN")
+        trusted_chain(snap_abs, trusted_uid, RUNS_ROOT, "sealed snapshot")
+    snap = snapshot_files(snapshot, trusted_uid if production else None)
     if tree_id(snap) != run["snapshot_tree"]:
         raise Reject("sealed snapshot tree hash differs from the packet snapshot_tree")
-    base = base_files(repo, approval["base_tree"])
-    for f in approval["frozen"]:
-        p = Path(os.path.abspath(snapshot)) / f["path"]
-        if f["path"] not in snap:
-            raise Reject(f"frozen file missing: {f['path']}")
-        if hashlib.sha256(read_plain(p, f["path"])).hexdigest() != f["sha256"]:
-            raise Reject(f"frozen file changed: {f['path']}")
-    changed = sorted(p for p in set(snap) | set(base) if snap.get(p) != base.get(p))
-    for p in changed:
+    if commit_tree(repo, run["snapshot_commit"]) != run["snapshot_tree"]:
+        raise Reject("snapshot_commit does not name snapshot_tree")
+    base = tree_files(repo, approval["base_tree"])
+    frozen = {f["path"]: f["sha256"] for f in approval["frozen"]}
+    for path, digest in frozen.items():
+        if path not in snap:
+            raise Reject(f"frozen file missing: {path}")
+        if hashlib.sha256(read_plain(snap_abs / path, path)).hexdigest() != digest:
+            raise Reject(f"frozen file changed: {path}")
+    for p in sorted(p for p in set(snap) | set(base) if snap.get(p) != base.get(p)):
         if not under(p, approval["editable"]):
             raise Reject(f"change outside editable surface: {p}")
-        if any(p == f["path"] for f in approval["frozen"]):
+        if p in frozen:
             raise Reject(f"frozen file changed: {p}")
     cp = approval["contract_path"]
-    if cp not in snap:
-        raise Reject("contract file missing from snapshot")
-    if hashlib.sha256(read_plain(Path(os.path.abspath(snapshot)) / cp, cp)).hexdigest() != approval["contract_sha256"]:
+    if cp not in snap or hashlib.sha256(read_plain(snap_abs / cp, cp)).hexdigest() != approval["contract_sha256"]:
         raise Reject("contract digest mismatch")
 
-    # budget
-    ledger = parse_ledger(read_trusted(budget_p, trusted_uid, "budget ledger").decode("utf-8"))
-    mine = [e for e in ledger if e["approval_sha256"] == a_sha]
-    reserved = sum(e["runs"] for e in mine if e["kind"] == "reserve") - sum(e["runs"] for e in mine if e["kind"] == "release")
-    hours = sum(e["gpu_hours"] for e in mine if e["kind"] == "reserve") - sum(e["gpu_hours"] for e in mine if e["kind"] == "release")
-    entries = [e for e in ledger if e["run_id"] == run["run_id"]]
+    # budget (integer milli-hours; releases only free what they reserved; overages block)
+    per = parse_ledger(read_trusted(budget_p, trusted_uid, APPROVAL_ROOT if production else None,
+                                    "budget ledger").decode("utf-8"))
+    used_runs = used_mh = 0
+    for seq in per.values():
+        if seq[0]["approval_sha256"] != a_sha or (len(seq) == 2 and seq[1]["kind"] == "release"):
+            continue
+        used_runs += 1
+        used_mh += max(milli(seq[0]["gpu_hours"]), milli(seq[1]["gpu_hours"]) if len(seq) == 2 else 0)
+    mine = per.get(run["run_id"], [])
     res = run["reservation"]
+    cap_runs, cap_mh = approval["budget"]["runs"], milli(approval["budget"]["gpu_hours"])
+    spec = {"approval_sha256": a_sha, "run_sha256": r_sha, "run": run, "snapshot": str(snap_abs)}
     if phase == "reserve":
-        if entries:
+        if mine:
             raise Reject("reused RUN ID")
-        if reserved + res["runs"] > approval["budget"]["runs"] or hours + res["gpu_hours"] > approval["budget"]["gpu_hours"] + 1e-9:
+        if used_runs + 1 > cap_runs or used_mh + milli(res["gpu_hours"]) > cap_mh:
             raise Reject("budget exhausted")
         line = {"schema": "budget/1", "kind": "reserve", "run_id": run["run_id"], "approval_sha256": a_sha,
-                "runs": res["runs"], "gpu_hours": res["gpu_hours"], "at": now.isoformat(timespec="seconds")}
-        return {"ok": True, "phase": phase, "ledger_line": json.dumps(line, separators=(",", ":"))}
+                "run_sha256": r_sha, "runs": 1, "gpu_hours": res["gpu_hours"],
+                "at": now.isoformat(timespec="seconds")}
+        return dict(spec, ok=True, phase=phase, ledger_line=json.dumps(line, separators=(",", ":")))
     if phase == "launch":
-        if [e["kind"] for e in entries] != ["reserve"] or entries[0]["approval_sha256"] != a_sha \
-                or entries[0]["runs"] != res["runs"] or entries[0]["gpu_hours"] != res["gpu_hours"]:
-            raise Reject("RUN ID is not reserved exactly once for this approval (or was already consumed/released)")
-        if reserved > approval["budget"]["runs"] or hours > approval["budget"]["gpu_hours"] + 1e-9:
-            raise Reject("ledger over budget")
-        return {"ok": True, "phase": phase, "approval_sha256": a_sha, "snapshot_tree": run["snapshot_tree"]}
+        if [e["kind"] for e in mine] != ["reserve"] or mine[0]["approval_sha256"] != a_sha \
+                or mine[0]["run_sha256"] != r_sha or milli(mine[0]["gpu_hours"]) != milli(res["gpu_hours"]):
+            raise Reject("RUN is not reserved exactly once for this exact packet (or already consumed/released)")
+        if used_runs > cap_runs or used_mh > cap_mh:
+            raise Reject("ledger over budget (unresolved overage)")
+        return dict(spec, ok=True, phase=phase)
     raise Reject(f"unknown phase {phase}")
 
 
@@ -427,11 +554,20 @@ def main(argv=None, trusted_uid: int = 0) -> int:
         print("refusing to run as root (D-016)", file=sys.stderr)
         return 2
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--phase", required=True, choices=("reserve", "launch"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    e = sub.add_parser("export")
+    for k in ("--repo", "--commit", "--dest"):
+        e.add_argument(k, required=True)
+    c = sub.add_parser("check")
+    c.add_argument("--phase", required=True, choices=("reserve", "launch"))
     for k in ("--approval", "--run", "--budget", "--snapshot", "--repo"):
-        ap.add_argument(k, required=True)
+        c.add_argument(k, required=True)
     ns = ap.parse_args(argv)
     try:
+        if ns.cmd == "export":
+            tree = export_commit(Path(ns.repo), ns.commit, Path(ns.dest))
+            print(json.dumps({"commit": ns.commit, "tree": tree, "dest": os.path.abspath(ns.dest)}))
+            return 0
         out = check(ns.phase, Path(ns.approval), Path(ns.run), Path(ns.budget), Path(ns.snapshot),
                     Path(ns.repo), trusted_uid=trusted_uid)
     except (Reject, OSError, UnicodeDecodeError) as e:
@@ -440,7 +576,7 @@ def main(argv=None, trusted_uid: int = 0) -> int:
     if ns.phase == "reserve":
         print(out["ledger_line"])
     else:
-        print(json.dumps(out), file=sys.stderr)
+        print(json.dumps({"ok": True, "run_sha256": out["run_sha256"]}), file=sys.stderr)
     return 0
 
 

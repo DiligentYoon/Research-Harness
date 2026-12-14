@@ -1,0 +1,31 @@
+---
+name: file-channel
+description: Use when delegating a task between the lead and a worker agent through the harness file channel, writing a task or result record, or accepting/rejecting a worker submission. Covers protocol v1 (D-002, D-019).
+---
+
+# File channel v1
+
+The channel is the **only** record of delegated work. Herdr status is a wake-up signal, never evidence.
+
+## Lead
+1. Write a `task/1` record (`schemas/README.md`) as a Markdown file whose first block is a ```json fence. In v1: `research: null`, every check has `runs_in: "codex-sandbox"`, and checks are argv lists that run from the repo root of a materialized tree (no `.git`).
+2. Issue it, which copies it to the lead store (outside the worker checkout) and the mailbox:
+   `/usr/bin/python3 -I -S -B scripts/channel_accept.py issue --store ~/.research-harness/<project> --mailbox <checkout>/.harness/channel <task.md>`
+3. Prompt the worker: `herdr agent prompt <worker> "Execute task <ID>: read .harness/channel/tasks/<ID>.md and follow it exactly."`. Then wait in the background (`herdr agent wait <worker>`), and confirm it is `working` before trusting a `done`.
+4. Accept:
+   `... channel_accept.py accept --store ... --mailbox ... --checkout <checkout> --task-id <ID>`
+   - Exit 0 means accepted, and `acceptance/<ID>.json` is written in the store.
+   - Exit 1 means rejected, and `rejections/` gets a new record.
+
+   Never accept by reading the result yourself.
+5. Before relying on an old acceptance: `... channel_accept.py stale ... --current-commit <sha>`. Any reason means stale.
+6. On a timeout, inspect the pane and the mailbox first. A retry is a **new** task ID with `parent` set; this supersedes the old ID.
+
+## Worker
+- Write only inside `allowed_writes`, never under `exclusions`. **Commit** your work. The checkout must equal that commit when you finish (no stray untracked files outside the mailbox).
+- Run every mandatory check yourself and report its real exit code. A skipped check means the status is not `DONE`.
+- Write `results/<ID>.md` (`result/1`) with `task_sha256` equal to the sha256 of the delivered task file, and `submitted_commit`/`submitted_tree` from `git rev-parse`. The last line is `STATUS: DONE`, `STATUS: BLOCKED — <why>`, or `STATUS: NEEDS-INPUT — <question>`.
+- For a question to the lead, write `requests/<RID>.md` and end your turn with `REQUEST <RID>`.
+
+## Not supported in v1 (manual acceptance, ARCHITECTURE §6)
+Research tasks, human-run checks (simulator/GPU), uncommitted submissions, checks needing git metadata, submodules, and symlinks.

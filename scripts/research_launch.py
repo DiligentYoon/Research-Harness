@@ -1,37 +1,40 @@
 #!/usr/bin/python3 -ISB
-"""research-launch: re-check a reserved run packet, then exec its verified argv as the user.
+"""research-launch: re-check a reserved run packet, then exec exactly the verified argv as the user.
 
 Run ONLY by the human, as the ordinary user (D-012, D-016):
   /usr/bin/python3 -I -S -B research_launch.py --approval A.json --run RUN.json \\
-      --budget budget.jsonl --snapshot /var/lib/research-runs/<RUN>/src --repo GITREPO --run-dir DIR
+      --budget budget.jsonl --snapshot /var/lib/research-runs/<P>/<RUN>/src --repo GITREPO \\
+      [--runs-root ~/research-runs]
 
-1. contract_check phase=launch (the RUN must already be reserved exactly once).
-2. Create --run-dir (must not exist; user-owned output location; becomes the cwd).
-3. Write <run-dir>/launch.json (create-only): run id, pid, host, start time, digests,
-   resolved argv, and the NAMES (not values) of environment variables (D-013).
-4. exec the argv. Placeholders `{snapshot}` and `{run_dir}` are substituted only as the
-   leading part of an argv element. The process keeps this pid, so launch.json identifies it.
+1. contract_check phase=launch. The packet is read ONCE; the validated spec is what runs.
+2. Create <runs-root>/<project>/<RUN> exclusively (the user-level launch claim; becomes the cwd).
+3. Write launch.json (create-only): run id, packet and approval digests, snapshot commit/tree,
+   resolved argv, env NAMES, pid, host, time, state "exec". If exec fails, write
+   launch_failed.json and exit 127.
+4. exec. Placeholders `{snapshot}` / `{run_dir}` are expanded only as one leading builtin.
 
-Environment: the human's environment minus loader/interpreter injection variables, plus the
-packet's `env`, plus RESEARCH_RUN_ID / RESEARCH_RUN_DIR / RESEARCH_SNAPSHOT.
-Limitation (documented in ARCHITECTURE §7): code imported from outside the sealed snapshot,
-e.g. packages installed in editable mode that point at a live checkout, is NOT sealed.
+Environment is minimal and deterministic: PATH=/usr/bin:/bin, HOME, USER, LANG=C.UTF-8, the
+approved command env, and RESEARCH_RUN_ID / RESEARCH_RUN_DIR / RESEARCH_SNAPSHOT. Nothing else
+is inherited. Limitations (ARCHITECTURE §7, PROTECTED_OPS §4): code imported from outside the
+sealed snapshot is not sealed; the claim directory is user-writable (it prevents accidental
+relaunch, not a determined operator); budgets cap declared, not actual, GPU time.
 """
-from __future__ import annotations
-
-import argparse
-import datetime as _dt
-import json
 import os
-import socket
 import sys
-from pathlib import Path
+
+if os.geteuid() == 0:  # before importing anything from this directory
+    print("refusing to run as root (D-016)", file=sys.stderr)
+    sys.exit(2)
+
+import argparse  # noqa: E402
+import datetime as _dt  # noqa: E402
+import json  # noqa: E402
+import pwd  # noqa: E402
+import socket  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import contract_check as cc  # noqa: E402
-
-STRIP_ENV = ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONUSERBASE",
-             "LD_PRELOAD", "LD_AUDIT", "BASH_ENV", "ENV")
 
 
 def resolve(argv: list[str], snapshot: str, run_dir: str) -> list[str]:
@@ -45,53 +48,66 @@ def resolve(argv: list[str], snapshot: str, run_dir: str) -> list[str]:
     return out
 
 
-def prepare(ns, trusted_uid: int) -> tuple[list[str], dict, Path]:
-    result = cc.check("launch", Path(ns.approval), Path(ns.run), Path(ns.budget), Path(ns.snapshot),
-                      Path(ns.repo), trusted_uid=trusted_uid)
-    run = cc.loads(cc.read_plain(Path(ns.run), "run packet").decode("utf-8"))
-    snapshot = os.path.abspath(ns.snapshot)
-    run_dir = Path(os.path.abspath(ns.run_dir))
-    if run_dir == Path(snapshot) or Path(snapshot) in run_dir.parents:
+def prepare(ns, trusted_uid: int):
+    spec = cc.check("launch", Path(ns.approval), Path(ns.run), Path(ns.budget), Path(ns.snapshot),
+                    Path(ns.repo), trusted_uid=trusted_uid)
+    run = spec["run"]  # validated values only; the packet file is never re-read
+    snapshot = spec["snapshot"]
+    root = Path(os.path.abspath(os.path.expanduser(ns.runs_root)))
+    proj = root / run["project"]
+    for d in (root, proj):
+        if not d.exists():
+            os.mkdir(d, 0o755)
+    cc.trusted_chain(proj, os.getuid(), root, "runs root")
+    run_dir = proj / run["run_id"]
+    if Path(snapshot) in run_dir.parents or run_dir == Path(snapshot):
         raise cc.Reject("run dir must be outside the sealed snapshot")
-    parent = run_dir.parent
-    if not parent.is_dir() or parent.is_symlink():
-        raise cc.Reject("run dir parent must be an existing real directory")
-    os.mkdir(run_dir, 0o755)  # fails if it exists: one run, one directory
+    os.mkdir(run_dir, 0o755)  # exclusive: one RUN, one directory, one launch
     argv = resolve(run["argv"], snapshot, str(run_dir))
-    env = {k: v for k, v in os.environ.items() if k not in STRIP_ENV}
+    if not argv[0].startswith("/"):
+        raise cc.Reject("resolved argv[0] must be absolute")
+    user = pwd.getpwuid(os.getuid())
+    env = {"PATH": "/usr/bin:/bin", "HOME": user.pw_dir, "USER": user.pw_name, "LANG": "C.UTF-8"}
     env.update(run["env"])
-    env.update({"RESEARCH_RUN_ID": run["run_id"], "RESEARCH_RUN_DIR": str(run_dir),
-                "RESEARCH_SNAPSHOT": snapshot})
-    record = {"schema": "launch/1", "run_id": run["run_id"], "pid": os.getpid(), "host": socket.gethostname(),
-              "started_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-              "approval_sha256": result["approval_sha256"], "snapshot_tree": result["snapshot_tree"],
-              "argv": argv, "env_names": sorted(env)}
-    fd = os.open(run_dir / "launch.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(record, indent=2) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+    env.update({"RESEARCH_RUN_ID": run["run_id"], "RESEARCH_RUN_DIR": str(run_dir), "RESEARCH_SNAPSHOT": snapshot})
+    record = {"schema": "launch/1", "state": "exec", "run_id": run["run_id"], "task_id": run["task_id"],
+              "run_sha256": spec["run_sha256"], "approval_sha256": spec["approval_sha256"],
+              "snapshot_commit": run["snapshot_commit"], "snapshot_tree": run["snapshot_tree"],
+              "argv": argv, "env_names": sorted(env), "pid": os.getpid(), "host": socket.gethostname(),
+              "started_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+    write_new(run_dir / "launch.json", record)
     return argv, env, run_dir
 
 
+def write_new(p: Path, obj: dict) -> None:
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(obj, indent=2) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def main(argv=None, trusted_uid: int = 0) -> int:
-    if os.geteuid() == 0:
-        print("refusing to run as root (D-016)", file=sys.stderr)
-        return 2
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for k in ("--approval", "--run", "--budget", "--snapshot", "--repo", "--run-dir"):
+    for k in ("--approval", "--run", "--budget", "--snapshot", "--repo"):
         ap.add_argument(k, required=True)
+    ap.add_argument("--runs-root", default="~/research-runs")
     ns = ap.parse_args(argv)
     try:
         cmd, env, run_dir = prepare(ns, trusted_uid)
     except (cc.Reject, OSError, UnicodeDecodeError) as e:
         print(f"research-launch: REFUSED: {e}", file=sys.stderr)
         return 1
-    print(f"research-launch: {json.loads((run_dir / 'launch.json').read_text())['run_id']} pid {os.getpid()}",
-          file=sys.stderr)
+    print(f"research-launch: {run_dir.name} pid {os.getpid()} cwd {run_dir}", file=sys.stderr)
     sys.stderr.flush()
-    os.chdir(run_dir)
-    os.execve(cmd[0], cmd, env)
+    try:
+        os.chdir(run_dir)
+        os.execve(cmd[0], cmd, env)
+    except OSError as e:
+        write_new(run_dir / "launch_failed.json", {"schema": "launch/1", "state": "exec-failed",
+                                                   "error": e.strerror or str(e)})
+        print(f"research-launch: exec failed: {e.strerror}", file=sys.stderr)
+        return 127
     return 127  # not reached
 
 
