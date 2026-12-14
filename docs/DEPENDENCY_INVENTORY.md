@@ -132,3 +132,22 @@ The Superpowers full plugin and the Codex plugin are **not** installed (D-003).
 3. **Skills (at 3.9):** copy-mode installation from the inspected pinned clones (§3), with K-Dense helper fixture execution approved separately.
 
 No step in this inventory requires a privileged system change. The privileged storage of the checker and wrapper (step 3.4) follows human source review (D-016).
+
+## 7. Stage 1 result: analysis env resolution (2026-12-14; dry run, nothing installed)
+- Command and the exact resolved set (name, version, build, md5, sha256, license): `envs/harness-analysis.resolution.json`.
+- **60 packages, 198 MB download**, conda-forge linux-64 only. The largest are libtorch (56 MB), pytorch (29 MB), python (23 MB), and scipy (18 MB).
+- **No CUDA or NVIDIA packages.** PyTorch is `2.7.0 cpu_generic_py312_he264d8d_0`, with OpenBLAS via `nomkl`.
+- Versions vs the research env (isaaclab):
+
+  | Package | Analysis env | Research env |
+  |---|---|---|
+  | torch | 2.7.0 CPU | 2.7.0+cu128 (same version) |
+  | python | 3.12.16 | 3.11 |
+  | numpy | 2.5.5 | 1.26.0 |
+  | scipy | 1.18.1 | 1.15.3 |
+  | sympy | 1.14.0 | 1.13.3 |
+
+  Numerical results from 3.7 examples are therefore not bit-identical to the research env. This is acceptable for verification oracles; note it when comparing.
+- **Licenses:** mostly BSD-3 / MIT / Apache-2.0 / PSF. The GPL/LGPL entries are runtime libraries (gcc runtime, gmp/mpfr/mpc, readline, libgfortran) used as shared libraries; nothing is redistributed.
+- **First attempt:** the unpinned `pytorch=2.7.0=cpu*` solve did not finish in 25 minutes and was stopped. The exact build pin solved in about 13 minutes.
+- **Open before installation (stage 2, separate approval):** inspect the downloaded archives for `pre-link`/`post-link`/`pre-unlink` scripts. This needs a download-only fetch into the package cache. Then install into the dedicated prefix and verify `conda list --explicit --md5` against this file.
