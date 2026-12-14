@@ -42,5 +42,19 @@
 - Design revision 4 records the conditions: acceptance binding, the Isaac Lab adapter scope, and the Phase 4 comparison metrics.
 - Design baseline committed after a sensitive-content check. No push.
 
+### Phase 3.0 — Dependency inventory: DONE, awaiting human approval
+- `docs/DEPENDENCY_INVENTORY.md` revision 3. Codex review T007: 2 B / 3 M / 1 m; re-check T008: ready for the gate after the M2/M3 corrections (applied).
+- Key facts:
+  - Steps 3.1–3.6, 3.8, and 3.10 need **no new distribution** (stdlib `unittest`, system Python `-I -S -B`).
+  - Only 3.7 (math examples) and the K-Dense sympy pilot need an analysis env.
+  - Conda env creation can run package link scripts, so resolve, review, and install are separately gated.
+  - Isaac env versions recorded for the adapter's version guard.
+- Nothing installed. No env created.
+
+| Task | Purpose | Result |
+|---|---|---|
+| T007 | Inventory review | DONE: 2 B / 3 M / 1 m |
+| T008 | Inventory re-check | DONE: ready for gate |
+
 ### Next
-Phase 3.0: dependency inventory (`docs/DEPENDENCY_INVENTORY.md`), reviewed by Codex, then presented for human approval. Nothing is installed.
+Human decisions (DEPENDENCY_INVENTORY §6), then Phase 3.1 (schemas + fixture specs; no installs needed).
