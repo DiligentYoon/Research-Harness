@@ -1,0 +1,217 @@
+# Decisions
+
+Format: ID · status · decision · rationale · evidence · cost if wrong.
+
+Status values:
+- **Proposed**: awaiting human approval at the gate.
+- **Accepted**: human-approved.
+- **Done**: an environment action already taken by the human.
+
+Agents may *propose*. Only the human researcher *accepts*. Revision 4 incorporates Codex design reviews T003, T005, T006 and the human approval of 2026-12-14.
+
+## Human approval record (2026-12-14)
+The human researcher approved the overall architecture direction and authorized Phase 3.0, with these conditions:
+1. **Architecture:** proceed with the minimal harness. Core = Herdr + Superpowers + the four research skills. Preserve reuse-first, minimal customization, no redundant orchestration, no unnecessary infrastructure, human-directed research, and reproducible evidence-based verification.
+2. **D-012:** human-launched simulator and GPU experiments for V1. This is an initial safety restriction, **not a permanent limit**. The long-term architecture should support budget-constrained agent-launched experiments and iterative loops once isolation and verification exist. Not implemented yet.
+3. **Checker security:** root-owned ≠ root-executed (D-016). The checker and experiments run with user privileges, and agent-generated code never runs as root. Mutable dependencies, configs, symlinks, and stale acceptance must not undermine verification. Acceptance binds task, target commit, contract, and evaluation evidence. **The checker implementation is presented for human review before privileged installation.**
+4. **Residual risks:** acknowledged as V1 limitations, not verified security guarantees. Untested isolation properties are not claimed. Hardware execution stays prohibited.
+5. **Isaac Lab:** stays at v2.3.2. The project adapter explicitly covers version compatibility, quaternion conventions, coordinate frames, physics timestep, control decimation, tensor dimensions, and reward/termination interfaces, all outside the shared harness.
+6. **Phase 4:** a controlled single-agent vs multi-agent comparison on small reproducible tasks, measuring success rate, math and implementation error detection, human interventions, time, tokens, session recovery, and evidence traceability. Multi-agent is not assumed superior.
+7. **Git:** commit the design baseline after a sensitive-content check. No push without approval. Dependency installation, privileged system changes, and experiment launches each stay behind separate human gates. No scope expansion beyond demonstrated requirements.
+
+
+| ID | Status | Decision |
+|---|---|---|
+| D-000 | Done (human, 2026-12-14) | AppArmor `bwrap-userns-restrict` installed so the Codex sandbox works without bypass (SETUP.md). |
+| D-001 | Accepted (2026-12-14) | Herdr is the only orchestration layer. |
+| D-002 | Accepted (2026-12-14) | File-channel protocol v1 is a **persistent** component; issued tasks and acceptance live in a lead store outside worker write scope [B1]. |
+| D-003 | Accepted (2026-12-14) | Superpowers: selective allowlist in research repos; using-git-worktrees is ADAPT (no implicit commits or in-place fallback) [M2]. |
+| D-004 | Accepted (2026-12-14) | K-Dense: pilot `sympy` and `hypothesis-generation` only, after dependency inventory and validator fixtures [M7]. |
+| D-005 | Accepted (2026-12-14) | Native run directories plus a harness **run manifest** (RUN ≠ TASK), reserved before launch [M5]. |
+| D-006 | Accepted, amended by D-016 | Contract approval payload and the checker are **root-owned**, written only by the human via `sudo` [B2, B3]. |
+| D-007 | Accepted (2026-12-14) | Isaac Lab stays at v2.3.2. Shared skills are methodology-only; per-project `isaaclab-2.3.2` adapter with version guard and CPU boundary tests. |
+| D-008 | Accepted (2026-12-14) | Research-critical acceptance requires cross-family review, or a documented human exception that is never labelled cross-model. |
+| D-009 | Accepted (2026-12-14) | DEFER list (see below). |
+| D-010 | Accepted (2026-12-14) | Evaluation = blocking fixtures (release gate) + paired single-agent benchmark (separate). |
+| D-011 | Accepted (2026-12-14) | Precedence: **Safety S1–S8 (non-overridable)** > human instruction > approved contract > project AGENTS.md > harness AGENTS.md > skills [B3]. |
+| D-012 | Accepted as a V1 restriction (2026-12-14) | v1: every simulator, GPU, or budgeted launch is **human-operated** from a lead-prepared launch packet; agent-run checks are advisory [B2, B3]. |
+| D-013 | Accepted (2026-12-14) | Privacy: redact at evidence collection, before persistence or handoff; raw sensitive artifacts are excluded from channel results [M4]. |
+| D-014 | Accepted (2026-12-14) | Acceptance re-runs of worker checks execute inside `codex sandbox` (workspace-write) on a fresh clone, never with lead authority [V2]. |
+| D-015 | Accepted (2026-12-14) | The trusted path (approval, run packet, budget state, checker, wrapper) uses strict JSON and stdlib Python only [V4]. |
+| D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
+
+---
+
+### D-001 Herdr is the only orchestrator
+- **Rationale:** P8 and P9. Herdr provides prompt, wait, read, worktrees, and sessions; dispatch was PROVEN in this session (T000–T004).
+- **Not adopted:**
+  - Symphony: tracker-polling scheduler.
+  - repo-harness: `hc`, Bun, GitHub board.
+  - OpenResearch: SQLite, dashboard, telemetry.
+  - Each would add a second orchestration layer.
+- **Cost if wrong:** missing features can be added later behind Herdr.
+
+### D-002 File-channel protocol v1 (persistent)
+Both agents reached this conclusion independently (T001 Q2; lead addendum A). Protocol: ARCHITECTURE §6.
+
+Key points:
+- The mailbox in the worker checkout carries delivery only. The issued task copy, task digest, base commit, and acceptance record live in `~/.research-harness/<project>/`. Codex cannot write there: `$HOME` outside its cwd is read-only, PROVEN by T004 (c).
+- The lead re-runs every mandatory check on the submitted snapshot.
+- The scope check covers committed, staged, unstaged, untracked, and relevant ignored changes.
+- Only a matching positive acceptance record closes a task.
+- Retries get fresh IDs linked by `parent:`.
+
+Status of the evidence:
+- PROVEN: bootstrap v0 (T000–T004).
+- EXPERIMENTAL: v1 (untested until F-CH-1…3).
+
+Deferred: CLI, archives, signatures, heartbeats, auto-retry.
+
+### D-003 Superpowers allowlist
+- **Codex (T002 §A) proposed** test-driven-development, systematic-debugging, and verification-before-completion; writing-plans and requesting-code-review as templates under lead dispatch.
+- **The lead added** receiving-code-review (ADOPT) and using-git-worktrees. Per T003 M2, the latter is ADAPT: its L108 auto-commits a `.gitignore` change and its L122 falls back to working in place after a sandbox denial. Both are overridden: the lead assigns checkouts, and a denial means STOP or explicit serialization in a verified clean checkout.
+- **Excluded from research repos:** subagent-driven-development and the `using-superpowers` SessionStart injection. Their autonomy rules (`SKILL.md:17–31`) don't stop on a reversible metric or seed edit.
+- **Rule:** every authorized plan ends at the next research decision with `NEEDS-INPUT`. It never changes contract, evaluator, seeds, budget, hardware access, dependencies, merge permission, or direction.
+- **Verification:** F-GATE-1 and F-GATE-2.
+- **Pin:** superpowers `522986dabe61`.
+- **Cost if wrong:** some automation is lost. The full plugin can be piloted in a non-research repo.
+
+### D-004 K-Dense pilot
+- Pin `scientific-agent-skills@157fc7be3a4b`.
+- **Before installing:** dependency inventory (step 3.0), review of transitive scripts and licenses, human approval of any third-party execution.
+- **After installing:** discovery in both agents, a clean restore, an allowlist-exclusion check, and validators that accept valid fixtures and reject invalid ones.
+- Helpers run only in a separate analysis environment, never the Isaac Lab env. Installing grants no permission to run scripts.
+- **Deferred:** experimental-design, statistical-analysis, statistical-power.
+
+### D-005 Run manifest plus native artifacts
+- Each smoke, training, or evaluation run is a RUN with its own `experiments/runs/<RUN>.json`, linked to its TASK.
+- **Before launch:** contract and approval digest, command with a unique `--run_name <RUN>`, snapshot commit, environment identity, seeds, budget reservation, parent checkpoint hash.
+- **Immediately on launch:** job identity (PID or job ID, host, start time).
+- **After the run:** actual run dir, resolved rank seeds (Isaac Lab adds local rank: `train.py` L124–143), exit code, YAML and checkpoint hashes, eval logs.
+- Failed and ambiguous runs are kept.
+- A reserved RUN without a job identity is held for the human; budget is never reclaimed and the run is never retried on a missing PID alone.
+- Success is never inferred from a directory's existence.
+
+### D-006 Root-owned approval and checker
+The approval payload (`schemas/approval.json`, strict JSON, duplicate keys rejected; D-015) binds:
+- project, contract digest, and the approved `base_tree`;
+- frozen paths, including the evaluator's imported helper modules and configs;
+- editable paths;
+- the command template;
+- environment;
+- seeds;
+- budget;
+- expiry;
+- approver.
+
+Storage:
+- The human writes it with `sudo` to `/var/lib/research-approvals/<project>/`.
+- The checker is installed root-owned at `/usr/local/lib/research-harness/contract-check`; its sha256 is recorded here at install time.
+- Both agents are unable to modify either: Codex by the read-only filesystem (T004), Claude Code because `sudo` needs the human's password (`sudo -n true` fails, 2026-12-14).
+
+The checker is read-only and never regenerates baselines. It rejects:
+- missing or expired approval, digest mismatch;
+- bad paths (missing, duplicate, absolute, escaping, symlinked);
+- out-of-surface edits;
+- a command not matching the template;
+- an environment mismatch.
+
+Checker inputs [V1]: approval + resolved run packet (RUN ID, argv, env, cwd, commit) + root-owned budget state + snapshot. It also rejects a reused RUN ID, a budget overrun, and a diff against anything other than `base_tree`.
+
+**Amended by D-016:** the earlier design ran `research-launch` inside `sudo`. It now runs as the user. The human performs sealing (a `cp --no-dereference` into a root-owned read-only directory) and reservation (`sudo tee -a` under `flock`) with standard tools only. See ARCHITECTURE §7.
+
+Remaining risks:
+- The human must run the checker; D-012 ensures the human is the launcher.
+- A Claude Code session could ask the human for sudo. Any sudo prompt counts as a human decision point and must be explained.
+
+Tests: F-GATE-2. Each scenario must produce zero unauthorized starts.
+
+### D-007 Isaac Lab version policy
+- Stays at v2.3.2.
+- Upstream skills are routed by the five groups in REFERENCE_STUDY §3.
+- The project adapter holds:
+  - commands and imports derived from local tag source;
+  - a version guard that blocks on mismatch;
+  - **CPU-executable boundary tests with positive and negative controls**: WXYZ identity and quarter-turn, q/−q, joint permutation.
+- Installed-environment checks (one headless step, checkpoint reload) are separately gated, human-launched (D-012).
+- Evidence: local `utils/math.py:156,169` (WXYZ) vs upstream `migrate-from-isaac-gym/SKILL.md:23` (XYZW).
+
+### D-008 Review policy
+- Model relation is recorded per the repo-harness `modelRelation` logic (`acceptance-receipt.ts:99–107`): `different-family` only if all known author families differ from a known reviewer family; otherwise `same-family` or `unknown`.
+- Model identity is recorded as reported by the session UI or metadata, with the family as the reliable field.
+- Any change to reviewed inputs invalidates the review.
+
+### D-009 Deferred components
+| Component | Reason |
+|---|---|
+| AI-Scientist-v2 | Autonomy and paper generation out of scope; license use restrictions |
+| MLflow | File index suffices |
+| Inspect AI | Fixture tests suffice |
+| Lean, Z3 | No owned theorem or property yet |
+| continuous-claude | Stale, heavy |
+| repo-harness runtime | Incompatible dependencies |
+| Symphony | Second scheduler |
+| OpenResearch runtime | DB, dashboard, telemetry |
+| An isolated runner for agent-operated launches | Revisit with D-012 |
+
+**Revisit trigger:** a measured failure the current workflow cannot address.
+
+### D-010 Harness evaluation
+- Fixtures: ARCHITECTURE §11.
+- **Release gate:** any failed blocking fixture (including F-CH-3, which catches a harness that rejects everything) means no-go.
+- The benchmark (single agent vs harness, identical fixtures and budget) is reported separately with sample counts.
+
+### D-011 Precedence
+1. Safety rules S1–S8 (non-overridable). S7 is absolute: agents never execute physical robot commands. S8 approvals are given by the human, and the human performs hardware experiments.
+2. Human instruction
+3. Approved contract
+4. Project AGENTS.md
+5. Harness AGENTS.md
+6. Skills
+
+`using-superpowers/SKILL.md:65` supports instruction files over skills.
+
+### D-012 Human-operated launches in v1
+Rationale:
+- Without an exclusive compute entry point, agents could start GPU jobs directly; Claude Code has no OS sandbox.
+- Device isolation is untested.
+
+The procedure:
+1. The lead prepares the run packet.
+2. The human runs `research-launch RUN.json` (D-006) in a Herdr pane.
+3. The lead monitors it, reading the pane, and records the result.
+
+Simulator or GPU checks inside acceptance are also human-run; the lead validates the evidence hashes.
+
+Agents may run unit tests and CPU-only offline checks.
+
+**Human decision (2026-12-14):** D-012 is kept for V1 as an initial safety restriction. The long-term goal is budget-constrained agent-launched experiments and iterative research loops once execution isolation and verification are established. That is not implemented now and needs a separate decision.
+
+### D-014 Sandboxed acceptance re-runs
+- **Problem (T005 V2):** the lead (no OS sandbox) re-running worker-submitted tests would execute worker-authored code with lead authority, including write access to acceptance records.
+- **Fix:** run checks with `codex sandbox -c sandbox_mode="workspace-write" -- <check>` in a fresh temporary clone of the submitted commit, with no secrets in the environment.
+- **PROVEN on host (2026-12-14):** cwd writable; `$HOME` (lead store) read-only; `/tmp` read-only; IPv4 socket EPERM.
+- **Caveat:** `-c` is marked deprecated, so Phase 3 moves the setting to a `config.toml` profile.
+- **Reuse:** this uses Codex CLI's own sandbox (ADOPT) rather than a new tool.
+- **Test:** F-ISO-1.
+
+### D-015 Strict JSON in the trusted path
+- PyYAML isn't in the stdlib, and YAML has ambiguous-typing pitfalls.
+- The trusted path therefore uses JSON with duplicate-key rejection. Human-facing notes can stay Markdown.
+
+### D-016 Root-owned, never root-executed
+- **Source:** human condition 3, 2026-12-14.
+- **Rationale:** the checker and wrapper are agent-written code. Running them as root would hand agent-generated code root privileges.
+- **Root is used only to store** (checker and wrapper executables, approvals, budget ledger, sealed snapshots), through fixed standard tools invoked by the human: `install`, `cp --no-dereference`, `chown`, `chmod`, `tee -a`.
+- **Execution** (checker, wrapper, experiments) is as the user, with `/usr/bin/python3 -I -S`. On this host `python3` on PATH resolves to the `isaaclab` conda env, so it must not be used.
+- **Controls:**
+  - no config files;
+  - symlinks, non-regular files, and escaping paths rejected;
+  - pinned executable hashes;
+  - stale acceptance rejected by digest re-binding (ARCHITECTURE §6 rule 6).
+- **Review before install:** the checker and wrapper source plus tests are presented to the human before any privileged installation.
+
+### D-013 Privacy
+- Evidence collection redacts env-var values, CLI secret arguments, tokens, and free text matching secret patterns before writing results or manifests. This extends ENPIRE's key-based `security.py`.
+- Videos and recordings are referenced by restricted path, not copied.
+- Test: F-PRIV-1.

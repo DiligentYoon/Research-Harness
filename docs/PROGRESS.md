@@ -1,0 +1,46 @@
+# Progress
+
+## 2026-12-14
+### Phase 0 — Bootstrap: DONE
+- Herdr 0.9.5 client and server compatible. Lead pane `w3:p1` (`lead`), Codex pane `w3:p2` (`codex`, GPT family; the UI footer shows "GPT-6.3-Astra"; codex-cli 0.177.4).
+- Codex sandbox initially could not run anything (bwrap vs AppArmor userns restriction). The human installed `bwrap-userns-restrict` (D-000). Sandbox probes recorded in SETUP.md.
+- Lead → Codex via Herdr: OK. Codex → Herdr: `PermissionDenied` (kept; no bypass). File channel round trip T000: OK (sha256 match, request R000 delivered).
+
+### Phase 1 — Reference study: DONE
+- Independent studies: lead (`docs/study/claude-independent.md`), Codex T001 (`docs/study/codex-independent.md`). Codex confirmed independence.
+- Exchange: `claude-on-codex.md`, Codex T002 `codex-on-claude.md`. The lead spot-checked Codex citations (all held) and applied its corrections.
+- Consolidated: REFERENCE_STUDY, COMPONENT_MATRIX, DECISIONS (D-001…D-011 proposed).
+
+### Phase 2 — Architecture: revision 3, AT HUMAN APPROVAL GATE
+- Revision 1 drafted. Codex's independent cross-family design review T003 found 3 BLOCKING, 7 MAJOR, and 3 MINOR issues (`docs/study/codex-design-review.md`).
+- T004 probed sandbox writable roots, sockets, and devices (evidence for B3).
+- Revision 2 remediates every finding. The main changes:
+  - root-owned approval store and checker;
+  - human-operated launches in v1;
+  - lead store for issued tasks and acceptance;
+  - RUN ≠ TASK manifests;
+  - Safety rules above human instruction;
+  - schemas and fixtures first.
+- Re-review T005: 8 resolved, 5 partial, 2 new BLOCKING (V1 checker binding, V2 lead re-run authority), 2 MAJOR, 1 MINOR.
+- Revision 3 remediates all of them: root-owned `research-launch` wrapper with a sealed snapshot, strict-JSON trusted path, sandboxed acceptance re-runs via `codex sandbox` (PROVEN probe), bootstrap v0 for steps 3.0–3.3, and evidence-scope corrections.
+- Re-review T006: ready for the gate (staged Phase 3 under D-012). 7 resolved, 3 partial (B3, M3, V1), 0 BLOCKING, 2 MAJOR, 2 MINOR. Wording fixes applied; MAJOR items recorded as activation preconditions in IMPLEMENTATION_PLAN.
+
+### Channel log
+| Task | Purpose | Result |
+|---|---|---|
+| T000 | Channel round trip | DONE, verified |
+| T001 | Independent reference study | DONE |
+| T002 | Exchange critique | DONE |
+| T003 | Independent design review (rev 1) | DONE: 3 B / 7 M / 3 m |
+| T004 | Sandbox writable-roots probe | DONE |
+| T005 | Re-review of rev 2 | DONE: not ready (V1, V2 blocking) |
+| T006 | Re-review of rev 3 | DONE: ready for gate |
+
+### Human Approval Gate: PASSED with conditions (2026-12-14)
+- Direction approved. D-001…D-015 accepted; D-012 accepted as a V1 restriction.
+- D-016 added: root-owned, never root-executed.
+- Design revision 4 records the conditions: acceptance binding, the Isaac Lab adapter scope, and the Phase 4 comparison metrics.
+- Design baseline committed after a sensitive-content check. No push.
+
+### Next
+Phase 3.0: dependency inventory (`docs/DEPENDENCY_INVENTORY.md`), reviewed by Codex, then presented for human approval. Nothing is installed.

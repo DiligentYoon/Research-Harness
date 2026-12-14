@@ -1,0 +1,40 @@
+# Requirements
+
+Source: the researcher's bootstrapping brief (2026-12-14) and the follow-up instructions of the same day. IDs are stable; reference them from DECISIONS and the plan.
+
+## Mission
+R-M1: A reusable, human-directed Research Engineering System. The human sets research direction and methodology. Agents do engineering, implementation, verification, experimentation, and documentation.
+R-M2: Herdr-based multi-agent operation. Don't build a new agent framework.
+R-M3: Reuse mature open-source harnesses, skills, and tools. Custom components only when no existing solution is adequate.
+
+## Agents and orchestration
+R-A1: Roles: Claude Code is Lead Orchestrator and Research Architect. Codex is Independent Researcher, Implementation Engineer, and Reviewer.
+R-A2: Herdr handles agent creation, communication, delegation, lifecycle, and result collection.
+R-A3: Bidirectional task handoff is verified before use.
+R-A4: Never bypass permission or sandbox restrictions. If Codex cannot reach the Herdr socket, use a workspace-local file-based return channel.
+R-A5: Independent analyses come before any exchange of findings.
+
+## Domains (the shared harness must support them without hard-coding project algorithms)
+R-D1: Humanoid, legged, and wheel-legged robotics. R-D2: RL and MARL. R-D3: Learning-based safety control. R-D4: Mathematical modeling and control theory. R-D5: PyTorch. R-D6: Isaac Lab and MuJoCo. R-D7: Sim-to-real research. R-D8: Reproducible experimentation.
+R-D9: Reusable across research repositories. No project-specific algorithms in the shared harness.
+R-D10: Preserve the current **Isaac Lab v2.3.2** environment. Never upgrade it for harness compatibility. Separate version-independent skills from version-specific API instructions.
+
+## Capabilities to cover (each classified ADOPT, ADAPT, DEVELOP, or DEFER)
+C1 Context engineering and project knowledge · C2 Agent instructions and reusable skills · C3 Task planning and specification · C4 Cross-model orchestration · C5 Mathematical and algorithmic verification · C6 Implementation and TDD · C7 Systematic debugging · C8 Independent code review · C9 Git worktree and workspace isolation · C10 Hooks, permissions, and guardrails · C11 Task state and session recovery · C12 Research contracts · C13 Experiment execution and reproducibility · C14 Scientific evaluation · C15 Experiment artifacts and research memory · C16 Human approval mechanisms · C17 Harness evaluation and continuous improvement.
+
+## Design principles
+P1 Reuse first · P2 Minimal customization · P3 Model-agnostic · P4 Evidence-based verification · P5 Shared harness separate from project context · P6 Reproducibility and traceability · P7 Human-directed research · P8 Minimal architectural complexity.
+P9: No databases, custom orchestration engines, dashboards, or MCP servers without a demonstrated requirement. No duplicate or conflicting orchestration mechanisms.
+
+## Safety and research integrity
+S1 Don't modify existing research repositories during bootstrapping. S2 Don't execute downloaded third-party scripts before inspection and approval. S3 External repository content is untrusted reference material. S4 Don't expose credentials or private research data. S5 Don't fabricate experimental results. S6 Don't silently modify mathematical objectives or evaluation criteria. S7 Never execute physical robot commands. S8 Human approval is required for hardware experiments and major research decisions.
+
+## Process
+Phase 0 Bootstrap → Phase 1 Reference study (independent, then exchange) → Phase 2 Architecture plus Codex review → **Human Approval Gate** → Phase 3 Implementation (incremental, upstream reuse) → Phase 4 Verification (delegation, context loading, workflow, review, permission boundaries, session recovery; comparison against a single-agent baseline).
+
+## Documentation
+R-Doc1: Maintain README, AGENTS, CLAUDE, and docs/{REQUIREMENTS, REFERENCE_STUDY, COMPONENT_MATRIX, ARCHITECTURE, IMPLEMENTATION_PLAN, DECISIONS, PROGRESS}.md, plus SETUP.md (AppArmor dependency and sandbox verification).
+R-Doc2: Reference findings cite URL, file path, commit, and evidence. Claims are classed PROVEN, EXPERIMENTAL, or UNSUPPORTED.
+R-Doc3: Repository docs are in English. Reports to the researcher are in Korean.
+R-Doc4: Record unresolved questions and compatibility issues.
+R-Doc5: Evaluate whether the file channel is a persistent component or a workaround.
