@@ -320,9 +320,61 @@ class FGate2a(Gate):
                        self.repo, trusted_uid=UID, now=late)
         self.assertEqual(json.loads(out["ledger_line"])["kind"], "release")
 
+    def finalize(self, phase, hours=None, now=None):
+        return cc.check(phase, self.store / "approval.json", self.run_p, self.ledger, self.snapshot, self.repo,
+                        trusted_uid=UID, now=now or NOW, actual_hours=hours)
+
+    def test_units_grid_bounds_and_overflow(self):
+        for bad in (1e-10, 0.0001, 0.0004, 0.4004, 2e6, 1e308, -1.0):
+            with self.assertRaises(cc.Reject, msg=bad):
+                cc.units(bad, "x")
+        self.assertEqual([cc.units(x, "x") for x in (0.001, 0.1, 0.5, 2, 999999.999)], [1, 100, 500, 2000, 999999999])
+        self.assertEqual(cc.units(0, "x", allow_zero=True), 0)
+        with self.assertRaises(cc.Reject):
+            cc.units(0, "x")
+        with self.assertRaises(cc.Reject):  # off-grid amount in a stored ledger line
+            cc.parse_ledger(json.dumps({"schema": "budget/1", "kind": "reserve", "run_id": "R009", "approval_sha256": "a" * 64,
+                                        "run_sha256": "b" * 64, "runs": 1, "gpu_hours": 0.0004,
+                                        "at": "2026-12-14T00:00:00+09:00"}) + "\n")
+
+    def test_finalize_shares_full_reservation_binding(self):
+        # a stored reserve for this packet but a different approval digest / amount cannot be finalized
+        line = json.loads(self.check("reserve")["ledger_line"])
+        for field, value in (("approval_sha256", "c" * 64), ("gpu_hours", 0.25)):
+            bad = dict(line, **{field: value})
+            self.ledger.write_text(json.dumps(bad) + "\n")
+            for phase, h in (("release", None), ("consume", 0.1), ("launch", None)):
+                with self.assertRaises(cc.Reject, msg=(field, phase)):
+                    self.finalize(phase, h)
+
+    def test_release_frees_exact_reservation_and_takes_no_hours(self):
+        self.reserve()
+        with self.assertRaises(cc.Reject):
+            self.finalize("release", 0.1)
+        self.assertEqual(json.loads(self.finalize("release")["ledger_line"])["gpu_hours"], 0.5)
+        with self.assertRaises(cc.Reject):
+            self.finalize("consume")  # consume needs hours
+
+    def test_late_consume_and_zero_usage(self):
+        self.reserve()
+        late = NOW + dt.timedelta(days=31)
+        self.assertEqual(json.loads(self.finalize("consume", 0, now=late)["ledger_line"])["gpu_hours"], 0)
+        with self.assertRaises(cc.Reject):
+            self.finalize("consume", 0.0004)
+
+    def test_unterminated_ledger_refused_for_every_phase(self):
+        line = self.check("reserve")["ledger_line"]
+        self.ledger.write_text(line)  # complete JSON, no newline: an interrupted append
+        for phase, h in (("reserve", None), ("launch", None), ("release", None), ("consume", 0.1)):
+            with self.assertRaises(cc.Reject, msg=phase) as cm:
+                self.finalize(phase, h)
+            self.assertIn("newline", str(cm.exception))
+
     def test_precision_and_disjoint_seeds(self):
         self.write_run(reservation={"runs": 1, "gpu_hours": 0.0001})
         self.rejects("at most 3 decimals")
+        self.write_run(reservation={"runs": 1, "gpu_hours": 1e-10})
+        self.rejects("at least 0.001")
         self.approval["seeds"]["eval"] = [1]
         self.write_approval()
         self.write_run()
@@ -333,6 +385,10 @@ class FGate2a(Gate):
         tpl = ["/usr/bin/python3", "{snapshot}/x.py", "--name", "{run_id}"]
         out = rlm.resolve(["/usr/bin/python3", "{snapshot}/x.py", "--name", "{snapshot}"], tpl, "/S", "/D")
         self.assertEqual(out, ["/usr/bin/python3", "/S/x.py", "--name", "{snapshot}"])
+
+    def test_setuid_bit_in_snapshot_rejected(self):
+        os.chmod(self.snapshot / "policy" / "net.py", 0o4644)
+        self.rejects("setuid")
 
     def test_bool_reservation_rejected(self):
         self.write_run(reservation={"runs": True, "gpu_hours": 0.5})
@@ -398,7 +454,33 @@ class FGate2b(Gate):
         self.assertTrue(self.check()["ok"])  # sealed copy unaffected; identity = sealed tree
 
 
+def documented_locked_append() -> str:
+    """The exact LOCKED_APPEND body from docs/PROTECTED_OPS.md, with `sudo /usr/bin/tee` replaced by
+    `/usr/bin/tee` (the only substitution), so the test exercises the documented program text."""
+    doc = (ROOT / "docs" / "PROTECTED_OPS.md").read_text()
+    body = doc.split("LOCKED_APPEND='", 1)[1].split("'\n", 1)[0]
+    assert body.count("sudo /usr/bin/tee") == 1 and "sudo" not in body.replace("sudo /usr/bin/tee", "")
+    return body.replace("sudo /usr/bin/tee", "/usr/bin/tee")
+
+
 class FGate2c(Gate):
+    def setUp(self):
+        super().setUp()
+        self.tdir = self.td / "tools"  # stands in for /usr/local/lib/research-harness
+        self.tdir.mkdir()
+        (self.tdir / "contract_check.py").write_text(RUNNER.format(mod="contract_check") + "\n")
+        self.body = documented_locked_append()
+
+    def locked(self, run_p, *phase):
+        args = ["--approval", str(self.store / "approval.json"), "--run", str(run_p), "--budget", str(self.ledger),
+                "--snapshot", str(self.snapshot), "--repo", str(self.repo)]
+        return subprocess.Popen(["/usr/bin/flock", str(self.ledger), "/bin/bash", "-euo", "pipefail", "-c", self.body,
+                                 "_", str(self.tdir), str(self.ledger), *phase, *args],
+                                stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"})
+
+    def lines(self):
+        return [json.loads(ln) for ln in self.ledger.read_text().splitlines() if ln]
+
     def test_concurrent_reservations_for_last_slot_via_documented_pipeline(self):
         self.approval["budget"]["runs"] = 1
         self.write_approval()
@@ -407,21 +489,21 @@ class FGate2c(Gate):
             p = self.td / f"{rid}.json"
             self.write_run(run_id=rid, argv=argv_for(rid=rid))
             p.write_text(self.run_p.read_text())
-            inner = ["/usr/bin/python3", "-ISB", "-c", RUNNER.format(mod="contract_check"), "check", "--phase",
-                     "reserve", "--approval", str(self.store / "approval.json"), "--run", str(p), "--budget",
-                     str(self.ledger), "--snapshot", str(self.snapshot), "--repo", str(self.repo)]
-            q = " ".join("'" + a.replace("'", "'\\''") + "'" for a in inner)
-            # Same shape as PROTECTED_OPS §3(c), with `tee -a` standing in for `sudo tee -a`.
-            script = (f'line=$({q}); [ "$(printf "%s\\n" "$line" | wc -l)" -eq 1 ]; '
-                      f'printf "%s\\n" "$line" | tee -a "{self.ledger}" >/dev/null; '
-                      f'tail -n 1 "{self.ledger}" | grep -qxF "$line"')
-            procs.append(subprocess.Popen(["/usr/bin/flock", str(self.ledger), "/bin/bash", "-euo", "pipefail",
-                                           "-c", script], stderr=subprocess.DEVNULL))
+            procs.append(self.locked(p, "--phase", "reserve"))
         codes = sorted(p.wait() for p in procs)
-        lines = [ln for ln in self.ledger.read_text().splitlines() if ln]
         self.assertEqual(codes[0], 0)
         self.assertNotEqual(codes[1], 0)
-        self.assertEqual(len(lines), 1)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertTrue(self.ledger.read_text().endswith("\n"))
+
+    def test_documented_finalize_forms_and_refusals_append_nothing(self):
+        self.assertEqual(self.locked(self.run_p, "--phase", "reserve").wait(), 0)
+        self.assertNotEqual(self.locked(self.run_p, "--phase", "release", "--gpu-hours", "0.1").wait(), 0)
+        self.assertNotEqual(self.locked(self.run_p, "--phase", "consume", "--gpu-hours", "0.0004").wait(), 0)
+        self.assertEqual(len(self.lines()), 1)  # refusals produce no output and append nothing
+        self.assertEqual(self.locked(self.run_p, "--phase", "consume", "--gpu-hours", "0.42").wait(), 0)
+        self.assertNotEqual(self.locked(self.run_p, "--phase", "release").wait(), 0)  # finalized once
+        self.assertEqual([(e["kind"], e["gpu_hours"]) for e in self.lines()], [("reserve", 0.5), ("consume", 0.42)])
 
 
 class Launch(Gate):
@@ -452,6 +534,23 @@ class Launch(Gate):
         self.assertNotIn("PYTHONPATH", rec["env_names"])
         self.assertEqual(self.launch(self.td / "out").returncode, 1)  # same RUN: claim exists
 
+    def test_receipt_and_cwd_follow_the_created_directory(self):
+        self.reserve()
+        ns = rl.argparse.Namespace(approval=str(self.store / "approval.json"), run=str(self.run_p),
+                                   budget=str(self.ledger), snapshot=str(self.snapshot), repo=str(self.repo),
+                                   runs_root=str(self.td / "out"))
+        _, _, run_dir, dfd = rl.prepare(ns, UID)
+        try:
+            moved = run_dir.with_name("moved")
+            os.rename(run_dir, moved)
+            os.mkdir(run_dir)  # an impostor at the old path
+            rl.write_new(dfd, "probe.json", {})
+            self.assertTrue((moved / "probe.json").is_file())
+            self.assertTrue((moved / "launch.json").is_file())
+            self.assertEqual(os.listdir(run_dir), [])
+        finally:
+            os.close(dfd)
+
     def test_packet_replaced_after_validation_is_not_executed(self):
         self.reserve()
         original = cc.check
@@ -467,7 +566,8 @@ class Launch(Gate):
             ns = rl.argparse.Namespace(approval=str(self.store / "approval.json"), run=str(self.run_p),
                                        budget=str(self.ledger), snapshot=str(self.snapshot), repo=str(self.repo),
                                        runs_root=str(self.td / "out"))
-            argv, _, _ = rl.prepare(ns, UID)
+            argv, _, _, dfd = rl.prepare(ns, UID)
+            os.close(dfd)
         finally:
             rl.cc.check = original
         self.assertEqual(argv[2], str(self.snapshot) + "/policy/run.py")

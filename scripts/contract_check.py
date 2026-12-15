@@ -54,6 +54,7 @@ GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AT
            "LANG": "C", "PATH": "/usr/bin:/bin"}
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 MILLI = 1000  # budget arithmetic in integer milli-GPU-hours
+MAX_HOURS = 1_000_000  # bound before scaling (no float overflow)
 
 
 class Reject(Exception):
@@ -94,15 +95,18 @@ def is_num(x):
     return (is_int(x) or isinstance(x, float)) and math.isfinite(x)
 
 
-def milli(x) -> int:
-    return int(round(x * MILLI))
-
-
-def exact_milli(x, what) -> int:
-    """Positive amount with at most milli-hour precision (no silent rounding to zero)."""
-    if not is_num(x) or x <= 0 or abs(milli(x) - x * MILLI) > 1e-6:
-        raise Reject(f"{what}: gpu_hours must be positive with at most 3 decimals")
-    return milli(x)
+def units(x, what, allow_zero=False) -> int:
+    """The single conversion from a gpu_hours number to integer milli-hours. The value must lie
+    on the milli-hour grid (at most 3 decimals) and be bounded; it is at least one unit unless
+    allow_zero (actual usage may be zero). Used for caps, reservations, finalization and replay."""
+    if not is_num(x) or x < 0 or x > MAX_HOURS:
+        raise Reject(f"{what}: gpu_hours must be a number in [0, {MAX_HOURS}]")
+    m = int(round(x * MILLI))
+    if abs(m - x * MILLI) > 1e-6:
+        raise Reject(f"{what}: gpu_hours must have at most 3 decimals")
+    if m < (0 if allow_zero else 1):
+        raise Reject(f"{what}: gpu_hours must be at least 0.001")
+    return m
 
 
 def relpath(s, what="path") -> str:
@@ -316,6 +320,8 @@ def snapshot_files(root: Path, trusted_uid: int | None) -> dict[str, tuple[str, 
                 continue
             if not stat.S_ISREG(st.st_mode):
                 raise Reject(f"non-regular file in snapshot: {rel}")
+            if st.st_mode & 0o7000:
+                raise Reject(f"setuid/setgid/sticky bit in snapshot: {rel}")
             mode = "100755" if st.st_mode & 0o100 else "100644"
             out[rel] = (mode, _blob_id(read_plain(Path(full), rel)))
     return out
@@ -384,7 +390,7 @@ def validate_approval(a):
     keys(a["budget"], {"runs", "gpu_hours"}, "approval budget")
     if not is_int(a["budget"]["runs"]) or a["budget"]["runs"] < 1:
         raise Reject("approval: budget invalid")
-    exact_milli(a["budget"]["gpu_hours"], "approval budget")
+    units(a["budget"]["gpu_hours"], "approval budget")
     if not isinstance(a["approved_by"], str):
         raise Reject("approval: approved_by must be a string")
     parse_time(a["expires"], "approval expires")
@@ -410,7 +416,7 @@ def validate_run(r):
     keys(r["reservation"], {"runs", "gpu_hours"}, "run reservation")
     if not is_int(r["reservation"]["runs"]) or r["reservation"]["runs"] != 1:
         raise Reject("run: reservation must be runs=1 and positive gpu_hours")
-    exact_milli(r["reservation"]["gpu_hours"], "run reservation")
+    units(r["reservation"]["gpu_hours"], "run reservation")
     if r["launch"] is not None or r["outcome"] is not None:
         raise Reject("run: packet already has launch/outcome (reuse)")
 
@@ -427,16 +433,17 @@ def parse_ledger(text: str) -> dict[str, list[dict]]:
               and isinstance(e["run_id"], str) and RUN_ID.fullmatch(e["run_id"])
               and isinstance(e["approval_sha256"], str) and HEX64.fullmatch(e["approval_sha256"])
               and isinstance(e["run_sha256"], str) and HEX64.fullmatch(e["run_sha256"])
-              and is_int(e["runs"]) and e["runs"] == 1 and is_num(e["gpu_hours"]) and e["gpu_hours"] >= 0)
+              and is_int(e["runs"]) and e["runs"] == 1)
         if not ok:
             raise Reject(f"ledger line {i} invalid")
+        e["units"] = units(e["gpu_hours"], f"ledger line {i}", allow_zero=e["kind"] == "consume")
         parse_time(e["at"], f"ledger line {i}")
         seq = per.setdefault(e["run_id"], [])
         if (e["kind"] == "reserve") != (not seq) or len(seq) >= 2:
             raise Reject(f"ledger line {i}: illegal transition for {e['run_id']}")
         if seq and (e["approval_sha256"] != seq[0]["approval_sha256"] or e["run_sha256"] != seq[0]["run_sha256"]):
             raise Reject(f"ledger line {i}: binding differs from the reservation")
-        if e["kind"] == "release" and milli(e["gpu_hours"]) != milli(seq[0]["gpu_hours"]):
+        if e["kind"] == "release" and e["units"] != seq[0]["units"]:
             raise Reject(f"ledger line {i}: release must equal the reservation")
         seq.append(e)
     return per
@@ -530,46 +537,60 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
         raise Reject("contract digest mismatch")
 
     # budget (integer milli-hours; releases only free what they reserved; overages block)
-    per = parse_ledger(read_trusted(budget_p, trusted_uid, APPROVAL_ROOT if production else None,
-                                    "budget ledger").decode("utf-8"))
+    ledger_text = read_trusted(budget_p, trusted_uid, APPROVAL_ROOT if production else None,
+                               "budget ledger").decode("utf-8")
+    if ledger_text and not ledger_text.endswith("\n"):
+        raise Reject("budget ledger does not end with a newline (interrupted append?); reconcile first")
+    per = parse_ledger(ledger_text)
     used_runs = used_mh = 0
     for seq in per.values():
         if seq[0]["approval_sha256"] != a_sha or (len(seq) == 2 and seq[1]["kind"] == "release"):
             continue
         used_runs += 1
-        used_mh += max(milli(seq[0]["gpu_hours"]), milli(seq[1]["gpu_hours"]) if len(seq) == 2 else 0)
+        used_mh += max(seq[0]["units"], seq[1]["units"] if len(seq) == 2 else 0)
     mine = per.get(run["run_id"], [])
     res = run["reservation"]
-    cap_runs, cap_mh = approval["budget"]["runs"], milli(approval["budget"]["gpu_hours"])
+    res_units = units(res["gpu_hours"], "run reservation")
+    cap_runs, cap_mh = approval["budget"]["runs"], units(approval["budget"]["gpu_hours"], "approval budget")
+    # the one open-reservation test shared by launch, consume and release
+    open_for_packet = ([e["kind"] for e in mine] == ["reserve"] and mine[0]["approval_sha256"] == a_sha
+                       and mine[0]["run_sha256"] == r_sha and mine[0]["units"] == res_units)
     spec = {"approval_sha256": a_sha, "run_sha256": r_sha, "run": run, "snapshot": str(snap_abs),
             "argv_template": list(approval["command"]["argv_template"])}
     if phase == "reserve":
         if mine:
             raise Reject("reused RUN ID")
-        if used_runs + 1 > cap_runs or used_mh + milli(res["gpu_hours"]) > cap_mh:
+        if used_runs + 1 > cap_runs or used_mh + res_units > cap_mh:
             raise Reject("budget exhausted")
         line = {"schema": "budget/1", "kind": "reserve", "run_id": run["run_id"], "approval_sha256": a_sha,
                 "run_sha256": r_sha, "runs": 1, "gpu_hours": res["gpu_hours"],
                 "at": now.isoformat(timespec="seconds")}
-        return dict(spec, ok=True, phase=phase, ledger_line=json.dumps(line, separators=(",", ":")))
+        out = json.dumps(line, separators=(",", ":"))
+        parse_ledger(ledger_text + out + "\n")
+        return dict(spec, ok=True, phase=phase, ledger_line=out)
     if phase == "launch":
-        if [e["kind"] for e in mine] != ["reserve"] or mine[0]["approval_sha256"] != a_sha \
-                or mine[0]["run_sha256"] != r_sha or milli(mine[0]["gpu_hours"]) != milli(res["gpu_hours"]):
+        if not open_for_packet:
             raise Reject("RUN is not reserved exactly once for this exact packet (or already consumed/released)")
         if used_runs > cap_runs or used_mh > cap_mh:
             raise Reject("ledger over budget (unresolved overage)")
         return dict(spec, ok=True, phase=phase)
     if phase in ("consume", "release"):
-        if [e["kind"] for e in mine] != ["reserve"] or mine[0]["run_sha256"] != r_sha:
+        if not open_for_packet:
             raise Reject("RUN is not reserved exactly once for this exact packet (or already finalized)")
-        hours = res["gpu_hours"] if phase == "release" else actual_hours
-        if phase == "consume":
-            if actual_hours is None or not is_num(actual_hours) or actual_hours < 0 \
-                    or abs(milli(actual_hours) - actual_hours * MILLI) > 1e-6:
-                raise Reject("consume needs --gpu-hours >= 0 with at most 3 decimals")
+        if phase == "release":
+            if actual_hours is not None:
+                raise Reject("release takes no --gpu-hours (it frees exactly the reservation)")
+            hours = mine[0]["gpu_hours"]
+        else:
+            if actual_hours is None:
+                raise Reject("consume needs --gpu-hours")
+            units(actual_hours, "consume", allow_zero=True)
+            hours = actual_hours
         line = {"schema": "budget/1", "kind": phase, "run_id": run["run_id"], "approval_sha256": a_sha,
                 "run_sha256": r_sha, "runs": 1, "gpu_hours": hours, "at": now.isoformat(timespec="seconds")}
-        return dict(spec, ok=True, phase=phase, ledger_line=json.dumps(line, separators=(",", ":")))
+        out = json.dumps(line, separators=(",", ":"))
+        parse_ledger(ledger_text + out + "\n")  # the prospective transition must replay cleanly
+        return dict(spec, ok=True, phase=phase, ledger_line=out)
     raise Reject(f"unknown phase {phase}")
 
 

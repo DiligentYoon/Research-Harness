@@ -20,14 +20,20 @@ From a clean checkout of the reviewed commit:
 set -euo pipefail
 cd ~/Repos/Research_harness
 test -z "$(git status --porcelain)"                                   # clean checkout
-sha256sum scripts/contract_check.py scripts/research_launch.py        # compare with the reviewed digests
+# the digests YOU recorded during review (docs/review/GATE1_REVIEW.md §1), typed or pasted, not read from this checkout:
+REVIEWED_CC=<sha256 of contract_check.py>; REVIEWED_RL=<sha256 of research_launch.py>
+echo "$REVIEWED_CC  scripts/contract_check.py" | sha256sum -c -
+echo "$REVIEWED_RL  scripts/research_launch.py" | sha256sum -c -
+# trusted ancestors: every directory above the install and store roots is root-owned and not g/o-writable
+stat -c '%U %a %n' / /usr /usr/local /usr/local/lib /var /var/lib     # expect root and no group/other write
 test ! -e /usr/local/lib/research-harness                             # first install only
 sudo /usr/bin/install -d -o root -g root -m 0755 /usr/local/lib/research-harness
 sudo /usr/bin/install -o root -g root -m 0644 scripts/contract_check.py scripts/research_launch.py /usr/local/lib/research-harness/
 sudo /usr/bin/install -d -o root -g root -m 0755 /var/lib/research-approvals /var/lib/research-runs
-sha256sum /usr/local/lib/research-harness/*.py                       # must equal the reviewed digests
+echo "$REVIEWED_CC  /usr/local/lib/research-harness/contract_check.py" | sha256sum -c -
+echo "$REVIEWED_RL  /usr/local/lib/research-harness/research_launch.py" | sha256sum -c -
 ```
-The files are mode 0644 and are never executable. To upgrade, review the new digests, then repeat the two `install` lines for the files (overwrite is intended), and record the new digests in `docs/SETUP.md`.
+Both files become root-owned, mode 0644, and are never executable. Nothing may invoke the installed tools until both digest checks pass, after a first install or an upgrade. To upgrade, review the new digests, then repeat the two `install` lines for the files (overwrite is intended), and record the new digests in `docs/SETUP.md`.
 
 ## 2. Per project: approval versions and the ledger (step 3.5)
 ```bash
@@ -37,17 +43,27 @@ A=/var/lib/research-approvals/$P
 sudo /usr/bin/mkdir "$A"                                              # fails if it exists
 sudo /usr/bin/install -o root -g root -m 0644 /dev/null "$A/budget.jsonl"   # created once, never re-created
 ```
-Each approval version is a new, never-edited file:
+Each approval version is a new, never-edited file. Record the digest of the draft **when you review it**; the draft file stays user-writable until it is installed. One operator issues approvals; there is no concurrent issuance.
 ```bash
 set -euo pipefail
 V=approval-1.json; [[ "$V" =~ ^approval-[0-9]+\.json$ ]]
+REVIEWED_A=<sha256 you recorded when you reviewed the draft>
+echo "$REVIEWED_A  $HOME/approval.reviewed.json" | sha256sum -c -
 test ! -e "$A/$V"
 sudo /usr/bin/install -o root -g root -m 0644 ~/approval.reviewed.json "$A/$V"
-sha256sum "$A/$V"                                                     # this digest goes into run packets
+echo "$REVIEWED_A  $A/$V" | sha256sum -c -                            # this digest goes into run packets
 ```
+Installing a new version does **not** revoke an earlier unexpired one. Budgets are counted per approval digest, so each version has its own cap. To withdraw a version, let it expire or ask for a superseding procedure; never edit or delete it.
 
 ## 3. Per run: export, seal, reserve, launch (step 3.6; every simulator/GPU run, D-012)
-The lead prepares `experiments/runs/<RUN>.json` (`run/1`). Run these four blocks in order; stop on any error.
+The lead prepares `experiments/runs/<RUN>.json` (`run/1`) and states its RUN, commit, tree and packet sha256 in its report. **Operator rules:**
+- One human operator handles a given project's ledger at a time: reserve, launch and finalize are never interleaved by two people.
+- Stop agents from writing the staging dir (no lead turn in progress) from (a) to (b).
+- Approval expiry is evaluated at the instant of each check, so a launch check that passes just before expiry may still exec.
+- Release a RUN only after confirming it never started: no `launch.json` in its run dir and no process. Otherwise consume.
+- Keep the approval, the packet bytes and the repo's git objects until the RUN is finalized. Finalize open RUNs before upgrading the tools.
+
+Run these four blocks in order; stop on any error.
 
 ```bash
 set -euo pipefail
@@ -55,10 +71,13 @@ P=toy; RUN=R001; V=approval-1.json; REPO="$HOME/Repos/AISL-RL"   # the research 
 [[ "$P" =~ ^[a-z0-9][a-z0-9_-]*$ && "$RUN" =~ ^R[0-9]{3,}$ ]]
 T=/usr/local/lib/research-harness; PY="/usr/bin/python3 -I -S -B"; A=/var/lib/research-approvals/$P
 PACKET="$REPO/experiments/runs/$RUN.json"
-COMMIT=$($PY -c 'import json,sys; print(json.load(open(sys.argv[1]))["snapshot_commit"])' "$PACKET")
+sha256sum "$PACKET"                                                    # must equal the digest the lead reported
+COMMIT=<snapshot_commit the lead reported>; TREE=<snapshot_tree the lead reported>
+[ "$(/usr/bin/git -C "$REPO" rev-parse "$COMMIT^{tree}")" = "$TREE" ]
 
 # (a) export as the user: fresh directory, verified git blobs, regular files only
-STAGE=$(mktemp -d); $PY "$T/contract_check.py" export --repo "$REPO" --commit "$COMMIT" --dest "$STAGE/src"
+STAGE=$(mktemp -d)   # mode 0700, owned by you
+$PY "$T/contract_check.py" export --repo "$REPO" --commit "$COMMIT" --dest "$STAGE/src"
 
 # (b) seal: the only privileged copy. ASSUMPTION: nothing else writes $STAGE between (a) and (b)
 #     (run (a)-(b) back to back; stop agents meanwhile). Step (c) re-verifies the sealed tree hash,
@@ -67,17 +86,21 @@ sudo /usr/bin/mkdir -p "/var/lib/research-runs/$P"
 sudo /usr/bin/mkdir "/var/lib/research-runs/$P/$RUN"                    # fails if the RUN was sealed before
 sudo /usr/bin/cp -r --no-dereference --preserve=mode "$STAGE/src" "/var/lib/research-runs/$P/$RUN/src"
 sudo /usr/bin/chown -R root:root "/var/lib/research-runs/$P/$RUN"
-sudo /usr/bin/chmod -R go-w "/var/lib/research-runs/$P/$RUN"
+sudo /usr/bin/chmod -R u-s,g-s,go-w "/var/lib/research-runs/$P/$RUN"   # no special bits, no g/o write
 rm -rf "$STAGE"
 SNAP="/var/lib/research-runs/$P/$RUN/src"
 ARGS=(--approval "$A/$V" --run "$PACKET" --budget "$A/budget.jsonl" --snapshot "$SNAP" --repo "$REPO")
 
 # (c) reserve: check and append under one lock; any failure stops before or after the append
-/usr/bin/flock "$A/budget.jsonl" /bin/bash -euo pipefail -c '
-  line=$('"$PY"' "'"$T"'/contract_check.py" check --phase reserve "$@")
-  [ "$(printf "%s\n" "$line" | wc -l)" -eq 1 ]
-  printf "%s\n" "$line" | sudo /usr/bin/tee -a "'"$A"'/budget.jsonl" >/dev/null
-  tail -n 1 "'"$A"'/budget.jsonl" | grep -qxF "$line"' _ "${ARGS[@]}"
+# LOCKED_APPEND is a fixed program text; every variable reaches it only as a positional argument.
+LOCKED_APPEND='
+  T=$1 LEDGER=$2; shift 2
+  line=$(/usr/bin/python3 -I -S -B "$T/contract_check.py" check "$@")
+  [ -n "$line" ] && [ "$(printf "%s\n" "$line" | wc -l)" -eq 1 ]
+  printf "%s\n" "$line" | sudo /usr/bin/tee -a "$LEDGER" >/dev/null
+  /usr/bin/sync "$LEDGER"                                             # fsync the ledger file (read access suffices)
+  tail -n 1 "$LEDGER" | grep -qxF "$line"'
+/usr/bin/flock "$A/budget.jsonl" /bin/bash -euo pipefail -c "$LOCKED_APPEND" _ "$T" "$A/budget.jsonl" --phase reserve "${ARGS[@]}"
 
 # (d) launch as the user: re-checks, then execs the verified argv; pid in ~/research-runs/$P/$RUN/launch.json
 $PY "$T/research_launch.py" "${ARGS[@]}"
@@ -86,14 +109,13 @@ $PY "$T/research_launch.py" "${ARGS[@]}"
 After the run, finalize the reservation **under the same lock, with a generated line** (never type a ledger line by hand):
 
 ```bash
-# consume: record actual GPU-hours (at most 3 decimals); or use --phase release for a run that never started
-H=0.42; KIND=consume   # or: KIND=release (no --gpu-hours)
-/usr/bin/flock "$A/budget.jsonl" /bin/bash -euo pipefail -c '
-  line=$('"$PY"' "'"$T"'/contract_check.py" check --phase "'"$KIND"'" --gpu-hours "'"$H"'" "$@")
-  [ "$(printf "%s\n" "$line" | wc -l)" -eq 1 ]
-  printf "%s\n" "$line" | sudo /usr/bin/tee -a "'"$A"'/budget.jsonl" >/dev/null
-  tail -n 1 "'"$A"'/budget.jsonl" | grep -qxF "$line"' _ "${ARGS[@]}"
+# in the same shell as §3 (ARGS, A, T, LOCKED_APPEND set). Use exactly one of:
+# consume: the run started; record actual GPU-hours (0 or more, at most 3 decimals)
+/usr/bin/flock "$A/budget.jsonl" /bin/bash -euo pipefail -c "$LOCKED_APPEND" _ "$T" "$A/budget.jsonl" --phase consume --gpu-hours 0.42 "${ARGS[@]}"
+# release: the run never started (no launch.json, no process); frees exactly the reservation
+/usr/bin/flock "$A/budget.jsonl" /bin/bash -euo pipefail -c "$LOCKED_APPEND" _ "$T" "$A/budget.jsonl" --phase release "${ARGS[@]}"
 ```
+If an append fails or its outcome is uncertain, do not retry blindly. Inspect the last line of the ledger first. The checker refuses every phase while the ledger does not end with a newline; repairing it is a manual reconciliation you record in `docs/PROGRESS.md`.
 
 - Each RUN is finalized at most once (a second consume or release is refused).
 - Repeating a reservation is refused (reused RUN ID).
@@ -102,16 +124,17 @@ H=0.42; KIND=consume   # or: KIND=release (no --gpu-hours)
 ## 4. What these tools do and do not guarantee (V1)
 **Guaranteed**, when used as above (and covered by tests):
 - the executed argv and environment are exactly the approved template and command env, with only the template's declared slots filled (validated by regex). Builtins are expanded only where the template declares them;
-- the sealed code equals the packet tree, and the packet commit names that tree (verified git objects);
+- the sealed code equals the packet tree, and the packet commit names that tree (verified git objects). This covers the entries git represents: regular files with their owner-execute bit. Empty directories and other mode bits are not part of the hash; the walk refuses links, special files and a top-level `.git`;
 - frozen files and the contract are unchanged, and edits stay inside the editable surface relative to `base_tree`;
 - the approval's train and eval seed lists are disjoint, and a run uses only seeds of its **declared** kind. Whether a given command actually trains or evaluates is not verified; bind it in the contract, e.g. by separate scripts in the template;
 - the RUN is reserved exactly once for this exact packet (`run_sha256`) within the declared budget. Releases free only what was reserved. A recorded overage counts as used, so it blocks any request that exceeds the remaining cap.
 
 **Not guaranteed:**
+- That the sealed commit is the task's accepted commit. `contract_check` does not read file-channel acceptance records. The human compares the packet's commit and digest with the lead's report (§3), so this link is **procedural** in V1.
+- That a reserved RUN launches only once project-wide. The claim directory is exclusive only within one runs root (default `~/research-runs`); use the default.
 - That nobody launches outside the wrapper. This is operator discipline and an accepted residual risk. The launch claim directory is user-writable.
 - That the environment *labels* are true. The interpreter's real versions are not probed.
 - That code imported from **outside** the snapshot is sealed. Editable installs (e.g. Isaac Lab `pip install -e`) resolve to the live checkout. The Isaac Lab adapter (step 3.10) must address this before Isaac Lab runs rely on sealing.
-- That the snapshot commit was independently reviewed. The lead's acceptance record (file channel) is checked by the lead before the packet is prepared; `contract_check` does not verify it.
 - Actual GPU-time limits. Budgets cap *declared* time. A wall-clock limit belongs in the approved command (e.g. `/usr/bin/timeout` as `argv[0]`).
 - Any isolation of the running experiment. It runs with the user's privileges and network.
 - Secret-free argv. `launch.json` records the resolved argv. Approved templates must not carry secrets (pass them through files the run reads, not arguments).

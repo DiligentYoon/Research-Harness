@@ -65,7 +65,10 @@ def prepare(ns, trusted_uid: int):
     run_dir = proj / run["run_id"]
     if Path(snapshot) in run_dir.parents or run_dir == Path(snapshot):
         raise cc.Reject("run dir must be outside the sealed snapshot")
-    os.mkdir(run_dir, 0o755)  # exclusive: one RUN, one directory, one launch
+    os.mkdir(run_dir, 0o755)  # exclusive within this runs root: one RUN, one directory
+    # Hold the directory by descriptor: the receipt and the working directory are the directory
+    # just created even if its path is renamed afterwards.
+    dfd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     argv = resolve(run["argv"], spec["argv_template"], snapshot, str(run_dir))
     if not argv[0].startswith("/"):
         raise cc.Reject("resolved argv[0] must be absolute")
@@ -78,12 +81,12 @@ def prepare(ns, trusted_uid: int):
               "snapshot_commit": run["snapshot_commit"], "snapshot_tree": run["snapshot_tree"],
               "argv": argv, "env_names": sorted(env), "pid": os.getpid(), "host": socket.gethostname(),
               "started_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds")}
-    write_new(run_dir / "launch.json", record)
-    return argv, env, run_dir
+    write_new(dfd, "launch.json", record)
+    return argv, env, run_dir, dfd
 
 
-def write_new(p: Path, obj: dict) -> None:
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+def write_new(dfd: int, name: str, obj: dict) -> None:
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(obj, indent=2) + "\n")
         f.flush()
@@ -97,17 +100,17 @@ def main(argv=None, trusted_uid: int = 0) -> int:
     ap.add_argument("--runs-root", default="~/research-runs")
     ns = ap.parse_args(argv)
     try:
-        cmd, env, run_dir = prepare(ns, trusted_uid)
+        cmd, env, run_dir, dfd = prepare(ns, trusted_uid)
     except (cc.Reject, OSError, UnicodeDecodeError) as e:
         print(f"research-launch: REFUSED: {e}", file=sys.stderr)
         return 1
     print(f"research-launch: {run_dir.name} pid {os.getpid()} cwd {run_dir}", file=sys.stderr)
     sys.stderr.flush()
     try:
-        os.chdir(run_dir)
+        os.fchdir(dfd)
         os.execve(cmd[0], cmd, env)
     except OSError as e:
-        write_new(run_dir / "launch_failed.json", {"schema": "launch/1", "state": "exec-failed",
+        write_new(dfd, "launch_failed.json", {"schema": "launch/1", "state": "exec-failed",
                                                    "error": e.strerror or str(e)})
         print(f"research-launch: exec failed: {e.strerror}", file=sys.stderr)
         return 127
