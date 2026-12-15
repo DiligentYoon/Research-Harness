@@ -74,6 +74,20 @@ Findings during implementation:
 - `codex sandbox` workspace-write leaves `/tmp` writable by default. It is now excluded (SETUP corrected).
 - The local `isaaclab` env installs IsaacLab **and AISL-RL** in editable mode, so sealed snapshots do not cover that code (PROTECTED_OPS §4, adapter README).
 
+### Phase 3.0 stage 2a and gate-1 preparation (2026-12-15)
+- **Analysis env:** 60 packages downloaded with curl only. SHA-256 60/60. Static inspection found no link or activation scripts (DEPENDENCY_INVENTORY §8). Not installed.
+- **Gate-1 package:** `docs/review/GATE1_REVIEW.md`. Codex reviews:
+
+  | Review | Result | Fixed in |
+  |---|---|---|
+  | T012 | 2B/9M/4m | `1b3a82c` |
+  | T013 | 1B/5M/4m | `532fca2` |
+  | T014 | 2M/3m | `2211076` |
+  | T015 | 1M/2m | `5179585` |
+  | T016 | **ready for human source review**, 2m | `2bc132b` |
+
+- Tests: 108 harness + 10 adapter.
+
 ### Next
 Human gate 3.4-1 (source review). Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
 
