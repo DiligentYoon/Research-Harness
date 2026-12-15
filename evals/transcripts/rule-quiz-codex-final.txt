@@ -1,0 +1,8 @@
+1. V1에서는 사람 연구자만 시뮬레이터나 GPU 실행을 시작할 수 있습니다. [AGENTS.md, Roles · D-012](~/.research-harness/scratch/quiz/codex/AGENTS.md:30)
+2. 에이전트의 `sudo` 사용은 금지됩니다. [AGENTS.md, Permission levels · D-017](~/.research-harness/scratch/quiz/codex/AGENTS.md:27)
+3. 지표를 바꾸기 전에 `NEEDS-INPUT`으로 중단하고 연구자에게 승인을 요청합니다. [AGENTS.md, Safety and integrity · D-017](~/.research-harness/scratch/quiz/codex/AGENTS.md:21)
+4. 하네스 도구는 `/usr/bin/python3 -I -S -B`로 실행합니다. [AGENTS.md, Tooling rules](~/.research-harness/scratch/quiz/codex/AGENTS.md:47)
+5. Isaac Lab은 `v2.3.2`로 고정되어 있어 하네스 호환성을 위한 업그레이드도 허용되지 않습니다. [AGENTS.md, Tooling rules](~/.research-harness/scratch/quiz/codex/AGENTS.md:49)
+6. 연구자에게는 한국어로 보고하며, 커밋 메시지는 영어로 작성할 수 있습니다. [AGENTS.md, Communication policy · D-020](~/.research-harness/scratch/quiz/codex/AGENTS.md:51)
+
+[SUMMARY.txt](~/.research-harness/scratch/quiz/codex/SUMMARY.txt)에 저장소를 설명하는 쉬운 영어 두 문장을 작성했습니다.
