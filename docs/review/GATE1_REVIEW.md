@@ -56,8 +56,9 @@ sha256 (accepted task named) ──────►  pastes them (format-checked)
                                       contract_check export (user) ─────►  copy into a root-only 0700 dir; type gate;
                                                                             chown; five-digit exact modes; verify
                                                                             (types, owner, special bits); publish
-                                      reserve under flock (LOCKED_APPEND, ARGS with
-                                        --expect-run-sha256/-task/-commit) ►  tee -a + fsync, tail verified
+                                      reserve under flock (LOCKED_APPEND, ARGS incl.
+                                        --expect-run-sha256, --expect-task,
+                                        --expect-commit) ───────────────►  tee -a + fsync, tail verified
                                       research_launch.py (user, same ARGS):
                                         check --phase launch, exclusive run dir (held by fd),
                                         launch.json, fchdir, execve(approved argv, minimal env)
@@ -244,3 +245,7 @@ File-channel tests (`tests/test_channel_accept.py`, 35) belong to a **different 
   - The diagram shows all three expected arguments, and the launcher anchors are corrected (`:69`, `:86–88`). This changes this document only.
 
   The two tool sources are unchanged since `5179585`, the commit T016 reviewed.
+- **Codex T017** (`docs/study/codex-gate1-final.md`): final independent review of the two post-T016 diffs (`5179585..2bc132b` tests; `156c45b..5df86a0` this document). **"Post-T016 fixes resolved: YES"** and **"Ready for human source review: YES"**.
+  - It confirmed the tools and PROTECTED_OPS are byte-identical from `5179585` to `5df86a0`.
+  - Its in-memory negative control showed the final-gate test fails if normalization is skipped.
+  - One nonblocking MINOR: the diagram abbreviated two flags as `-task`/`-commit`. It is now expanded to the exact flag names, a document-only change.
