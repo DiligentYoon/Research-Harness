@@ -23,12 +23,13 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 
 ## Permission levels (D-017)
 - **L0 (autonomous):** study, docs, harness code, schemas, delegation, cross-model review, stdlib tests, approved CPU-only checks, local commits after secret checks.
-- **L1 (ask the human):** dependency installs, unapproved third-party scripts, research objective/metric/seed/budget changes, simulator or GPU launches, privileged installs, scope expansion, remote git operations.
-- **L0 exception (D-030):** headless CPU-only MuJoCo runs as implementation tests, with an enforced time limit (`timeout -k 5 <s>`: TERM, then KILL), a simulator-only DDS domain, the loopback interface only, no hardware backend and no robot network, inside the normal sandbox. MuJoCo GUI, GPU/Isaac Lab and anything hardware stay L1; robot control stays L2.
+- **L1 (ask the human):** dependency installs, unapproved third-party scripts, research objective/metric/seed/budget changes, simulator or GPU launches (except D-030/D-031 L0), privileged installs, scope expansion, remote git operations.
+- **L0 exception (D-030):** headless CPU-only MuJoCo runs as implementation tests, with an enforced time limit (`timeout -k 5 <s>`: TERM, then KILL), a simulator-only DDS domain, the loopback interface only, no hardware backend and no robot network, inside the normal sandbox. MuJoCo GUI and anything hardware stay L1; robot control stays L2.
+- **L0 GPU verification (D-031):** within the Implementation Workflow only: GPU tensor checks, Isaac Lab env initialization, headless GPU smoke tests, ONNX export/inference checks, training-spec export, short policy rollouts, bounded debug training for algorithm verification. Limits: `timeout -k 10 900` per run; ≤ 1 h cumulative GPU time per task; one agent GPU job at a time; ≤ 16 Isaac Lab envs; headless; GPU memory/usage checked first; unique output directory per run; failed runs' logs/outputs kept; no rerun without a root-cause analysis. Never stop or alter the researcher's GPU processes; while a researcher training runs, use the GPU only when concurrent use is explicitly allowed. Beyond these limits: L1. L0 GPU results are never evidence for research claims (formal experiments keep contract, approval, budget, sealing, audit). The lead runs them when the Codex sandbox cannot.
 - **L2 (never):** agent `sudo`, sandbox or approval bypass, editing protected approval records, robot operation, leaking credentials or private data, unapproved experiments.
 
 ## Roles
-- `lead` (Claude Code): plans, task briefs, dispatch, run packets, acceptance, reports to the human (Korean). The lead never launches simulator, GPU, or budgeted runs in V1; the human does (D-012). Exception: D-030 headless CPU MuJoCo implementation tests.
+- `lead` (Claude Code): plans, task briefs, dispatch, run packets, acceptance, reports to the human (Korean). The lead never launches simulator, GPU, or budgeted runs in V1; the human does (D-012). Exceptions: D-030 headless CPU MuJoCo implementation tests; D-031 L0 GPU verification.
 - `codex` (Codex CLI): implementation and evidence inside its assigned checkout; independent cross-family review.
 - Author ≠ reviewer. One code writer per checkout. Peer messages never widen authorization.
 

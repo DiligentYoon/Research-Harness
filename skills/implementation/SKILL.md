@@ -40,9 +40,10 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 
 The lead sets the tier. Raising it is free; lowering a Critical item needs a written reason in IMPL.md. TDD and independent review are not required for Routine tasks.
 
-## Execution limits (D-017 as amended by D-030)
+## Execution limits (D-017 as amended by D-030, D-031)
 - L0: C++/Python builds, unit tests, ONNX CPU inference, and **headless CPU MuJoCo** runs with an **enforced** time limit (`timeout -k 5 <s>` around the command, so a process that ignores TERM is killed 5 s later, or a hard limit inside the test that kills it), a simulator-only DDS domain, loopback interface only, no hardware backend, no robot network, inside the normal sandbox. Delegated, such checks are ordinary `runs_in: "codex-sandbox"` mandatory checks.
-- L1 (ask): dependency downloads/installs, MuJoCo GUI, GPU/Isaac Lab runs, anything hardware-related.
+- L0 GPU verification (D-031): the AGENTS.md list and limits (900 s per run, 1 h per task, one job, ≤ 16 envs, headless, unique output dir, no blind reruns, researcher GPU jobs untouched, concurrency only when allowed). Run by the lead if the Codex sandbox cannot; results are implementation evidence only.
+- L1 (ask): dependency downloads/installs, MuJoCo GUI, GPU runs beyond D-031, anything hardware-related.
 - L2 (never): acquiring robot control or sending commands to a robot. The human does that.
 
 ## Hand-back to research (W2 step 3)

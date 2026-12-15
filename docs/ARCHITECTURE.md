@@ -14,7 +14,7 @@ The harness is a minimal, reusable research-engineering layer: **configuration, 
 ```
 ┌──────────────── Human researcher ───────────────────────────────────┐
 │ direction · methodology · contract approval (root-owned record) ·    │
-│ budgets · ALL simulator/GPU/hardware launches in v1 · merges         │
+│ budgets · research simulator/GPU launches · hardware · merges        │
 └───────────────▲───────────────────────────────┬─────────────────────┘
        NEEDS-INPUT / launch packets / reports    approvals, launches
 ┌───────────────┴───────────────────────────────▼─────────────────────┐
@@ -54,14 +54,14 @@ Untested:
 
 Hence the rules:
 - **Agents never operate hardware** (S7, unconditional).
-- In v1, every simulator, GPU, or budgeted launch is **human-operated** (D-012). Exception (D-030): headless CPU MuJoCo implementation tests under the AGENTS.md L0 conditions.
+- In v1, every simulator, GPU, or budgeted launch is **human-operated** (D-012). Exceptions: headless CPU MuJoCo implementation tests (D-030) and bounded L0 GPU implementation verification (D-031), both under the AGENTS.md L0 conditions.
 - Anything that must resist both agents lives in **root-owned** locations written only by the human via `sudo` (D-006).
 
 ## 3. Roles
 
 | Role | Agent | Owns | Never |
 |---|---|---|---|
-| Human researcher | — | Questions, methodology, contract approval, budgets, launches of simulator/GPU runs (v1), all hardware, merges, publication | — |
+| Human researcher | — | Questions, methodology, contract approval, budgets, launches of research simulator/GPU runs (implementation verification: D-031), all hardware, merges, publication | — |
 | Lead | Claude Code (`lead`) | Plans, task briefs, checkout assignment, launch packets, result validation, acceptance records, reports (Korean) | Approve its own contract, launch budgeted runs (v1), self-review research-critical work, touch hardware |
 | Worker / reviewer | Codex (`codex`, or `codex-<n>` per checkout) | Code and evidence in its assigned checkout; cross-family review | Launch runs, write outside its checkout, approve, widen scope, commit unless the brief allows |
 
