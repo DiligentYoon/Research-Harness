@@ -88,6 +88,12 @@ Findings during implementation:
 
 - Tests: 108 harness + 10 adapter.
 
+### 2026-12-15 (afternoon)
+- **D-020** communication policy applied (AGENTS.md, CLAUDE.md, memory).
+- **D-021** status lines applied with a backup; verified on screen in Claude Code and Codex.
+- **Analysis env:** installed offline from the 60 verified packages. Inventory is an exact match, base and isaaclab unchanged, and the functional check passed (DEPENDENCY_INVENTORY §9).
+- **Gate-1 package:** `docs/review/GATE1_PACKAGE.md` and archive `~/.research-harness/review/gate1-review-f6176f0.tar`. Codex T017 reviewed the post-T016 diffs: resolved, ready.
+
 ### Next
-Human gate 3.4-1 (source review). Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
+Human gate 3.4-1 (source review). No protected install or gate 2 before it. Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
 
