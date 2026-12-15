@@ -128,3 +128,7 @@ Findings during implementation:
   - 3.8 drill PASS (T022).
   - Comparison spec ready in `evals/README.md`, not yet run. Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
 
+## 2026-12-15: Phase 4 complete
+- Comparison done; release re-probe done; GPU smoke S002 PASS (S001 FAIL kept).
+- `docs/RELEASE_v1.0.md` written.
+- Awaiting the human v1.0 go/no-go.
