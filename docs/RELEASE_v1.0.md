@@ -1,6 +1,6 @@
 # Research Harness v1.0: Release Report (2026-12-15)
 
-**Status: awaiting the human go/no-go decision (R-Rel7).**
+**Status: RELEASED. Human decision GO, 2026-12-15 (R-Rel7, D-026).**
 - Baseline: commit `a44c35b`, master, local only, never pushed.
 - Scope: D-022 feature freeze. Step 3.9 vendored skills are out of scope and inactive.
 
@@ -15,7 +15,7 @@
 | Limitations and trust boundary stated | MET | §3 below, `docs/review/GATE1_REVIEW.md` §§2 and 6, `docs/PROTECTED_OPS.md` §4 |
 | `evals/RESULTS.md` | MET | Final tables |
 | Reproducible install and operating procedure | MET | `docs/SETUP.md` (AppArmor, sandbox flags, status lines, resume), `docs/PROTECTED_OPS.md` (install, approve, seal, reserve, launch, consume), `docs/DEPENDENCY_INVENTORY.md` (60-package offline env) |
-| Human final approval | **PENDING** | This report |
+| Human final approval | MET: GO (2026-12-15) | D-026 |
 
 ## 2. Results summary
 - **Steps and gates:**

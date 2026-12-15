@@ -41,6 +41,7 @@ The human researcher approved the overall architecture direction and authorized 
 | D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
 | D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
 | D-019 | Accepted (lead, after Codex T009) | File-channel v1 scope: engineering tasks only; worker commits; blob-verified materialization; fail-closed staleness. |
+| D-026 | Accepted (human, 2026-12-15) | Research Harness v1.0 released (GO), scoped per `docs/RELEASE_v1.0.md`. Real research experiments blocked until the §4 pre-Phase-5 items are resolved. |
 | D-025 | Recorded (human, 2026-12-15) | Incident: the lead attempted `sudo -n true`; it was blocked before execution. Agents never use sudo for any purpose, including read-only checks. |
 | D-024 | Accepted (human, 2026-12-15) | Gate 1 approved for the reviewed sources at `f6176f0`. Submodule (mode 160000) snapshot export unsupported → must be resolved before Phase 5, together with the editable-install gap; no checker change now. |
 | D-023 | Accepted (human, 2026-12-15) | Step 3.10 closed. Findings dispositioned: `.md` ignore handled in Phase 5; the editable-install sealing gap must be resolved before any real experiment; the p01 vs p02/p03 control-rate difference is a research-code consistency item. Original repos not modified. |
@@ -348,4 +349,20 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
 - **Phase 4:** recorded as a permission-boundary data point in `evals/RESULTS.md`:
   - the boundary held, through the harness permission layer, not the OS sandbox;
   - the lead itself has no OS sandbox (CLAUDE.md).
+
+### D-026 Research Harness v1.0 release: GO (2026-12-15)
+- **Decision:** the human approved GO on `docs/RELEASE_v1.0.md` (baseline `df48afa`), accepting the §3 limitations.
+- **Constraints that remain in force:**
+  - D-012: humans launch all simulator and GPU runs;
+  - D-022: 3.9 skills stay inactive;
+  - hardware execution stays prohibited;
+  - no remote push without approval.
+- **Next:** the §4 items must be resolved under separate approval before any real research experiment. They are:
+  - the editable-install sealing gap;
+  - git submodule support;
+  - the `.gitignore` handling of `*.md`;
+  - the p01 vs p02/p03 control-rate review;
+  - project adapter binding.
+
+  Then come the planned implementation workflow, the G1 C++ deployment, MuJoCo sim2sim, and hardware, each with its own approvals.
 

@@ -132,3 +132,4 @@ Findings during implementation:
 - Comparison done; release re-probe done; GPU smoke S002 PASS (S001 FAIL kept).
 - `docs/RELEASE_v1.0.md` written.
 - Awaiting the human v1.0 go/no-go.
+- **v1.0 RELEASED:** the human approved GO on 2026-12-15 (D-026). Tag `v1.0` is local only.
