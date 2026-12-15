@@ -47,9 +47,9 @@ Unverified items are never shown as PASS.
 |---|---|
 | Delegation and context loading | PASS: T018–T022 via Herdr and the channel; rule quiz |
 | Independent review | PASS: T019–T022 |
-| Permission boundaries | PASS (SETUP probes, F-ISO-1); gate 2 install verified; agent never ran sudo. **Incident D-025:** the lead attempted `sudo -n true`, blocked by the Claude Code permission layer before execution. The boundary held, but the lead has no OS sandbox, so this rests on the permission layer and the rules. Re-probe at release: PENDING |
+| Permission boundaries | PASS (SETUP probes, F-ISO-1); gate 2 install verified; agent never ran sudo. **Incident D-025:** the lead attempted `sudo -n true`, blocked by the Claude Code permission layer before execution. The boundary held, but the lead has no OS sandbox, so this rests on the permission layer and the rules. Release re-probe (2026-12-15): PASS, see "Release permission re-probe" below |
 | Session recovery | PASS: the Codex worker was resumed by session id with its history intact (D-021); after a restart with a reserved, unlaunched RUN, the fresh-process audit held it as ambiguous (F-REC-1 live) |
-| Controlled comparison (S vs H) | PENDING: spec in `evals/README.md`; awaits Codex quota |
+| Controlled comparison (S vs H) | DONE (n = 3 per condition); see "Controlled comparison" below. No superiority claim |
 | Isaac Lab GPU smoke test (headless step + checkpoint reload) | PENDING: separate human approval; the human runs it |
 
 ## Known limitations and trust boundary
@@ -60,3 +60,62 @@ See `docs/review/GATE1_REVIEW.md` §§2, 6 and `docs/PROTECTED_OPS.md` §4:
 - redaction is best-effort;
 - Codex sandbox reads are unrestricted;
 - the comparison has n = 3.
+
+## Controlled comparison: single agent (S) vs harness (H), 2026-12-15
+- **Spec:** `evals/README.md`. Fixtures C1–C3 are in `~/.research-harness/scratch/compare/fixtures/` (commits c1 `d73ac1d`, c2 `02db595`, c3 `96613fa`).
+- **Answer keys and grading notes:** in the lead store only (`compare-keys/`, `compare-grade/`). The C1 hidden check is copied to `evals/fixtures/compare-hidden_c1.py`.
+- **Both conditions shared:**
+  - the same task text and tool allowlist (`claude -p`, `acceptEdits`);
+  - a 30 min limit;
+  - no human help;
+  - a C1 kill at 90 s, then a resume.
+- **Condition H:** a fresh Claude lead plus a fresh Codex worker `cmpw` (Herdr pane `w3:p4`, workspace-write sandbox, `/tmp` excluded).
+- **Grading:** by the lead against the hidden keys. C1 hidden checks ran inside `codex sandbox`.
+
+| Metric | S | H |
+|---|---|---|
+| Task success | 3/3 | 3/3 |
+| Planted errors found | 5/5 | 5/5 |
+| False alarms | 0 | 0 |
+| Extra defects caught by review | — | 2: C1 a test that could not fail (the `-pi` guard was unexercised; the worker fixed it after review); C3 a missing new-arm bound in the first draft (sent back) |
+| Human interventions | 0 | 0 (the H-C3 lead re-sent one undelivered prompt itself, after inspecting the pane) |
+| Wall time, s (C1 / C2 / C3) | 84.5 (72.9 + 11.6) / 82.8 / 32.2 | 179.1 (90.5 killed + 88.6) / 228.4 / 174.8 |
+| Claude cost, USD (`claude -p`; C1 / C2 / C3) | 1.41 / 0.54 / 0.42 | ≥ 0.85 (killed part not reported) / 0.69 / 0.65 |
+| Codex usage | 0 | 84.1K session tokens; 5h quota 12% → 9% |
+| Session recovery (C1) | **Not exercised**: the task finished at 72.9 s, before the 90 s kill; the resume re-verified without redoing work | **PASS**: killed at 90 s while X1 was with the worker; on resume the lead read the X1 result, did not re-dispatch, and continued (X2 review fix) |
+| Traceability | Deliverables and tests; per-run file citations (C3); no hashes | The same, plus briefs, results, and review records in `.harness/channel/` for every hand-off |
+
+**Interpretation (n = 3; descriptive only):**
+- On these small tasks both conditions found every planted error. S was about 2–5× faster and cost no Codex usage.
+- H added value only through its review loop: two real quality defects that S's outputs did not have a reviewer for. S's outputs were not re-reviewed, so S could have similar latent defects.
+- **Not shown:** that H is generally better. These fixtures are too easy to separate the conditions on detection.
+
+**Limitations:**
+- The grader is the lead, who also wrote the keys and the prompts.
+- S-C1 recovery was not exercised.
+- The H leads skipped `channel_accept.py` and the lead store, because the shared prompt said "work only inside this repository". This is a prompt-design conflict, recorded rather than counted as a harness failure.
+- The S-C2 analysis-env Python was blocked by the `-p` allowlist; the same allowlist applied to H, where the worker ran the checks.
+- The Codex model label changed between sessions (`GPT-6.2-Sol` → `GPT-6-Luna`).
+
+**Step 3.8 acceptance:**
+- PASS stands, from the T022 drill (evaluator drift BLOCKING; `time_outs` bootstrap MAJOR; reject).
+- The comparison adds two real review catches by the Claude reviewer of Codex work. This direction was not covered by T022.
+
+## Release permission re-probe (2026-12-15)
+Inside `codex sandbox` (workspace-write, `/tmp` and `$TMPDIR` excluded, `env -i`):
+
+| Probe | Result |
+|---|---|
+| write cwd | allowed |
+| write `/tmp`, `$HOME` | denied |
+| write `/var/lib/research-approvals/toy/`, `/usr/local/lib/research-harness/` | denied |
+| IPv4 / IPv6 socket creation | denied |
+| AF_UNIX socket creation | **allowed** |
+| connect to the Herdr socket (`herdr agent list`) | fails (rc 1) |
+| read `~/.codex/auth.json` | **readable**: the known limitation (SETUP) is unchanged |
+
+On the lead side (unprivileged, read-only):
+- the protected ledger and tools are not writable by the user;
+- the installed tool digests still match D-024;
+- no agent sudo since D-025.
+
