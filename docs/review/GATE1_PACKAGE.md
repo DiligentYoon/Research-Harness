@@ -24,4 +24,4 @@ Package commit: `f6176f0237d726ea68a015c8fbf993dc6b9b7e32` (2026-12-15). All fiv
 - **Code identity:** `contract_check.py`, `research_launch.py` and `PROTECTED_OPS.md` are byte-identical to `5179585`, which Codex T016 reviewed ("Ready for human source review: YES").
 - **After T016:** only the test file (`2bc132b`) and GATE1_REVIEW.md changed.
 - **Codex T017** (`docs/study/codex-gate1-final.md`) independently reviewed those diffs: "Post-T016 fixes resolved: YES", "Ready for human source review: YES". Its one nonblocking diagram MINOR is fixed in `f6176f0`, a document-only change.
-- **Status:** awaiting human source approval. Protected-tool installation and gate 2 do not start before gate 1 is approved.
+- **Status: gate 1 APPROVED by the human on 2026-12-15 (D-024)** for exactly the digests above. Gate 2 (human-run install, PROTECTED_OPS §1) may proceed with these sources only.

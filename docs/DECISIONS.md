@@ -41,6 +41,7 @@ The human researcher approved the overall architecture direction and authorized 
 | D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
 | D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
 | D-019 | Accepted (lead, after Codex T009) | File-channel v1 scope: engineering tasks only; worker commits; blob-verified materialization; fail-closed staleness. |
+| D-024 | Accepted (human, 2026-12-15) | Gate 1 approved for the reviewed sources at `f6176f0`. Submodule (mode 160000) snapshot export unsupported → must be resolved before Phase 5, together with the editable-install gap; no checker change now. |
 | D-023 | Accepted (human, 2026-12-15) | Step 3.10 closed. Findings dispositioned: `.md` ignore handled in Phase 5; the editable-install sealing gap must be resolved before any real experiment; the p01 vs p02/p03 control-rate difference is a research-code consistency item. Original repos not modified. |
 | D-022 | Accepted (human, 2026-12-15) | v1.0 feature freeze. Step 3.9 is out of the release criteria (skills stay inactive). Phase 4 is scoped to small comparison tasks and a minimal GPU smoke test. |
 | D-020 | Accepted (human, 2026-12-15) | Communication policy: Korean for all human-facing communication; English allowed between agents and in code, docs, contracts, and commits. |
@@ -320,4 +321,21 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
 - **Control-rate difference** (G1 p01 at 100 Hz vs p02/p03 at 50 Hz): recorded as a separate research-code consistency review item for the researcher.
 - Risk-Flow-Control and AISL-RL are not modified now.
 - **Phase 4 work allowed now:** blocking fixtures and comparison preparation that need no human approval. Checks that depend on gates 1–2 wait for them.
+
+### D-024 Gate 1 approval (human, 2026-12-15)
+- **Human external source review of package `f6176f0`.**
+  - Archive and file SHA-256 matched.
+  - Full source review of the checker and launch wrapper.
+  - Independent re-run: 64 tests passed; 1 not verified because `schemas/examples` is not in the archive (`SchemaExamples`).
+  - Trust boundary and safety requirements found consistent.
+- **Approved, and only these bytes:**
+  - `scripts/contract_check.py`: sha256 `b039df635dfc08ac9e106ea74cbe41ba2ef812b5e4fe94325c6dc98225c8a048`
+  - `scripts/research_launch.py`: sha256 `29360040b634d2523609bf4c06d825936d3088d2a69f1f998a24b19b64c5bb81`
+  - `tests/test_contract_check.py`: sha256 `3f6addf68c5b1cd3ed794fcfcad1bca90799aec50a19c16ed2600b926f19159c`
+  - `docs/PROTECTED_OPS.md`: sha256 `ab76d989f95d2fc77776d43059d0e1e7881a15a0ff103d233a7240fdeb95aa6d`
+  - `docs/review/GATE1_REVIEW.md`: sha256 `e41ba70d86022c8a65b348f73f7d6470ea5f82a4eb2d2c478d10ed0747d9bcfa`
+- Gate 2 may proceed with these sources only. Any change to them needs a new gate-1 review.
+- **Human finding:** `contract_check.tree_files()` refuses git submodules (mode 160000). A full snapshot of Risk-Flow-Control, with its AISL-RL submodule, would be refused.
+  - Recorded as a **mandatory pre-Phase-5 item**, together with the editable-install sealing gap (D-023).
+  - No checker change during the feature freeze.
 
