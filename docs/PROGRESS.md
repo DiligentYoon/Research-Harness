@@ -107,6 +107,9 @@ Findings during implementation:
 
 ### Next
 - Human gate 3.4-1 (source review; package `docs/review/GATE1_PACKAGE.md`). No protected install or gate 2 before it.
-- 3.10 scratch-clone adapter test: needs the human to approve the scope.
+- **3.10 done** on the Risk-Flow-Control scratch clone (`evals/step-3.10-scratch-clone.md`):
+  - F-VER-1 PASS, version guard PASS on both envs, timing computed.
+  - Project-specific frame, joint, and reward binding is UNVERIFIED (Phase 5).
+  - Three findings for the human.
 - Phase 4 preparation (blocking-fixture run and comparison tasks) after the Phase 3 gates. Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
 
