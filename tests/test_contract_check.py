@@ -312,6 +312,14 @@ class FGate2a(Gate):
             cc.check("release", self.store / "approval.json", self.run_p, self.ledger, self.snapshot, self.repo,
                      trusted_uid=UID, now=NOW)
 
+    def test_finalize_allowed_after_expiry_but_launch_is_not(self):
+        self.reserve()
+        late = NOW + dt.timedelta(days=31)
+        self.rejects("approval expired", phase="launch", now=late)
+        out = cc.check("release", self.store / "approval.json", self.run_p, self.ledger, self.snapshot,
+                       self.repo, trusted_uid=UID, now=late)
+        self.assertEqual(json.loads(out["ledger_line"])["kind"], "release")
+
     def test_precision_and_disjoint_seeds(self):
         self.write_run(reservation={"runs": 1, "gpu_hours": 0.0001})
         self.rejects("at most 3 decimals")

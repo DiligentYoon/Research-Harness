@@ -11,7 +11,8 @@ Run ONLY by the human, as the ordinary user (D-012, D-016):
 3. Write launch.json (create-only): run id, packet and approval digests, snapshot commit/tree,
    resolved argv, env NAMES, pid, host, time, state "exec". If exec fails, write
    launch_failed.json and exit 127.
-4. exec. Placeholders `{snapshot}` / `{run_dir}` are expanded only as one leading builtin.
+4. exec. `{snapshot}` / `{run_dir}` are expanded only in argv positions where the approved
+   template declares them (as one leading builtin); slot values are never expanded.
 
 Environment is minimal and deterministic: PATH=/usr/bin:/bin, HOME, USER, LANG=C.UTF-8, the
 approved command env, and RESEARCH_RUN_ID / RESEARCH_RUN_DIR / RESEARCH_SNAPSHOT. Nothing else

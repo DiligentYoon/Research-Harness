@@ -7,7 +7,7 @@ Never run as root. Standard library only; no config files; all inputs are argume
   export  --repo GITREPO --commit SHA --dest NEWDIR
           Materialize the commit from verified git blobs (regular files only, no links,
           no export attributes) into a new directory, for the human to seal.
-  check   --phase {reserve,launch} --approval A.json --run RUN.json --budget budget.jsonl
+  check   --phase {reserve,launch,consume,release} --approval A.json --run RUN.json --budget budget.jsonl
           --snapshot DIR --repo GITREPO
           reserve: RUN ID new, fits the budget -> prints exactly one budget/1 line
                    (appended by the human under flock; docs/PROTECTED_OPS.md).
@@ -489,7 +489,9 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
         raise Reject("approval digest mismatch")
     if run["project"] != approval["project"]:
         raise Reject("project mismatch")
-    if parse_time(approval["expires"], "expires") <= now:
+    # Expiry limits new reservations and launches. Finalizing (consume/release) only records
+    # what already happened, so it must stay possible after expiry.
+    if phase in ("reserve", "launch") and parse_time(approval["expires"], "expires") <= now:
         raise Reject("approval expired")
 
     if run["environment"] != approval["environment"]:
