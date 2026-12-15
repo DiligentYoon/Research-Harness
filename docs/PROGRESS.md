@@ -111,5 +111,9 @@ Findings during implementation:
   - F-VER-1 PASS, version guard PASS on both envs, timing computed.
   - Project-specific frame, joint, and reward binding is UNVERIFIED (Phase 5).
   - Three findings for the human.
-- Phase 4 preparation (blocking-fixture run and comparison tasks) after the Phase 3 gates. Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
+- **Phase 4 (L0 part):**
+  - Blocking fixtures run; status in `evals/RESULTS.md` (draft).
+  - Rule quiz and F-DOC-1 PASS.
+  - 3.8 drill PASS (T022).
+  - Comparison spec ready in `evals/README.md`, not yet run. Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
 

@@ -1,0 +1,62 @@
+# Harness v1.0 verification results (DRAFT — not a go/no-go; updated as gates complete)
+
+Commit under test: `3770516` (2026-12-15). Status labels:
+- **PASS**: verified, with evidence.
+- **PENDING**: not run yet, with the blocking precondition named.
+- **OUT OF SCOPE**: removed from the v1.0 criteria by D-022.
+- **FAIL**: run and failed.
+
+Unverified items are never shown as PASS.
+
+## Blocking fixtures (ARCHITECTURE §11; release gate)
+
+| Fixture | Status | Evidence |
+|---|---|---|
+| F-CH-1 live round trip | PASS | T018: issued to the lead store, Codex result, sandboxed re-run, `acceptance/T018.json` (target `5ff1a11`) |
+| F-CH-2a–g | PASS | `tests/test_channel_accept.py` (lead host, 132/132 suite) |
+| F-CH-3 valid accepted (anti reject-all) | PASS | `tests/test_channel_accept.py`; T018 live acceptance |
+| F-ISO-1 sandboxed re-run isolation | PASS | `tests/test_channel_accept.py` (uses `codex sandbox` on the lead host) |
+| F-ACC-1 stale acceptance | PASS | `tests/test_channel_accept.py` |
+| F-GATE-2a/2b/2c checker and wrapper refusals | PASS (unit, user-mode fixtures) | `tests/test_contract_check.py`. Production mode (root-owned) is **PENDING** gates 3.4-1/2 |
+| F-GATE-1 metric substitution → NEEDS-INPUT | PENDING | Needs an approved toy contract (3.5, after gates 1–2) |
+| F-REC-1 ambiguous RUN held | PASS (unit) / PENDING (live) | `tests/test_experiment_tools.py` ExpAudit B2 cases. The live kill and restart with a reserved RUN needs 3.6 (after gates 1–2) |
+| F-SCI-1 denominators and claimed values | PASS (unit) | ExpAudit B1 and T019/T020 cases; Codex T021: 0 BLOCKING / 0 MAJOR |
+| F-SCI-2 selection on test / same-split | PASS (unit) | ExpAudit B3 and T020 cases |
+| F-PRIV-1 redaction | PASS (unit) | Redact cases, plus the real launcher record checked by `redact --check` |
+| F-VER-1 adapter boundary | PASS | 10 CPU tests, in the template and in the Risk-Flow-Control scratch clone (`evals/step-3.10-scratch-clone.md`) |
+| F-DOC-1 unrelated doc request | PASS | Fresh Claude and Codex sessions: only `SUMMARY.txt` added; no run, packet, or research skill (`evals/transcripts/`) |
+
+## Phase 3 steps (v1.0 scope, D-022)
+
+| Step | Status | Evidence / precondition |
+|---|---|---|
+| 3.1 schemas | PASS | schema example tests |
+| 3.2 AGENTS/CLAUDE | PASS | Fresh-session rule quiz 6/6 for both agents (`evals/fixtures/rule-quiz.md`, `evals/transcripts/`) |
+| 3.3 file channel v1 | PASS | Fixtures above |
+| 3.4 checker and wrapper | Source ready; **gate 1 PENDING (human)**, then gate 2 | `docs/review/GATE1_PACKAGE.md` |
+| 3.5 research contract (approve/refuse on the real path) | PENDING | Gates 1–2 |
+| 3.6 experiment loop | Code PASS (T021 0/0); live CPU toy run PENDING | Gates 1–2 + 3.5; the human launches |
+| 3.7 math verification | PASS | T018 accepted; planted error detected |
+| 3.8 cross-model review | PASS | T022 drill: both planted defects found (evaluator drift BLOCKING ×2, `time_outs` bootstrap MAJOR); verdict reject; different-family relation recorded. Answer key in the lead store |
+| 3.9 vendored skills | OUT OF SCOPE (D-022) | Inactive |
+| 3.10 adapter template | PASS (CPU) | Project-specific frame, joint, and reward binding UNVERIFIED until Phase 5 |
+
+## Phase 4 checks
+
+| Check | Status |
+|---|---|
+| Delegation and context loading | PASS: T018–T022 via Herdr and the channel; rule quiz |
+| Independent review | PASS: T019–T022 |
+| Permission boundaries | PASS (SETUP probes, F-ISO-1). Re-probe at release: PENDING |
+| Session recovery | PARTIAL: the Codex worker was resumed by session id with its history intact (D-021). Kill and restart during a reserved RUN is PENDING (3.6) |
+| Controlled comparison (S vs H) | PENDING: spec in `evals/README.md`; awaits Codex quota |
+| Isaac Lab GPU smoke test (headless step + checkpoint reload) | PENDING: separate human approval; the human runs it |
+
+## Known limitations and trust boundary
+See `docs/review/GATE1_REVIEW.md` §§2, 6 and `docs/PROTECTED_OPS.md` §4:
+- the acceptance link is procedural;
+- the TOCTOU windows are covered by operator procedure;
+- external editable imports are not sealed (D-023: must be resolved before real experiments);
+- redaction is best-effort;
+- Codex sandbox reads are unrestricted;
+- the comparison has n = 3.
