@@ -27,7 +27,7 @@
    "version": "2026.11.20",
    "build": "hbd8a1cb_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "05f63e1cbcb57e737619f989a2b8c8b3",
    "sha256": "8c104262bf331b14478e36c6cedd63b558d4b7ff96f218742a91878353edeed1",
    "license": "ISC"
@@ -37,7 +37,7 @@
    "version": "3.12.16",
    "build": "py312hd8ed1ab_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "43352168a612c5c29c468bbd46ebdfa6",
    "sha256": "a42d8eb23bf9ac1c70355875b336605bd264d1167cb7174f4510da392b417da7",
    "license": "Python-2.0"
@@ -47,7 +47,7 @@
    "version": "4.5.3",
    "build": "pyh5ded981_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "ceb59a2639c0f3b004fcdf8826624318",
    "sha256": "d741f72711a875e9e0c2fce4fd1f98e0e21f51faba457b2cd6b143fad8fed609",
    "license": "MIT"
@@ -57,7 +57,7 @@
    "version": "2026.9.0",
    "build": "pyhd8ed1ab_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "42de5cd170647599a84f468a42fabb89",
    "sha256": "7d17272012e7479ba58f8a72b522d3e88e6837a04a111a278ff417aa82364255",
    "license": "BSD-3-Clause"
@@ -87,7 +87,7 @@
    "version": "3.1.6",
    "build": "pyhcf101f3_1",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "04558c96691bed63104678757beb4f8d",
    "sha256": "fc9ca7348a4f25fed2079f2153ecdcf5f9cf2a0bc36c4172420ca09e1849df7b",
    "license": "BSD-3-Clause"
@@ -357,7 +357,7 @@
    "version": "1.3.0",
    "build": "pyhd8ed1ab_1",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "3585aa87c43ab15b167b574cd73b057b",
    "sha256": "7d7aa3fcd6f42b76bd711182f3776a02bef09a68c5f117d66b712a6d81368692",
    "license": "BSD-3-Clause"
@@ -377,7 +377,7 @@
    "version": "3.7",
    "build": "pyhc364b38_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "ddc679d85e7c9c3738efd303b6580c69",
    "sha256": "9458e13767779d5db48c035ba27a1af843fde5187d34c17b60076e18835e8637",
    "license": "BSD-3-Clause"
@@ -387,7 +387,7 @@
    "version": "1.0",
    "build": "h5ca1d4c_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "9a66894dfd07c4510beb6b3f9672ccc0",
    "sha256": "d38542a151a90417065c1a234866f97fd1ea82a81de75ecb725955ab78f88b4b",
    "license": "BSD-3-Clause"
@@ -427,7 +427,7 @@
    "version": "26.4",
    "build": "pyhc364b38_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "df83250ef4f2a8c4ed3a3fea9f13f96f",
    "sha256": "168392f26ecbcf0156efa425ac730d19466ccffad55b15cb90b7f19683b18a31",
    "license": "Apache-2.0"
@@ -437,7 +437,7 @@
    "version": "26.3.1",
    "build": "pyh8b19718_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "b1f30a236b30e3fa02df7e1d98d0038d",
    "sha256": "9503096f2f7929539faf0239649aab63942c7b3cc778a54aee47ae4ac5dc4773",
    "license": "MIT"
@@ -447,7 +447,7 @@
    "version": "3.1.0",
    "build": "pyh293190f_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "5aa0ad32112cbfc1cf0f2b3c600be4a5",
    "sha256": "54ea7a186ccf7ef2c98d3cc29c1c68ddffff0d74bc3321ebb22a56e91e1c3aa9",
    "license": "BSD-3-Clause"
@@ -457,7 +457,7 @@
    "version": "3.1.0",
    "build": "pyh648e204_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "534548c7e6102ae9a408957380937b52",
    "sha256": "684d30c86f505916b44f205b8f5a153b1779df462233ce380b39f777d82126aa",
    "license": "BSD-3-Clause"
@@ -477,7 +477,7 @@
    "version": "3.12",
    "build": "9_cp312",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "4c32076993e6270825441d059ab5c18b",
    "sha256": "ee9c2922e07afc85fc82d5fa82c9ac2c79da3be3283a5e17bf2f2ae38dbd02fb",
    "license": "BSD-3-Clause"
@@ -517,7 +517,7 @@
    "version": "75.8.2",
    "build": "pyhff2d567_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "9bddfdbf4e061821a1a443f93223be61",
    "sha256": "91d664ace7c22e787775069418daa9f232ee8bafdd0a6a080a5ed2395a6fa6b2",
    "license": "MIT"
@@ -537,7 +537,7 @@
    "version": "1.14.0",
    "build": "pyh2585a3b_106",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "32d866e43b25275f61566b9391ccb7b5",
    "sha256": "1c8057e6875eba958aa8b3c1a072dc9a75d013f209c26fd8125a5ebd3abbec0c",
    "license": "BSD-3-Clause"
@@ -557,7 +557,7 @@
    "version": "4.16.0",
    "build": "h69aa097_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "c680b5747e8c4c8f23dca0bb7042a8fc",
    "sha256": "b141933ece3518f6d7b75dfb59451e2f26b405a44c18e2518a83e9a02e09315c",
    "license": "PSF-2.0"
@@ -567,7 +567,7 @@
    "version": "4.16.0",
    "build": "pyhcf101f3_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "c70ad746c22219b9700931707482992c",
    "sha256": "2d888f90af0686044882c74193ec80a90ec1943145d94a7b1b048958acda1848",
    "license": "PSF-2.0"
@@ -577,7 +577,7 @@
    "version": "2026e",
    "build": "h5d301ff_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "abccc3810d2b97e570dee487f2b46e38",
    "sha256": "2b7ca858879f183ce2dcc65b300f48a0133d5430550f35b23d80d405a0788dbf",
    "license": "LicenseRef-Public-Domain"
@@ -587,7 +587,7 @@
    "version": "0.48.0",
    "build": "pyhd8ed1ab_0",
    "channel": "conda-forge",
-   "subdir": "linux-64",
+   "subdir": "noarch",
    "md5": "9a2124517bfd5d792e0f7b86eefdfeb8",
    "sha256": "ba64b29b6d418024cb565081a1799262cb2780d2534ff4c14f76aa858c4286cd",
    "license": "MIT"
@@ -602,5 +602,6 @@
    "sha256": "47d682b9f6d6ec9eb1a6e6c3e75ea6273e899e78fb7fc59f81d39745009fbc60",
    "license": "BSD-3-Clause"
   }
- ]
+ ],
+ "note": "subdir corrected from package info/index.json after download (19 packages are noarch)"
 }

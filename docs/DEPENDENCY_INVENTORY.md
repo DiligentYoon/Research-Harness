@@ -151,3 +151,23 @@ No step in this inventory requires a privileged system change. The privileged st
 - **Licenses:** mostly BSD-3 / MIT / Apache-2.0 / PSF. The GPL/LGPL entries are runtime libraries (gcc runtime, gmp/mpfr/mpc, readline, libgfortran) used as shared libraries; nothing is redistributed.
 - **First attempt:** the unpinned `pytorch=2.7.0=cpu*` solve did not finish in 25 minutes and was stopped. The exact build pin solved in about 13 minutes.
 - **Open before installation (stage 2, separate approval):** inspect the downloaded archives for `pre-link`/`post-link`/`pre-unlink` scripts. This needs a download-only fetch into the package cache. Then install into the dedicated prefix and verify `conda list --explicit --md5` against this file.
+
+## 8. Stage 2a result: download-only and static inspection (2026-12-15; approved; nothing installed)
+- **Download:** `curl --proto =https` fetched the exact 60 URLs from the dry-run resolution into `~/.research-harness/downloads/harness-analysis/files/` (189 MB). conda was not run, and no environment, prefix, or package-cache entry was created. The Isaac Lab env was not touched.
+- **Integrity:** 60/60 match the recorded SHA-256 (`sha256sum -c SHA256SUMS`). Before downloading, every URL was checked to be under `https://conda.anaconda.org/conda-forge/{linux-64,noarch}/`, and its sha256 to equal `envs/harness-analysis.resolution.json`.
+- **Method:** `scripts/inspect_conda_pkgs.py` reads archives in memory with `zipfile`/`tarfile` (`.conda` inner streams via `/usr/bin/zstd -dc`). It extracts nothing to disk and executes nothing.
+- **Findings:**
+
+  | Install-time mechanism | Found | What runs, side effects |
+  |---|---|---|
+  | `pre-link` / `post-link` / `pre-unlink` scripts | **none** in all 60 | — |
+  | Activation scripts (`etc/conda/activate.d`, `deactivate.d`, `env_vars`) | **none** (gmp, gmpy2, and libopenblas ship only `etc/conda/test-files/`, which conda does not run) | — |
+  | noarch: python (13 pkgs: filelock, fsspec, jinja2, mpmath, networkx, packaging, pip, pybind11, pybind11-global, setuptools, sympy, typing_extensions, wheel) | yes | **conda runs the new env's own `python -m compileall`** on their `.py` files. This is the only code that runs during install: CPython's byte-compiler from the package being installed, not package code. Writes `.pyc` files inside the prefix only. |
+  | Entry points (pip, pip3, pybind11-config, isympy, wheel) | yes | conda writes small launcher scripts into `<prefix>/bin`. Nothing runs at install. |
+  | Prefix replacement (`info/has_prefix`; 14 pkgs incl. python, pytorch, openssl) | yes | conda rewrites the placeholder path to the prefix in those files. A text/binary edit, no execution. |
+  | `.pth` startup hook | 1: setuptools `distutils-precedence.pth` | Runs at **every start of this env's Python** (not at install). Enables setuptools' distutils shim unless `SETUPTOOLS_USE_DISTUTILS=stdlib`. Effect stays inside this env. |
+  | Path traversal, absolute members, escaping symlinks, device files, setuid/setgid | **none** | — |
+
+- **Correction:** the stage 1 record listed every package as `linux-64`. 19 are noarch (13 python and 6 generic). `envs/harness-analysis.resolution.json` was corrected from each package's `info/index.json`.
+- **Assessment:** no package-supplied script runs at install. Code runs only in the noarch byte-compile step and the setuptools `.pth` at interpreter start, both confined to the new prefix.
+- **Stage 2b (needs separate approval):** install from these verified local files, offline, into the dedicated prefix `~/.research-harness/envs/harness-analysis`. Proposed command, not run: `conda create --offline -p ~/.research-harness/envs/harness-analysis --file <explicit list of the 60 verified local files>`. Then verify with `conda list -p … --explicit --sha256` against the resolution record.
