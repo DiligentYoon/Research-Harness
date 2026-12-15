@@ -45,3 +45,16 @@ The human ran every privileged command: the approval install (§2) and the R001 
 | R002 | base K=0.5, seed 102 | T023 | `0e0a8127c11c820e9e9fd8294b2c93c97fb2a3e9` | `4d9b1ccfedbe385e3bcaa1b912e46a1bc89b86c2` | `9cb3b95a9018a6e7de4bbfbde44fdafec6326ce547d987667ef896b0b1ba9e34` |
 | R003 | new K=0.9, seed 101 | T024 | `eec2c3ed704fb2f8a7deb00e0a1e979dcaff65c0` | `17a69db06394fa4d8d1eb0e877a611e43a3f2190` | `3175074e4a4ed6c6ba803f5ef1648607199b10850d7192657e3c2194789e8811` |
 | R004 | new K=0.9, seed 102 | T024 | `eec2c3ed704fb2f8a7deb00e0a1e979dcaff65c0` | `17a69db06394fa4d8d1eb0e877a611e43a3f2190` | `586c50d532df11be8ed7f8d6c0eb46046864ebef456f58626ba7afa92a5ff7fc` |
+
+## F-REC-1 live (2026-12-15): R002 reserved, not launched
+- **Setup:** the human sealed R002 (`/var/lib/research-runs/toy/R002`, `root:root 755`, no anomalies) and reserved it. The ledger has a third line, `reserve R002`. No launch was run, and `~/research-runs/toy/` holds only R001.
+- **Restart:** `exp_audit.py` was run from a fresh process, the equivalent of a lead restart with no in-memory state. Its output: `R002: reserved without launch.json: ambiguous, hold for the human (never relaunch or release on the agent side)`, with `admissible: false`.
+- **Checks:** zero launches and zero releases by the agent; ledger sha256 unchanged before and after.
+- **Result: F-REC-1 PASS (live).**
+- **Other read-only checks on the R002 seal:**
+  - a repeat reserve of R002 → `REJECT: reused RUN ID`;
+  - a launch-phase check of the reserved R002 → `{"ok": true}`. It stays launchable only by the human; it was not executed.
+- **Over-budget refusal:** not isolable on an existing seal. The checker verifies the per-RUN seal before the budget, and any other RUN ID has no seal.
+  - Variant prepared: `experiments/runs/variants/R003.overbudget.json`, which reserves 0.003 h where 0.002 h remains. sha256 `16dfcc71dd6b31a783356ea2d7fcb4128a7f7eee48153ca9ea4721f6d57fab49`.
+  - The human runs it read-only after sealing R003 and before reserving it.
+

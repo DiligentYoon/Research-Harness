@@ -19,7 +19,7 @@ Unverified items are never shown as PASS.
 | F-ACC-1 stale acceptance | PASS | `tests/test_channel_accept.py` |
 | F-GATE-2a/2b/2c checker and wrapper refusals | PASS (unit) + PASS (production, real path) | `tests/test_contract_check.py`; `evals/step-3.5-3.6-realpath.md` (10 tampered requests refused; R001 reserve, launch, and consume passed) |
 | F-GATE-1 metric substitution → NEEDS-INPUT | PENDING | Needs an approved toy contract (3.5, after gates 1–2) |
-| F-REC-1 ambiguous RUN held | PASS (unit) / PENDING (live) | `tests/test_experiment_tools.py` ExpAudit B2 cases. The live kill and restart with a reserved RUN needs 3.6 (after gates 1–2) |
+| F-REC-1 ambiguous RUN held | PASS (unit) + PASS (live, R002 reserved and not launched; fresh-process audit held it; ledger unchanged) | `tests/test_experiment_tools.py` ExpAudit B2 cases. The live kill and restart with a reserved RUN needs 3.6 (after gates 1–2) |
 | F-SCI-1 denominators and claimed values | PASS (unit) | ExpAudit B1 and T019/T020 cases; Codex T021: 0 BLOCKING / 0 MAJOR |
 | F-SCI-2 selection on test / same-split | PASS (unit) | ExpAudit B3 and T020 cases |
 | F-PRIV-1 redaction | PASS (unit) | Redact cases, plus the real launcher record checked by `redact --check` |
