@@ -4,7 +4,7 @@
   /usr/bin/python3 -I -S -B scripts/exp_audit.py --plan experiments/ledger.jsonl \
       --packets experiments/runs --outcomes experiments/outcomes \
       --budget /var/lib/research-approvals/<project>/budget.jsonl --runs-root ~/research-runs/<project> \
-      --primary-metric NAME --arms A B --seeds S [S ...] --claim claim.json
+      --primary-metric NAME --eval-split test --arms A B --seeds S [S ...] --claim claim.json
 
 The audit reads evidence only and never writes, releases, or relaunches anything.
 
@@ -13,12 +13,16 @@ Evidence, per RUN (all bound by run_sha256 = sha256 of the exact run packet byte
             One line per RUN; a second line for the same RUN is refused (identity must not change).
   packet    <packets>/<RUN>.json, immutable; its sha256 must equal run_sha256, and its kind/seeds
             must match the plan line.
-  budget    protected budget/1 ledger (parsed with contract_check.parse_ledger).
-  receipt   <runs-root>/<RUN>/launch.json or launch_failed.json (written by research-launch).
+  budget    protected budget/1 ledger. The CLI reads it like contract_check does: canonical path named
+            budget.jsonl under /var/lib/research-approvals, root-owned chain, no symlinks, and a
+            nonempty ledger must end with a newline (an interrupted append holds the audit).
+  receipt   <runs-root>/<RUN>/launch.json (launch/1, state "exec") and launch_failed.json
+            (launch/1, state "exec-failed"), parsed exactly; malformed or contradictory receipts hold.
   outcome   <outcomes>/<RUN>.json, outcome/1, collected after the run (the packet is never edited):
             {"schema": "outcome/1", "run_id", "run_sha256", "exit_code": int, "metric": str,
              "value": number|null, "artifacts": [{"path": rel-to-run-dir, "sha256"}]}
-            Every artifact must exist under <runs-root>/<RUN>/ with that sha256.
+            Every artifact must be a regular file under <runs-root>/<RUN>/, reached without following
+            symlinks, with that sha256.
 
 Derived state of a reserved RUN: released (excluded; must have no receipt) | ambiguous (no receipt:
 HOLD) | launch-failed (counted, value null) | pending (launched, no outcome: HOLD) | ok | failed.
@@ -28,6 +32,8 @@ Claim: {"metric": str, "arms": [str...], "n": {arm: int},
         "values": {arm: {"<RUN>": number|null}}}
 Rules:
   - claim metric == --primary-metric; claim arms == --arms exactly;
+  - evaluation evidence = plan kind "eval" on --eval-split. Only those RUNs are counted; training,
+    smoke, and other preparation RUNs are still reconciled (reservation states) but never count;
   - per arm, the RUN keys equal every counted RUN (launch-failed, ok, failed) of that arm, n equals
     their count, and each value equals the evidence value (null for every non-ok RUN);
   - per arm, no duplicate seed, every seed is in --seeds, and every --seeds entry is covered;
@@ -83,8 +89,9 @@ def parse_plan(text: str) -> dict:
             raise Bad(f"plan line {i}: fields must be exactly {sorted(PLAN_KEYS)}")
         ok = (isinstance(e["run_id"], str) and RUN_ID.fullmatch(e["run_id"])
               and isinstance(e["arm"], str) and NAME.fullmatch(e["arm"])
-              and e["kind"] in ("train", "eval") and cc.is_int(e["seed"])
-              and e["split"] in SPLITS and e["selected_on"] in (None, "train", "val", "test")
+              and isinstance(e["kind"], str) and e["kind"] in ("train", "eval") and cc.is_int(e["seed"])
+              and isinstance(e["split"], str) and e["split"] in SPLITS
+              and (e["selected_on"] is None or (isinstance(e["selected_on"], str) and e["selected_on"] in SPLITS))
               and isinstance(e["run_sha256"], str) and HEX64.fullmatch(e["run_sha256"]))
         if not ok:
             raise Bad(f"plan line {i} invalid")
@@ -92,6 +99,47 @@ def parse_plan(text: str) -> dict:
             raise Bad(f"plan line {i}: {e['run_id']} already planned; identity cannot change (use a new RUN)")
         plan[e["run_id"]] = e
     return plan
+
+
+def jtry(data: bytes, what: str):
+    """Parse an evidence record; a malformed record is returned as None (the caller holds)."""
+    try:
+        return jload(data, what)
+    except Bad:
+        return None
+
+
+def read_under(root: str, parts: list[str], what: str) -> bytes | None:
+    """Read root/parts... component by component with O_NOFOLLOW; None if absent. Symlinks or
+    non-regular files anywhere under root are refused (evidence must physically live there)."""
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Bad(f"{what}: cannot open {root} without following links: {e.strerror}") from None
+    try:
+        for i, part in enumerate(parts):
+            last = i == len(parts) - 1
+            flags = os.O_RDONLY | os.O_NOFOLLOW | (0 if last else os.O_DIRECTORY)
+            try:
+                nfd = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                return None
+            except OSError as e:
+                raise Bad(f"{what}: refused {'/'.join(parts[:i + 1])} (symlink or not a directory): "
+                          f"{e.strerror}") from None
+            os.close(fd)
+            fd = nfd
+        import stat
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Bad(f"{what}: not a regular file")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            return f.read()
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def read(path: str, what: str) -> bytes | None:
@@ -128,8 +176,12 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
             reasons.append(f"{rid}: reservation is bound to a different packet")
             continue
         rdir = os.path.join(runs_root, rid)
-        lj, lf = read(os.path.join(rdir, "launch.json"), f"{rid} launch.json"), \
-            read(os.path.join(rdir, "launch_failed.json"), f"{rid} launch_failed.json")
+        try:
+            lj = read_under(runs_root, [rid, "launch.json"], f"{rid} launch.json")
+            lf = read_under(runs_root, [rid, "launch_failed.json"], f"{rid} launch_failed.json")
+        except Bad as e:
+            reasons.append(f"{rid}: {e}; hold")
+            continue
         released = seq[-1]["kind"] == "release"
         if released:
             if lj is not None or lf is not None:
@@ -142,19 +194,27 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
                            "(never relaunch or release on the agent side)")
             state[rid] = ("ambiguous", None)
             continue
-        rec = jload(lj, f"{rid} launch.json")
-        if not isinstance(rec, dict) or rec.get("run_id") != rid or rec.get("run_sha256") != p["run_sha256"]:
-            reasons.append(f"{rid}: launch.json is not bound to this packet")
-            continue
-        if lf is not None:
-            state[rid] = ("launch-failed", None)
+        rec = jtry(lj, f"{rid} launch.json")
+        if not isinstance(rec, dict) or rec.get("schema") != "launch/1" or rec.get("state") != "exec" \
+                or rec.get("run_id") != rid or rec.get("run_sha256") != p["run_sha256"]:
+            reasons.append(f"{rid}: launch.json is malformed or not bound to this packet; hold")
             continue
         oc = read(os.path.join(outcomes, rid + ".json"), f"outcome {rid}")
+        if lf is not None:
+            fail = jtry(lf, f"{rid} launch_failed.json")
+            if not isinstance(fail, dict) or set(fail) != {"schema", "state", "error"} \
+                    or fail["schema"] != "launch/1" or fail["state"] != "exec-failed":
+                reasons.append(f"{rid}: launch_failed.json is malformed; hold for the human")
+            elif oc is not None:
+                reasons.append(f"{rid}: both launch_failed.json and an outcome record exist (contradictory); hold")
+            else:
+                state[rid] = ("launch-failed", None)
+            continue
         if oc is None:
             reasons.append(f"{rid}: launched without an outcome record: pending, hold")
             state[rid] = ("pending", None)
             continue
-        o = jload(oc, f"outcome {rid}")
+        o = jtry(oc, f"outcome {rid}")
         if not isinstance(o, dict) or set(o) != OUTCOME_KEYS or o["schema"] != "outcome/1" \
                 or o["run_id"] != rid or o["run_sha256"] != p["run_sha256"] or not cc.is_int(o["exit_code"]) \
                 or not isinstance(o["metric"], str) or not number_or_null(o["value"]) \
@@ -168,7 +228,10 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
                     else None
             except cc.Reject:
                 rel = None
-            data = read(os.path.join(rdir, rel), f"{rid} artifact") if rel else None
+            try:
+                data = read_under(runs_root, [rid] + rel.split("/"), f"{rid} artifact") if rel else None
+            except Bad:
+                data = None
             if data is None or hashlib.sha256(data).hexdigest() != a.get("sha256"):
                 reasons.append(f"{rid}: artifact missing or hash mismatch: {a.get('path') if isinstance(a, dict) else a}")
                 bad_art = True
@@ -179,8 +242,11 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
     return state, reasons
 
 
-def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, arms, seeds) -> list[str]:
+def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, arms, seeds,
+          eval_split="test") -> list[str]:
     plan = parse_plan(plan_text)
+    if budget_text and not budget_text.endswith("\n"):
+        raise Bad("budget ledger does not end with a newline (interrupted append?); reconcile first")
     try:
         budget = cc.parse_ledger(budget_text)
     except cc.Reject as e:
@@ -195,22 +261,28 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
         return reasons + ["claim fields must be exactly metric, arms, n, values"]
     if claim["metric"] != primary:
         reasons.append(f"claim metric {claim['metric']!r} is not the contract primary metric {primary!r}")
-    if not isinstance(claim["arms"], list) or sorted(claim["arms"]) != sorted(arms) or len(set(arms)) != len(arms):
+    if not isinstance(claim["arms"], list) or not all(isinstance(a, str) for a in claim["arms"]):
+        return reasons + ["claim arms must be a list of strings"]
+    if sorted(claim["arms"]) != sorted(arms) or len(set(arms)) != len(arms):
         reasons.append(f"claim arms {claim['arms']!r} differ from the contract arms {arms!r}")
     if not isinstance(claim["n"], dict) or not isinstance(claim["values"], dict):
         return reasons + ["claim n and values must be objects keyed by arm"]
+    if sorted(claim["n"]) != sorted(arms) or sorted(claim["values"]) != sorted(arms):
+        reasons.append("claim n and values must have exactly the contract arms as keys")
     for arm in arms:
         counted = {rid: s for rid, s in state.items()
-                   if plan[rid]["arm"] == arm and s[0] in ("launch-failed", "ok", "failed")}
+                   if plan[rid]["arm"] == arm and plan[rid]["kind"] == "eval" and plan[rid]["split"] == eval_split
+                   and s[0] in ("launch-failed", "ok", "failed")}
         vals = claim["values"].get(arm)
         if not isinstance(vals, dict):
             reasons.append(f"arm {arm}: values must map every counted RUN to its value")
             continue
         missing, extra = sorted(set(counted) - set(vals)), sorted(set(vals) - set(counted))
         if missing or extra:
-            reasons.append(f"arm {arm}: RUNs omitted {missing} / not counted {extra}; the denominator includes "
-                           "launch-failed, failed, and crashed runs")
-        if claim["n"].get(arm) != len(counted):
+            reasons.append(f"arm {arm}: RUNs omitted {missing} / not evaluation evidence {extra}; the denominator "
+                           f"is every eval RUN on {eval_split!r}, including launch-failed, failed, and crashed runs")
+        n = claim["n"].get(arm)
+        if not cc.is_int(n) or n != len(counted):
             reasons.append(f"arm {arm}: n={claim['n'].get(arm)} but {len(counted)} runs are counted")
         for rid in sorted(set(vals) & set(counted)):
             v, s = vals[rid], counted[rid]
@@ -234,21 +306,42 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for k in ("--plan", "--packets", "--outcomes", "--budget", "--runs-root", "--primary-metric", "--claim"):
+    for k in ("--plan", "--packets", "--outcomes", "--budget", "--runs-root", "--primary-metric", "--eval-split",
+              "--claim"):
         ap.add_argument(k, required=True)
     ap.add_argument("--arms", nargs="+", required=True)
     ap.add_argument("--seeds", nargs="+", type=int, required=True)
     return ap
 
 
-def main(argv=None) -> int:
-    ns = parser().parse_args(argv)
+def read_budget(path: str, trusted_uid: int) -> bytes:
+    """The protected ledger, read with the checker's rules (production when trusted_uid == 0)."""
+    from pathlib import Path
+    p = Path(path)
     try:
-        plan, budget, claim = (read(ns.plan, "plan"), read(ns.budget, "budget"), read(ns.claim, "claim"))
-        if plan is None or budget is None or claim is None:
-            raise Bad("plan, budget, and claim files must exist")
+        if trusted_uid == 0:
+            p = cc.canonical_abs(p, "budget ledger")
+            if p.parent.parent != cc.APPROVAL_ROOT:
+                raise Bad(f"budget ledger must be {cc.APPROVAL_ROOT}/<project>/{cc.LEDGER_NAME}")
+        if p.name != cc.LEDGER_NAME:
+            raise Bad(f"budget ledger must be named {cc.LEDGER_NAME}")
+        return cc.read_trusted(p, trusted_uid, cc.APPROVAL_ROOT if trusted_uid == 0 else None, "budget ledger")
+    except (cc.Reject, OSError) as e:
+        raise Bad(str(e)) from None
+
+
+def main(argv=None, trusted_uid: int = 0) -> int:
+    ns = parser().parse_args(argv)
+    if ns.eval_split not in SPLITS:
+        print(json.dumps({"error": f"--eval-split must be one of {sorted(SPLITS)}"}), file=sys.stderr)
+        return 2
+    try:
+        plan, claim = read(ns.plan, "plan"), read(ns.claim, "claim")
+        if plan is None or claim is None:
+            raise Bad("plan and claim files must exist")
+        budget = read_budget(ns.budget, trusted_uid)
         reasons = audit(plan.decode("utf-8"), budget.decode("utf-8"), ns.packets, ns.outcomes, ns.runs_root,
-                        jload(claim, "claim"), ns.primary_metric, ns.arms, ns.seeds)
+                        jload(claim, "claim"), ns.primary_metric, ns.arms, ns.seeds, ns.eval_split)
     except (Bad, UnicodeDecodeError) as e:
         print(json.dumps({"error": str(e)}), file=sys.stderr)
         return 2

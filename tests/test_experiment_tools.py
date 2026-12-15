@@ -25,6 +25,13 @@ A64 = "a" * 64
 SEEDS = [1, 2]
 
 
+FAILED_REC = '{"schema": "launch/1", "state": "exec-failed", "error": "ENOENT"}'
+
+
+def launch_rec(rid, h):
+    return json.dumps({"schema": "launch/1", "state": "exec", "run_id": rid, "run_sha256": h})
+
+
 def sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
@@ -55,9 +62,9 @@ class Study:
             return h
         rdir = self.td / "runs" / rid
         rdir.mkdir()
-        (rdir / "launch.json").write_text(json.dumps({"schema": "launch/1", "run_id": rid, "run_sha256": h}))
+        (rdir / "launch.json").write_text(launch_rec(rid, h))
         if state == "launch-failed":
-            (rdir / "launch_failed.json").write_text('{"schema": "launch/1", "state": "exec-failed"}')
+            (rdir / "launch_failed.json").write_text(FAILED_REC)
             return h
         if state == "pending":
             return h
@@ -80,7 +87,7 @@ class Study:
     def audit(self, claim, arms=("base", "new"), seeds=SEEDS, primary="heldout_success"):
         return ea.audit("\n".join(self.plan), "\n".join(self.budget) + ("\n" if self.budget else ""),
                         str(self.td / "packets"), str(self.td / "outcomes"), str(self.td / "runs"),
-                        json.loads(json.dumps(claim), parse_float=Decimal), primary, list(arms), list(seeds))
+                        json.loads(json.dumps(claim), parse_float=Decimal), primary, list(arms), list(seeds), "test")
 
 
 def has(reasons, text):
@@ -160,7 +167,7 @@ class ExpAudit(unittest.TestCase):
         h = s.add("R012", "new", 6, state="released")
         self.assertEqual(s.audit(self.claim()), [])     # a clean release is excluded
         (s.td / "runs" / "R012").mkdir()
-        (s.td / "runs" / "R012" / "launch.json").write_text(json.dumps({"run_id": "R012", "run_sha256": h}))
+        (s.td / "runs" / "R012" / "launch.json").write_text(launch_rec("R012", h))
         self.assertTrue(has(s.audit(self.claim()), "R012: released but a launch receipt exists"))
 
     def test_B2_launch_failed_counts_and_audit_writes_nothing(self):
@@ -193,6 +200,74 @@ class ExpAudit(unittest.TestCase):
         r = self.s.audit(self.claim())
         self.assertTrue(has(r, "R020: trains on the test split"), r)
         self.assertTrue(has(r, "R021: selected_on 'test'"), r)
+
+    def test_T019_only_eval_runs_on_the_held_out_split_count(self):
+        s = self.s
+        s.add("R030", "base", 3, kind="train", split="train", selected_on=None, value=0.9)   # training run
+        s.add("R031", "base", 3, kind="eval", split="val", selected_on="val", value=0.8)     # validation eval
+        self.assertEqual(s.audit(self.claim()), [])      # reconciled, never counted
+        c = self.claim(n={"base": 3, "new": 2}, values={"base": {"R001": 0.5, "R002": 0.52, "R030": 0.9},
+                                                       "new": {"R003": 0.61, "R004": None}})
+        self.assertTrue(has(s.audit(c), "not evaluation evidence ['R030']"))
+        self.assertTrue(has(s.audit(self.claim(), seeds=[1, 2, 3]), "contract seeds [3] have no counted run"))
+
+    def test_T019_ledger_without_final_newline_holds(self):
+        s = self.s
+        with self.assertRaises(ea.Bad):
+            ea.audit("\n".join(s.plan), "\n".join(s.budget), str(s.td / "packets"), str(s.td / "outcomes"),
+                     str(s.td / "runs"), self.claim(), "heldout_success", ["base", "new"], SEEDS)
+
+    def test_T019_malformed_or_contradictory_failure_receipt_holds(self):
+        s = self.s
+        (s.td / "runs" / "R003" / "launch_failed.json").write_text("garbage")
+        self.assertTrue(has(s.audit(self.claim()), "R003: launch_failed.json is malformed"))
+        (s.td / "runs" / "R003" / "launch_failed.json").write_text(FAILED_REC)
+        self.assertTrue(has(s.audit(self.claim()), "R003: both launch_failed.json and an outcome record exist"))
+        (s.td / "runs" / "R003" / "launch_failed.json").unlink()
+        (s.td / "runs" / "R003" / "launch.json").write_text('{"run_id": "R003"}')
+        self.assertTrue(has(s.audit(self.claim()), "R003: launch.json is malformed"))
+
+    def test_T019_artifact_through_symlink_is_refused(self):
+        s = self.s
+        rdir = s.td / "runs" / "R001"
+        outside = s.td / "elsewhere"
+        outside.mkdir()
+        (outside / "metrics.json").write_bytes((rdir / "metrics.json").read_bytes())
+        (rdir / "metrics.json").unlink()
+        (rdir / "sub").symlink_to(outside)
+        h = json.loads(s.plan[0])["run_sha256"]
+        s.outcome("R001", h, exit_code=0, metric="heldout_success", value=0.5,
+                  artifacts=[{"path": "sub/metrics.json", "sha256": sha((outside / "metrics.json").read_bytes())}])
+        self.assertTrue(has(s.audit(self.claim()), "R001: artifact missing or hash mismatch"))
+
+    def test_T019_input_types(self):
+        with self.assertRaises(ea.Bad):
+            ea.parse_plan(self.s.plan[0].replace('"split": "test"', '"split": ["test"]'))
+        self.assertTrue(has(self.s.audit(self.claim(n={"base": True, "new": 2})), "arm base: n=True"))
+        self.assertTrue(has(self.s.audit(self.claim(arms=["base", 1])), "arms must be a list of strings"))
+
+    def test_T019_cli_reads_the_ledger_with_checker_rules(self):
+        s = self.s
+        claim_p = s.td / "claim.json"
+        claim_p.write_text(json.dumps(self.claim()))
+        (s.td / "plan.jsonl").write_text("\n".join(s.plan) + "\n")
+        wrong = s.td / "ledger.jsonl"
+        wrong.write_text("\n".join(s.budget) + "\n")
+        args = lambda b: ["--plan", str(s.td / "plan.jsonl"), "--packets", str(s.td / "packets"),
+                          "--outcomes", str(s.td / "outcomes"), "--budget", str(b), "--runs-root",
+                          str(s.td / "runs"), "--primary-metric", "heldout_success", "--eval-split", "test",
+                          "--arms", "base", "new", "--seeds", "1", "2", "--claim", str(claim_p)]
+        self.assertEqual(ea.main(args(wrong), trusted_uid=os.getuid()), 2)          # wrong name
+        good = s.td / "store" / "budget.jsonl"
+        good.parent.mkdir()
+        good.write_text(wrong.read_text())
+        for q in (s.td, good.parent, good):
+            os.chmod(q, 0o755 if q.is_dir() else 0o644)
+        self.assertEqual(ea.main(args(good), trusted_uid=os.getuid()), 0)
+        os.chmod(good, 0o666)
+        self.assertEqual(ea.main(args(good), trusted_uid=os.getuid()), 2)           # group/other writable
+        os.chmod(good, 0o644)
+        self.assertEqual(ea.main(args(good), trusted_uid=0), 2)                     # production: not canonical store
 
     def test_ledger_rejects_nan_and_duplicate_keys(self):
         with self.assertRaises(ea.Bad):
@@ -278,6 +353,16 @@ class DraftApproval(Gate):
         with self.assertRaises(Exception):
             da.build(da.parser().parse_args(a))
 
+    def test_T019_secret_refusal_does_not_echo_the_value(self):
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = da.main(self.args(**{"--argv-template": '["/usr/bin/python3", "t.py", "hf_SYNTHETICVALUE1234"]'}))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("hf_SYNTHETIC", err.getvalue())
+        self.assertIn("--argv-template (index 2)", err.getvalue())
+
     def test_B4_secrets_in_approved_command_are_refused(self):
         for over in ({"--env": '{"WANDB_API_KEY": "x"}'},
                      {"--argv-template": '["/usr/bin/python3", "t.py", "--api-key", "{seed}"]'},
@@ -305,6 +390,42 @@ class DocumentedCommands(unittest.TestCase):
 
     def test_experiment_loop_audit_command(self):
         self.check("skills/experiment-loop/SKILL.md", "exp_audit.py", ea.parser())
+
+    def test_experiment_loop_audit_command_runs_on_fixtures(self):
+        """The documented command, with its placeholders filled from a fixture study, is accepted (exit 0)."""
+        import shlex
+        text = (ROOT / "skills/experiment-loop/SKILL.md").read_text()
+        start = text.index("/usr/bin/python3 -I -S -B scripts/exp_audit.py")
+        cmd = text[start:text.index("```", start)].replace("\\\n", " ")
+        with tempfile.TemporaryDirectory() as td:
+            st = Study(Path(td))
+            st.add("R001", "base", 1, value=0.5)
+            st.add("R002", "new", 1, value=0.6)
+            (st.td / "experiments").mkdir()
+            (st.td / "plan.jsonl").write_text("\n".join(st.plan) + "\n")
+            store = st.td / "store"
+            store.mkdir()
+            (store / "budget.jsonl").write_text("\n".join(st.budget) + "\n")
+            for q in (st.td, store):
+                os.chmod(q, 0o755)
+            os.chmod(store / "budget.jsonl", 0o644)
+            (st.td / "claim.json").write_text(json.dumps(
+                {"metric": "heldout_success", "arms": ["base", "new"], "n": {"base": 1, "new": 1},
+                 "values": {"base": {"R001": 0.5}, "new": {"R002": 0.6}}}))
+            fill = {"experiments/ledger.jsonl": str(st.td / "plan.jsonl"), "experiments/runs": str(st.td / "packets"),
+                    "experiments/outcomes": str(st.td / "outcomes"), "<protected budget.jsonl>":
+                    str(store / "budget.jsonl"), "<runs-root>": str(st.td / "runs"),
+                    "<CONTRACT primary metric>": "heldout_success", "<CONTRACT held-out split>": "test",
+                    "<CONTRACT arms>": "base new", "<CONTRACT eval seeds>": "1", "claim.json": str(st.td / "claim.json")}
+            for k, v in fill.items():
+                self.assertIn(k, cmd, k)
+                cmd = cmd.replace(k, v)
+            argv = shlex.split(cmd)
+            self.assertEqual(argv[:5], ["/usr/bin/python3", "-I", "-S", "-B", "scripts/exp_audit.py"])
+            import contextlib
+            import io
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ea.main(argv[5:], trusted_uid=os.getuid()), 0)
 
     def test_research_contract_draft_command(self):
         self.check("skills/research-contract/SKILL.md", "draft_approval.py", da.parser())

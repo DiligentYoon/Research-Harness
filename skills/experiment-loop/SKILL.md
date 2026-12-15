@@ -9,9 +9,9 @@ description: Use when running a research iteration under an approved contract, p
 
 ## One iteration
 1. **EXP note:** `experiments/notes/EXP-<n>.md` from `templates/EXP.md`, linking the approval sha256 and the hypothesis.
+1a. **Math (before implementation):** if a derivation, gradient, stability or safety condition is involved, run W3 (`math-verification`) first. A non-VERIFIED step blocks the claim that depends on it.
 2. **Implement** via W1 (file channel) through acceptance only; no merge before evaluation.
 3. **Offline evidence:** unit and CPU tests, adapter boundary tests, and the relevant domain checks (ARCHITECTURE §9).
-2a. **Math:** if a derivation, gradient, stability or safety condition is involved, run W3 (`math-verification`) first. A non-VERIFIED step blocks the claim that depends on it.
 4. **Launch packet:** `experiments/runs/<RUN>.json` (`run/1`, `launch: null`, `outcome: null`), one per run, smoke first. The packet is **immutable** after this point; its sha256 binds every later record. Append one `plan/1` line to `experiments/ledger.jsonl` (`templates/ledger.md`). Then stop: `NEEDS-INPUT — launch packet <RUN> ready (human seal/reserve/launch)`.
 5. **After the human reports the launch:**
    - Check `<runs-root>/<RUN>/launch.json` and `launch_failed.json`.
@@ -25,7 +25,7 @@ description: Use when running a research iteration under an approved contract, p
    ```
    /usr/bin/python3 -I -S -B scripts/exp_audit.py --plan experiments/ledger.jsonl --packets experiments/runs \
        --outcomes experiments/outcomes --budget <protected budget.jsonl> --runs-root <runs-root> \
-       --primary-metric <CONTRACT primary metric> --arms <CONTRACT arms> --seeds <CONTRACT eval seeds> --claim claim.json
+       --primary-metric <CONTRACT primary metric> --eval-split <CONTRACT held-out split> --arms <CONTRACT arms> --seeds <CONTRACT eval seeds> --claim claim.json
    ```
    This is structural only. It checks:
    - every reserved RUN is classified;

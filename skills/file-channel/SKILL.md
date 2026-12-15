@@ -37,4 +37,5 @@ Research tasks, human-run checks (simulator/GPU), uncommitted submissions, check
    - checks run via the `experiment-loop` audit;
    - a cross-family review is done (`cross-model-review`);
    - the lead records the decision, with the digests, in the lead store.
+   - It closes **only** on a positive, current review verdict bound to the same snapshot commit, tree, contract digest, and evidence digests, as in §6 acceptance. A verdict on another snapshot, or a stale one, does not count.
 3. Missing evidence → hold with `NEEDS-INPUT`. Never accept on the worker's word.

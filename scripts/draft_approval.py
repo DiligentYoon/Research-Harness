@@ -28,12 +28,17 @@ import redact as rd  # noqa: E402  (secret detection)
 
 def refuse_secrets(argv_template, slots, env) -> None:
     """Launch records persist argv and env names verbatim, so secrets must never be approved inputs."""
-    for k, v in env.items():
+    # Diagnostics name the field and position only, never the value (no new disclosure path).
+    for i, k in enumerate(env):
         if rd.NAME_RX.match(k):
-            raise ca.Reject(f"secret-looking environment variable in the approved command: {k}")
-    for s in list(argv_template) + list(slots) + list(slots.values()) + list(env.values()):
-        if isinstance(s, str) and (rd.redact(s, env={}, home="") != s or rd.NAME_RX.match(s.lstrip("-"))):
-            raise ca.Reject(f"secret-looking value or flag in the approved command: {s[:40]!r}")
+            raise ca.Reject(f"secret-looking environment variable name in --env (entry {i})")
+    fields = ([("--argv-template", i, v) for i, v in enumerate(argv_template)]
+              + [("--slots name", i, k) for i, k in enumerate(slots)]
+              + [("--slots pattern", i, v) for i, v in enumerate(slots.values())]
+              + [("--env value", i, v) for i, v in enumerate(env.values())])
+    for field, i, v in fields:
+        if isinstance(v, str) and (rd.redact(v, env={}, home="") != v or rd.NAME_RX.match(v.lstrip("-"))):
+            raise ca.Reject(f"secret-looking flag or value in {field} (index {i}); value not shown")
 
 
 def build(ns) -> dict:
