@@ -73,3 +73,18 @@
 - **Observation for Phase 5** (not a smoke criterion): the wrapper returns a reward of shape `[4, 1]` for 2 envs. `reward.reshape(-1, 1)` on 2 values per env suggests a multi-component reward. The project adapter must bind the reward and termination interface explicitly.
 - **Note:** URDF→USD conversion wrote `G1_23dof.usd` inside the scratch clone only.
 
+
+## S003 — Phase 5 final smoke (sealed_entry, real repo, 100 Hz)
+- Runner: `evals/gpu-smoke/S003.sh` (sha256 `31bb1a56aec6e782d139b689ea5ed42689f6c72f062fb664e601f013dd22e047`); run by the human as the ordinary user, `bash S003.sh <COMMIT>`.
+- Target: `~/Repos/Risk-Flow-Control` at the researcher's commit of the Phase 5 files; AISL-RL at its gitlink (`19f6cf2`), clean.
+- Path:
+  1. The installed `contract_check.py export` writes a snapshot to `~/research-runs/gpu-smoke/S003/snap`. It refuses a dirty or mismatched AISL-RL.
+  2. The installed `sealed_entry.py` runs the committed `gpu_smoke.py` (sha256 `af5ecc63…60ca`) with the snapshot `src`, the verified AISL-RL import root, and Isaac Lab as the only allowed external tree.
+  This is not a budgeted protected run; the root-sealed reserve/launch path was validated in Steps 3.5/3.6.
+- Tasks: G1-loco (P01) and G1-fall (P02), 2 envs, 64 policy steps, `timeout 900` each (worst case 0.5 GPU-h).
+- G1-safe (P03) is excluded. Its reset event loads `dataset_path: ""` with `torch.load` (`p03_safe_policy/envs/G1/mdp/randomizer.py:37`), so it cannot step without the Stage B dataset. P03 timing stays verified statically only (adapter ControlSpec test).
+- PASS, per task:
+  - `report.json` `pass: true` (finite rollout; checkpoint reload with identical weights and zero action difference).
+  - `timing`: physics_dt 0.002, decimation 5, step_dt 0.01 (one policy call per env step, so 100 Hz).
+  - `imports.json`: `tasks` from the snapshot; `lib`/`wrapper` from AISL-RL at the gitlink; `isaaclab` 0.54.2; sealed_entry rc 0.
+- CPU dry run of steps 1–2 plus the entry on the original HEAD `f5a0740` with the installed tools (no Isaac Sim): export ok, dependency clean at `19f6cf2`, entry rc 0, `tasks` from the snapshot, `lib`/`wrapper` from the dependency.
