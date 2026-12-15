@@ -88,3 +88,19 @@
   - `timing`: physics_dt 0.002, decimation 5, step_dt 0.01 (one policy call per env step, so 100 Hz).
   - `imports.json`: `tasks` from the snapshot; `lib`/`wrapper` from AISL-RL at the gitlink; `isaaclab` 0.54.2; sealed_entry rc 0.
 - CPU dry run of steps 1–2 plus the entry on the original HEAD `f5a0740` with the installed tools (no Isaac Sim): export ok, dependency clean at `19f6cf2`, entry rc 0, `tasks` from the snapshot, `lib`/`wrapper` from the dependency.
+
+### S003 result (run by the human, commit `b7d50cd`)
+- **G1-loco (P01): PASS on every criterion.**
+  - sealed_entry rc 0; `pass: true`.
+  - Rollout: 64 steps, all finite, 0 terminations.
+  - Reload: identical weights, action diff 0.0.
+  - Timing: physics_dt 0.002, decimation 5, step_dt 0.01 (100 Hz).
+  - Shapes: obs [2, 546], act 23.
+  - Imports: `tasks` from the snapshot; `lib`/`wrapper` from AISL-RL at gitlink `19f6cf2`; `isaaclab` 0.54.2 from `~/Repos/IsaacLab`. The original `~/Repos/Risk-Flow-Control/src` was dropped from `sys.path`.
+- **G1-fall (P02): FAIL (`pass: false`).**
+  - Error: `ValueError: too many values to unpack (expected 3)`, 6.1 s after start.
+  - Met: timing read from the instantiated env (physics_dt 0.002, decimation 5, step_dt 0.01) and the import origins (same as G1-loco).
+  - Not verified: rollout and checkpoint reload.
+  - Cause (smoke-script limitation; not the harness, not the timing change): `gpu_smoke.py` wraps every task with AISL-RL `IsaacLabWrapper`, whose `reset()` unpacks 3 values (`isaaclab_wrapper.py:76`). `G1FallEnv.reset()` returns 5 values for P02's own `SafetyEnvWrapper` (`p02_safety_value/wrappers/safety_wrapper.py:80–92`), the wrapper that P02 `collect.py`/`play.py` use.
+  - After the exception `env.close()` was skipped, and the process stayed busy in `app.close()` until the 900 s `timeout`. This is why the human saw no `G1-fall rc=` line.
+- Not re-run (per instruction).
