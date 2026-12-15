@@ -143,7 +143,9 @@ Trust boundary summary (see ARCHITECTURE §2):
   - The window size and `used` tokens appear only after the first response.
   - Codex labels its limits as **remaining** ("left"), the opposite of Claude Code's `used`. Both labels are explicit on screen.
   - In a 79-column pane the line wraps to two rows.
-  - After one turn, "4.29K used" matched the context size, so whether it is cumulative across turns or the current context is **not yet distinguished**. Confirm in a multi-turn session.
+  - `used-tokens` is **cumulative session tokens**. After resuming the long-running worker session it showed `Context 43% used · 475K window · 759K used`, and 759K exceeds the window.
+- **Applying to a running session:** Codex reads `config.toml` only at start. On 2026-12-15 the idle worker was exited (Ctrl+C) and restarted in the same pane with its history kept: `herdr agent start codex --kind codex --pane w3:p2 -- resume <SESSION_ID>`. Codex prints the id on exit; use the explicit id, not `--last`, because `--last` may pick a newer side session. Sandbox defaults come from `config.toml`, so they are unchanged.
+- **Claude Code** picks up `statusLine` changes without a restart (verified live). If a restart is ever needed, `claude --resume <id>` (or `/resume`) keeps the conversation.
 
 ## Analysis environment `harness-analysis` (D-018; installed 2026-12-15 with human approval)
 - **Prefix:** `~/.research-harness/envs/harness-analysis` (Python 3.12.16, CPU-only PyTorch 2.7.0). Package cache: `~/.research-harness/pkgs`. Base, the `isaaclab` env, and the base package caches were verified unchanged.

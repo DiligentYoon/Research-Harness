@@ -300,5 +300,5 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
   - Codex: `[tui].status_line` with six native items. Codex labels its limits "left".
   - Only those two lines changed. Backups are in `~/.research-harness/backups/statusline-20261215/`.
 - **Verified on screen** in both CLIs (SETUP.md, "CLI status lines").
-- **Open:** whether Codex `used-tokens` is cumulative or the current context. They were indistinguishable after one turn; check in a multi-turn session.
+- **Resolved:** Codex `used-tokens` is cumulative session tokens (759K used vs a 475K window). The worker session was resumed by id to load the new status line.
 
