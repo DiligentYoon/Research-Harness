@@ -46,6 +46,7 @@ if os.geteuid() == 0:
     sys.exit(2)
 
 import importlib.abc  # noqa: E402
+import importlib.machinery  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 import runpy  # noqa: E402
@@ -74,24 +75,31 @@ def inside(path, root: str) -> bool:
 
 
 def top_names(root: str) -> set:
-    """Top-level import names a root provides: packages (with or without __init__) and modules."""
+    """Top-level import names a root provides: packages (with or without __init__), source,
+    bytecode and extension modules (every suffix the import system accepts)."""
     names = set()
+    suffixes = sorted(importlib.machinery.all_suffixes(), key=len, reverse=True)
     for e in os.listdir(root):
         if e.startswith((".", "__")) or e.endswith((".egg-info", ".dist-info")):
             continue
         full = os.path.join(root, e)
-        if os.path.isdir(full) and e.isidentifier():
-            names.add(e)
-        elif e.endswith(".py") and e[:-3].isidentifier():
-            names.add(e[:-3])
+        if os.path.isdir(full):
+            if e.isidentifier():
+                names.add(e)
+            continue
+        for suf in suffixes:
+            if e.endswith(suf):
+                stem = e[:-len(suf)].split(".", 1)[0]  # "x.cpython-311-x86_64-linux-gnu.so" -> "x"
+                if stem.isidentifier():
+                    names.add(stem)
+                break
     return names
 
 
-def origin_of(spec) -> str | None:
-    if spec.origin and spec.origin not in ("built-in", "frozen", "namespace"):
-        return os.path.realpath(spec.origin)
-    locs = list(spec.submodule_search_locations or [])
-    return os.path.realpath(locs[0]) if locs else None
+def locations(spec) -> list:
+    """Every place a spec can load from: its origin and, for packages, every search location."""
+    locs = [spec.origin] if spec.origin and spec.origin not in ("built-in", "frozen", "namespace") else []
+    return [os.path.realpath(x) for x in locs + list(spec.submodule_search_locations or [])]
 
 
 class Guard(importlib.abc.MetaPathFinder):
@@ -110,21 +118,28 @@ class Guard(importlib.abc.MetaPathFinder):
             spec = f.find_spec(name, path, target)
             if spec is None:
                 continue
-            locs = [spec.origin] if spec.origin and spec.origin not in ("built-in", "frozen") else []
-            locs += list(spec.submodule_search_locations or [])
+            locs = locations(spec)
             if not locs or not all(inside(x, root) for x in locs):
                 raise ImportError(f"sealed-entry: {name} resolves outside its approved root {root}: {locs}")
             return spec
-        return None
+        raise ModuleNotFoundError(f"sealed-entry: {name} not found under its approved root {root}", name=name)
 
 
-def version_of(name: str) -> str | None:
-    """Installed distribution version, read from metadata (no import)."""
+def provenance(name: str, root, snap: str, deps_by_root: dict) -> dict:
+    """Where a checked module's identity comes from: the sealed snapshot, a checked dependency's
+    gitlink, or installed distribution metadata (no import). Unknown values are labeled."""
+    if root is not None and inside(root, snap):
+        return {"source": "snapshot"}
+    for d, rec in deps_by_root.items():
+        if root is not None and inside(root, d):
+            return {"source": "dependency", "path": rec["path"], "gitlink": rec["gitlink"]}
     try:
         from importlib import metadata
-        return metadata.version(name)
+        dists = metadata.packages_distributions().get(name) or []
+        return {"source": "distribution",
+                "distributions": {d: metadata.version(d) for d in sorted(set(dists))} or "unknown"}
     except Exception:
-        return None
+        return {"source": "unknown"}
 
 
 def parse(argv):
@@ -161,6 +176,17 @@ def prepare(argv, environ=os.environ):
         if not inside(s, snap):
             raise Refuse(f"--src escapes the snapshot: {s}")
     deps = [real_dir(d, "--dep") for d in ns["--dep"]]
+    try:  # the dependency checkouts contract_check verified for this launch (set by research_launch)
+        checked_deps = json.loads(environ.get("RESEARCH_DEPENDENCIES", "[]"))
+        checked_deps = [d for d in checked_deps if d.get("clean") is True and isinstance(d.get("checkout"), str)]
+    except (ValueError, AttributeError, TypeError):
+        raise Refuse("RESEARCH_DEPENDENCIES is not valid") from None
+    deps_by_root = {}
+    for d in deps:
+        hit = [c for c in checked_deps if inside(d, os.path.realpath(c["checkout"]))]
+        if not hit:
+            raise Refuse(f"--dep {d} is not inside a dependency checkout verified for this run")
+        deps_by_root[d] = hit[0]
     allows = [real_dir(d, "--allow") for d in ns["--allow"]]
     for d in deps + allows:
         if inside(d, snap) or inside(snap, d):
@@ -170,7 +196,7 @@ def prepare(argv, environ=os.environ):
         raise Refuse(f"script is not a file inside the snapshot: {rest[0]}")
 
     bound = {}
-    for root in srcs + deps:
+    for root in srcs + deps + [os.path.dirname(script)]:
         for n in top_names(root):
             if n in bound and bound[n] != root:
                 raise Refuse(f"import name {n} provided by two roots: {bound[n]}, {root}")
@@ -192,13 +218,27 @@ def prepare(argv, environ=os.environ):
     sys.meta_path.insert(0, Guard(bound))
     importlib.invalidate_caches()
 
+    # the run directory research_launch created is the cwd it handed over: same inode
+    dfd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        a, b = os.fstat(dfd), os.stat(".")
+        if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
+            raise Refuse("RESEARCH_RUN_DIR is not the current working directory")
+        return _finish(ns, rest, snap, srcs, deps, allows, script, bound, dropped, deps_by_root, dfd, environ)
+    finally:
+        os.close(dfd)
+
+
+def _finish(ns, rest, snap, srcs, deps, allows, script, bound, dropped, deps_by_root, dfd, environ):
+    interp = [os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix)]
     for link in ns["--cwd-link"]:
         rel = relpath(link, "--cwd-link")
+        if "/" in rel:
+            raise Refuse(f"--cwd-link takes one top-level name: {rel}")
         target = os.path.join(snap, rel)
         if not os.path.exists(target):
             raise Refuse(f"--cwd-link target missing in the snapshot: {rel}")
-        os.makedirs(os.path.dirname(os.path.join(run_dir, rel)) or run_dir, exist_ok=True)
-        os.symlink(target, os.path.join(run_dir, rel))
+        os.symlink(target, rel, dir_fd=dfd)
 
     checked = {}
     allowed_origins = [snap] + deps + allows + interp
@@ -211,21 +251,22 @@ def prepare(argv, environ=os.environ):
             raise Refuse(f"--check {name}: {e}") from None
         if spec is None:
             raise Refuse(f"--check {name}: not found")
-        o = origin_of(spec)
-        if o is None or not any(inside(o, r) for r in allowed_origins):
-            raise Refuse(f"--check {name}: loaded from an unapproved location: {o}")
+        locs = locations(spec)
+        if not locs or not all(any(inside(x, r) for r in allowed_origins) for x in locs):
+            raise Refuse(f"--check {name}: resolves to an unapproved location: {locs}")
         root = bound.get(name)
-        if root is not None and not inside(o, root):
-            raise Refuse(f"--check {name}: loaded from {o}, expected under {root}")
-        checked[name] = {"origin": o, "version": version_of(name)}
+        if root is not None and not all(inside(x, root) for x in locs):
+            raise Refuse(f"--check {name}: resolves to {locs}, expected under {root}")
+        checked[name] = dict(origin=locs[0], locations=locs, **provenance(name, root, snap, deps_by_root))
 
     record = {"schema": "imports/1", "run_id": environ.get("RESEARCH_RUN_ID"), "snapshot": snap,
               "executable": sys.executable, "prefix": sys.prefix, "python": sys.version.split()[0],
               "flags": {"isolated": sys.flags.isolated, "no_site": sys.flags.no_site},
               "policy": {"src": ns["--src"], "dep": deps, "allow": allows, "cwd_link": ns["--cwd-link"]},
+              "dependencies": list(deps_by_root.values()),
               "script": os.path.relpath(script, snap), "sys_path": list(sys.path), "dropped": dropped,
               "modules": checked}
-    fd = os.open(os.path.join(run_dir, "imports.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    fd = os.open("imports.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(record, indent=2) + "\n")
         f.flush()

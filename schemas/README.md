@@ -118,7 +118,10 @@ Rules:
 
 ## launch/1 (written by research-launch, create-only, in `~/research-runs/<project>/<RUN>/`)
 `launch.json`:
-`{"schema": "launch/1", "state": "exec", "run_id", "task_id", "run_sha256", "approval_sha256", "snapshot_commit", "snapshot_tree", "argv", "env_names", "pid", "host", "started_at"}`
+`{"schema": "launch/1", "state": "exec", "run_id", "task_id", "run_sha256", "approval_sha256", "snapshot_commit", "snapshot_tree", "dependencies", "argv", "env_names", "pid", "host", "started_at"}`
+`dependencies` (D-027): one `{"path", "checkout", "gitlink", "head", "clean": true}` per gitlink in the snapshot commit, as checked at launch; `[]` without submodules.
+
+`imports.json` (written create-only by `sealed_entry.py` before the research script starts): `{"schema": "imports/1", "run_id", "snapshot", "executable", "prefix", "python", "flags", "policy", "dependencies", "script", "sys_path", "dropped", "modules"}`. Each `modules` entry has `origin`, `locations` and a provenance `source`: `snapshot`, `dependency` (with `path`, `gitlink`), `distribution` (with `distributions` name→version or `"unknown"`), or `unknown`. Same-user evidence, not independent enforcement.
 
 `launch_failed.json` (exec failed): `{"schema": "launch/1", "state": "exec-failed", "error"}`.
 

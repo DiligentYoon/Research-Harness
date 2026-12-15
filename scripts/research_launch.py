@@ -15,7 +15,8 @@ Run ONLY by the human, as the ordinary user (D-012, D-016):
    template declares them (as one leading builtin); slot values are never expanded.
 
 Environment is minimal and deterministic: PATH=/usr/bin:/bin, HOME, USER, LANG=C.UTF-8, the
-approved command env, and RESEARCH_RUN_ID / RESEARCH_RUN_DIR / RESEARCH_SNAPSHOT. Nothing else
+approved command env, and RESEARCH_RUN_ID / RESEARCH_RUN_DIR / RESEARCH_SNAPSHOT / RESEARCH_DEPENDENCIES
+(the dependency checkouts the checker verified; sealed_entry binds --dep roots to them). Nothing else
 is inherited. Limitations (ARCHITECTURE §7, PROTECTED_OPS §4): code imported from outside the
 sealed snapshot is not sealed; the claim directory is user-writable (it prevents accidental
 relaunch, not a determined operator); budgets cap declared, not actual, GPU time.
@@ -85,7 +86,8 @@ def _finish(run, spec, snapshot, run_dir, dfd):
     user = pwd.getpwuid(os.getuid())
     env = {"PATH": "/usr/bin:/bin", "HOME": user.pw_dir, "USER": user.pw_name, "LANG": "C.UTF-8"}
     env.update(run["env"])
-    env.update({"RESEARCH_RUN_ID": run["run_id"], "RESEARCH_RUN_DIR": str(run_dir), "RESEARCH_SNAPSHOT": snapshot})
+    env.update({"RESEARCH_RUN_ID": run["run_id"], "RESEARCH_RUN_DIR": str(run_dir), "RESEARCH_SNAPSHOT": snapshot,
+                "RESEARCH_DEPENDENCIES": json.dumps(spec["dependencies"], separators=(",", ":"))})
     record = {"schema": "launch/1", "state": "exec", "run_id": run["run_id"], "task_id": run["task_id"],
               "run_sha256": spec["run_sha256"], "approval_sha256": spec["approval_sha256"],
               "snapshot_commit": run["snapshot_commit"], "snapshot_tree": run["snapshot_tree"],

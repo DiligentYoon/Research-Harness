@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCH = """
-import sys, importlib.util, importlib.abc
+import sys, importlib.util, importlib.abc, importlib.machinery
 sys.path.insert(0, %(scripts)r)
 import sealed_entry as se
 sys.path.append(%(orig)r)          # what the editable .pth line does
@@ -23,6 +23,10 @@ if %(preload)r:
 if %(hostile)r:
     class F(importlib.abc.MetaPathFinder):  # an editable finder mapping a bound name elsewhere
         def find_spec(self, name, path, target=None):
+            if name == "nsp":               # a namespace split across an approved and another root
+                spec = importlib.machinery.ModuleSpec("nsp", None, is_package=True)
+                spec.submodule_search_locations = [%(dep)r + "/nsp", %(orig)r + "/nsp"]
+                return spec
             if name == "tasks":
                 return importlib.util.spec_from_file_location("tasks", %(orig)r + "/tasks/__init__.py",
                     submodule_search_locations=[%(orig)r + "/tasks"])
@@ -58,10 +62,13 @@ class SealedEntry(unittest.TestCase):
 
     def run_entry(self, opts, script="src/tasks/train.py", args=("--seed", "1"), preload=False, hostile=False,
                   env=None):
-        code = LAUNCH % {"scripts": str(ROOT / "scripts"), "orig": str(self.orig), "preload": preload,
+        code = LAUNCH % {"scripts": str(ROOT / "scripts"), "orig": str(self.orig), "dep": str(self.dep),
+                         "preload": preload,
                          "hostile": hostile}
         e = {"PATH": "/usr/bin:/bin", "RESEARCH_SNAPSHOT": str(self.snap), "RESEARCH_RUN_DIR": str(self.run_dir),
-             "RESEARCH_RUN_ID": "R001"}
+             "RESEARCH_RUN_ID": "R001",
+             "RESEARCH_DEPENDENCIES": json.dumps([{"path": "dep", "checkout": str(self.dep.parent),
+                                                   "gitlink": "a" * 40, "head": "a" * 40, "clean": True}])}
         e.update(env or {})
         return subprocess.run(["/usr/bin/python3", "-I", "-c", code, *opts, "--", script, *args],
                               capture_output=True, text=True, timeout=60, cwd=self.run_dir, env=e)
@@ -82,6 +89,47 @@ class SealedEntry(unittest.TestCase):
         self.assertIn(str(self.orig), rec["dropped"])            # the editable original entry is removed
         self.assertNotIn(str(self.orig), rec["sys_path"])
         self.assertEqual((rec["schema"], rec["run_id"]), ("imports/1", "R001"))
+        self.assertEqual(rec["modules"]["tasks"]["source"], "snapshot")
+        self.assertEqual((rec["modules"]["lib"]["source"], rec["modules"]["lib"]["gitlink"]), ("dependency", "a" * 40))
+
+    def test_dep_must_be_the_checkout_the_checker_verified(self):
+        other = self.td / "other" / "src"
+        (other / "lib").mkdir(parents=True)
+        (other / "lib" / "__init__.py").write_text("WHERE = 'other checkout'\n")
+        for env in ({}, {"RESEARCH_DEPENDENCIES": "[]"}, {"RESEARCH_DEPENDENCIES": "{bad"}):
+            with self.subTest(env=env):
+                opts = ["--src", "src", "--dep", str(other), "--check", "lib"]
+                r = self.run_entry(opts, env=env)
+                self.assertEqual(r.returncode, 3, r.stderr)
+        r = self.run_entry(self.base_opts(), env={"RESEARCH_DEPENDENCIES": json.dumps(
+            [{"path": "dep", "checkout": str(self.dep.parent), "gitlink": "a" * 40, "clean": False}])})
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("not inside a dependency checkout verified", r.stderr)
+
+    def test_extension_module_and_script_dir_names_are_bound(self):
+        (self.snap / "src" / "fastops.cpython-311-x86_64-linux-gnu.so").write_bytes(b"")
+        (self.orig / "fastops.py").write_text("X = 1\n")
+        (self.snap / "src" / "tasks" / "train.py").write_text("import fastops\n")
+        r = self.run_entry(["--src", "src"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Traceback", r.stdout)
+        self.assertRegex(r.stderr, "ImportError|not found under its approved root|invalid ELF|too short")
+
+    def test_namespace_check_covers_every_location(self):
+        for root in (self.dep, self.orig):
+            (root / "nsp" / "part").mkdir(parents=True)
+        r = self.run_entry(["--src", "src", "--allow", str(self.dep), "--check", "nsp"], hostile=True)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("unapproved location", r.stderr)
+
+    def test_run_dir_must_be_the_cwd(self):
+        other = self.td / "run2"
+        other.mkdir()
+        r = self.run_entry(self.base_opts(), env={"RESEARCH_RUN_DIR": str(other)})
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("not the current working directory", r.stderr)
+        r = self.run_entry(self.base_opts() + ["--cwd-link", "src/tasks"])
+        self.assertIn("one top-level name", r.stderr)
 
     def test_unapproved_dependency_location_refused(self):
         os.rename(self.dep / "lib", self.orig / "lib")            # lib now only exists in the original tree
@@ -117,7 +165,7 @@ class SealedEntry(unittest.TestCase):
             with self.subTest(script=script):
                 r = self.run_entry(self.base_opts(), script=script)
                 self.assertEqual(r.returncode, 3)
-        r = self.run_entry(["--src", "src", "--dep", str(self.snap / "src")])
+        r = self.run_entry(["--src", "src", "--allow", str(self.snap / "src")])
         self.assertIn("overlaps the snapshot", r.stderr)
 
     def test_name_bound_by_two_roots_refused(self):

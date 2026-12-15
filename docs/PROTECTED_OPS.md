@@ -37,6 +37,28 @@ echo "$REVIEWED_RL  /usr/local/lib/research-harness/research_launch.py" | sha256
 ```
 Both files become root-owned, mode 0644, and are never executable. Nothing may invoke the installed tools until both digest checks pass, after a first install or an upgrade. To upgrade: first finalize open RUNs and replay each project's ledger with the **new** version (`$PY scripts/contract_check.py verify-ledger --budget "$A/budget.jsonl"` from the reviewed checkout must print `"ok": true`); then review the new digests and repeat the two `install` lines for the files (overwrite is intended), and record the new digests in `docs/SETUP.md`.
 
+## 1b. Upgrade for D-027 (Stage A: gitlink dependencies, `sealed_entry.py`)
+After the new gate-1 review of `contract_check.py`, `research_launch.py` and the new `sealed_entry.py`. First run `verify-ledger` with the new checkout for every project (see above). Then:
+```bash
+set -euo pipefail
+cd ~/Repos/Research_harness
+test -z "$(git status --porcelain)"
+REVIEWED_CC=""   # paste: sha256 of contract_check.py (new review)
+REVIEWED_RL=""   # paste: sha256 of research_launch.py (new review)
+REVIEWED_SE=""   # paste: sha256 of sealed_entry.py (new review)
+[[ "$REVIEWED_CC" =~ ^[0-9a-f]{64}$ && "$REVIEWED_RL" =~ ^[0-9a-f]{64}$ && "$REVIEWED_SE" =~ ^[0-9a-f]{64}$ ]]
+echo "$REVIEWED_CC  scripts/contract_check.py" | sha256sum -c -
+echo "$REVIEWED_RL  scripts/research_launch.py" | sha256sum -c -
+echo "$REVIEWED_SE  scripts/sealed_entry.py" | sha256sum -c -
+sudo /usr/bin/install -o root -g root -m 0644 scripts/contract_check.py scripts/research_launch.py scripts/sealed_entry.py /usr/local/lib/research-harness/
+echo "$REVIEWED_CC  /usr/local/lib/research-harness/contract_check.py" | sha256sum -c -
+echo "$REVIEWED_RL  /usr/local/lib/research-harness/research_launch.py" | sha256sum -c -
+echo "$REVIEWED_SE  /usr/local/lib/research-harness/sealed_entry.py" | sha256sum -c -
+```
+For a project with a gitlink dependency, the approved command runs the research script through the installed entry (D-027), for example:
+`["<env python>", "-I", "/usr/local/lib/research-harness/sealed_entry.py", "--src", "src", "--dep", "<repo>/AISL-RL/src", "--allow", "<IsaacLab>", "--check", "isaaclab", "--check", "tasks", "--check", "lib", "--cwd-link", "src", "--", "src/tasks/<stage>/scripts/train.py", ...]`.
+Before export, reserve and launch, the dependency checkout must be at the main repo's gitlink and clean. Aligning it is the researcher's job; the tools never pull, update or commit.
+
 ## 2. Per project: approval versions and the ledger (step 3.5)
 ```bash
 set -euo pipefail

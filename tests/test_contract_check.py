@@ -835,7 +835,8 @@ class Dependency(Gate):
 
     def test_clean_pin_passes_and_is_recorded_not_exported(self):
         out = self.check("reserve")
-        self.assertEqual(out["dependencies"], [{"path": "dep", "gitlink": self.pin, "head": self.pin, "clean": True}])
+        self.assertEqual(out["dependencies"], [{"path": "dep", "checkout": str(self.dep), "gitlink": self.pin,
+                                                 "head": self.pin, "clean": True}])
         self.assertFalse((self.snapshot / "dep").exists())
         self.assertTrue((self.snapshot / ".gitmodules").is_file())
         (self.dep / "lib" / "x.usd").write_text("generated")  # ignored output is outside the claim
@@ -878,7 +879,18 @@ class Dependency(Gate):
         sh(self.repo, "add", "dep")
         sh(self.repo, "commit", "-q", "-m", "bump dep")
         self.new_snapshot("R001c")
-        self.rejects("change outside editable surface: dep")
+        self.rejects("gitlink added, removed or changed versus the approved base: dep")
+
+    def test_pin_change_refused_even_inside_an_editable_prefix_or_with_an_identical_tree(self):
+        self.approval["editable"] = ["policy/", "dep"]
+        self.write_approval()
+        self.write_run(snapshot_commit=self.commit, snapshot_tree=sh(self.repo, "rev-parse", "HEAD^{tree}"))
+        self.check("reserve")  # the unchanged pin still passes
+        sh(self.dep, "commit", "-q", "--allow-empty", "-m", "same tree, new commit")
+        sh(self.repo, "add", "dep")
+        sh(self.repo, "commit", "-q", "-m", "bump dep (identical tree)")
+        self.new_snapshot("R001d")
+        self.rejects("gitlink added, removed or changed versus the approved base: dep")
 
     def test_dependency_files_in_snapshot_rejected(self):
         os.chmod(self.snapshot, 0o755)
@@ -912,3 +924,43 @@ class Dependency(Gate):
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         rec = json.loads((self.td / "out" / "toy" / "R001" / "launch.json").read_text())
         self.assertEqual(rec["dependencies"][0]["gitlink"], self.pin)
+
+    def test_launch_to_entry_binds_the_verified_checkout(self):
+        """Integrated: research_launch passes the checked dependency to sealed_entry; an approved --dep
+        that names another checkout of the dependency (at another commit) is refused before the script."""
+        other = self.td / "dep-other"
+        subprocess.run(["/usr/bin/git", "clone", "-q", str(self.dep_src), str(other)], check=True, env=GITENV,
+                       capture_output=True)
+        entry = str(ROOT / "scripts" / "sealed_entry.py")
+        (self.repo / "policy" / "run.py").write_text("import lib\nopen('out.txt', 'w').write(lib.__file__)\n")
+        sh(self.repo, "commit", "-qam", "use lib")
+        self.commit = sh(self.repo, "rev-parse", "HEAD")
+        for n, (dep, code) in enumerate(((self.dep, 0), (other, 3))):
+            with self.subTest(dep=str(dep)):
+                tmpl = ["/usr/bin/python3", "-I", entry, "--src", ".", "--dep", str(dep), "--check", "lib",
+                        "--", "policy/run.py", "--seed", "{seed}", "--run_name", "{run_id}"]
+                self.approval["command"]["argv_template"] = tmpl
+                self.write_approval()
+                self.new_snapshot(f"E{n}")
+                rid = f"R00{n + 5}"
+                self.write_run(run_id=rid, snapshot_commit=self.commit,
+                               snapshot_tree=sh(self.repo, "rev-parse", "HEAD^{tree}"),
+                               argv=[a.replace("{seed}", "1").replace("{run_id}", rid) for a in tmpl])
+                self.reserve()
+                out = self.td / f"out{n}"
+                r = subprocess.run(["/usr/bin/python3", "-ISB", "-c", RUNNER.format(mod="research_launch"),
+                                    "--approval", str(self.store / "approval.json"), "--run", str(self.run_p),
+                                    "--budget", str(self.ledger), "--snapshot", str(self.snapshot),
+                                    "--repo", str(self.repo), "--runs-root", str(out),
+                                    "--expect-run-sha256", sha(self.run_p.read_bytes()), "--expect-task", "T201",
+                                    "--expect-commit", self.commit],
+                                   capture_output=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
+                self.assertEqual(r.returncode, code, r.stderr.decode())
+                run_dir = out / "toy" / rid
+                if code == 0:
+                    self.assertTrue((run_dir / "out.txt").read_text().startswith(str(self.dep)))
+                    rec = json.loads((run_dir / "imports.json").read_text())
+                    self.assertEqual(rec["modules"]["lib"]["gitlink"], self.pin)
+                else:
+                    self.assertIn("not inside a dependency checkout verified", r.stderr.decode())
+                    self.assertFalse((run_dir / "out.txt").exists())

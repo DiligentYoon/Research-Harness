@@ -325,13 +325,10 @@ def check_dependency(repo: Path, path: str, gitlink: str) -> dict:
     staged, modified, deleted, or untracked (non-ignored) files. Plumbing only; bytes are
     compared in Python, so no git filter, textconv, or status machinery runs."""
     repo = Path(os.path.abspath(repo))
-    parts = path.split("/")
-    q = repo
-    for comp in [""] + parts:
-        q = q / comp if comp else q
+    sub = repo / path
+    for q in list(reversed(sub.parents)) + [sub]:  # the whole path, from /, has no symlink
         if stat.S_ISLNK(os.lstat(q).st_mode):
             raise Reject(f"dependency {path}: symlink in path: {q}")
-    sub = repo / path
     if not stat.S_ISDIR(os.lstat(sub).st_mode):
         raise Reject(f"dependency {path}: checkout is not a directory")
     try:
@@ -387,7 +384,9 @@ def check_dependency(repo: Path, path: str, gitlink: str) -> dict:
     if others.strip(b"\0"):
         first = others.split(b"\0", 1)[0].decode(errors="replace")
         raise Reject(f"dependency {path}: untracked file: {first}")
-    return {"path": path, "gitlink": gitlink, "head": head, "clean": True}
+    # Point-in-time check of a trusted, user-managed checkout: it is not held open, so a change
+    # made while or after it runs is outside this check (D-027 limits).
+    return {"path": path, "checkout": str(sub), "gitlink": gitlink, "head": head, "clean": True}
 
 
 def export_commit(repo: Path, commit: str, dest: Path) -> str:
@@ -665,7 +664,9 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
             raise Reject(f"frozen file missing: {path}")
         if hashlib.sha256(read_plain(snap_abs / path, path)).hexdigest() != digest:
             raise Reject(f"frozen file changed: {path}")
-    for p in sorted(p for p in set(files) | set(base) if files.get(p) != base.get(p)):  # a gitlink change counts
+    for p in sorted(p for p in set(files) | set(base) if files.get(p) != base.get(p)):
+        if GITLINK in (files.get(p, ("",))[0], base.get(p, ("",))[0]):  # editable prefixes never cover a pin
+            raise Reject(f"dependency gitlink added, removed or changed versus the approved base: {p}")
         if not under(p, approval["editable"]):
             raise Reject(f"change outside editable surface: {p}")
         if p in frozen:

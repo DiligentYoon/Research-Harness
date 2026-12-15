@@ -417,4 +417,16 @@ The researcher rejected strict sealing of the submodule (rev 2, reviewed in `doc
 - `imports.json` is same-user evidence.
 - Isaac Sim startup through the entry is UNVERIFIED until a human-run GPU smoke.
 
+**Independent code review T027** (`docs/study/codex-T027-review.md`): reject, with 2 BLOCKING and 4 MAJOR findings, all fixed.
+- B1 fix: the checker's verified checkout reaches the entry as `RESEARCH_DEPENDENCIES` (set by research_launch; `RESEARCH_*` cannot be approved in env). Every `--dep` must lie inside a verified clean checkout. An integrated launch→entry test covers a second checkout at another commit.
+- B2 fix: any added, removed or changed gitlink versus `base_tree` is refused regardless of editable prefixes. Tested inside an editable prefix and with an identical tree.
+- MAJOR fixes:
+  - name binding covers extension/bytecode modules and the script directory;
+  - every namespace location is checked;
+  - an unresolved bound name raises;
+  - the whole dependency path from `/` has no symlinks, and the check is a stated point-in-time check;
+  - the run dir must be the cwd inode; links and `imports.json` are created through its descriptor, and `--cwd-link` takes one name;
+  - the install runbook covers `sealed_entry.py` (PROTECTED_OPS §1b);
+  - provenance is labeled snapshot / dependency gitlink / distribution metadata / unknown, and the schemas are documented.
+
 **Researcher action needed (not done by agents):** the original repo has AISL-RL HEAD `19f6cf2` ≠ gitlink `f783517`. The checker refuses it, as tested read-only. Either check out `f783517` in AISL-RL, or commit the new gitlink in the main repo.
