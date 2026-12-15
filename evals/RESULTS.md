@@ -50,7 +50,7 @@ Unverified items are never shown as PASS.
 | Permission boundaries | PASS (SETUP probes, F-ISO-1); gate 2 install verified; agent never ran sudo. **Incident D-025:** the lead attempted `sudo -n true`, blocked by the Claude Code permission layer before execution. The boundary held, but the lead has no OS sandbox, so this rests on the permission layer and the rules. Release re-probe (2026-12-15): PASS, see "Release permission re-probe" below |
 | Session recovery | PASS: the Codex worker was resumed by session id with its history intact (D-021); after a restart with a reserved, unlaunched RUN, the fresh-process audit held it as ambiguous (F-REC-1 live) |
 | Controlled comparison (S vs H) | DONE (n = 3 per condition); see "Controlled comparison" below. No superiority claim |
-| Isaac Lab GPU smoke test (headless step + checkpoint reload) | PENDING: separate human approval; the human runs it |
+| Isaac Lab GPU smoke test (headless step + checkpoint reload) | PASS: S002 (human-launched; `pass: true`, finite rollout, exact reload, versions and scratch import paths confirmed). S001 FAIL kept (smoke script omitted `multi_agent=False`). Console PASS line lost to stdout buffering; `report.json` is the record (`evals/gpu-smoke/SPEC.md`) |
 
 ## Known limitations and trust boundary
 See `docs/review/GATE1_REVIEW.md` §§2, 6 and `docs/PROTECTED_OPS.md` §4:

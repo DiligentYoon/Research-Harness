@@ -54,3 +54,22 @@
 - `versions.isaaclab` = `0.54.2`;
 - the `import_paths` of `lib` and `tasks` are under the scratch clone;
 - the shapes are consistent with the adapter's version lock.
+
+## S002 result (2026-12-15, launched by the human): PASS (with one recording deviation)
+- **Script:** sha256 `af5ecc63…0b60ca`. **Report:** `S002.report.json` (home path shortened). **Checkpoint:** `smoke_ckpt.pt`, 4,682,869 B, sha256 `c2c945da977cb39f5d711adce74c1eec38c1c752bb4c23b05ff9a1a352eb81d4`. **Wall time:** 10.0 s.
+
+| Criterion | Result |
+|---|---|
+| `report.json` `pass: true` | yes |
+| `GPU-SMOKE PASS` console line | **not in `S002.log`**. The line is printed after `report.json` is written, and was lost to stdout buffering when `app.close()` ended the process. The same holds for S001 (its FAIL line is also absent). The report file is the evidence of record |
+| obs and rewards finite over 64 steps | yes (`all_finite: true`; 0 terminated, 0 truncated) |
+| checkpoint reload: state_dicts equal, max \|Δaction\| = 0 | yes / 0.0 |
+| `isaaclab` 0.54.2 (Isaac Sim 5.1.0.0, torch 2.7.0+cu128, CUDA 12.8, RTX 5080) | yes; matches `version_lock.json` |
+| `lib`, `tasks`, `wrapper` from the scratch clone | yes (`isaaclab` read-only from `~/Repos/IsaacLab`) |
+
+- **Recorded:**
+  - physics dt 0.002 s, decimation 5, so step dt 0.01 s (100 Hz);
+  - obs `[2, 546]`, state dim 1080, action `[2, 23]` (G1 23-DoF).
+- **Observation for Phase 5** (not a smoke criterion): the wrapper returns a reward of shape `[4, 1]` for 2 envs. `reward.reshape(-1, 1)` on 2 values per env suggests a multi-component reward. The project adapter must bind the reward and termination interface explicitly.
+- **Note:** URDF→USD conversion wrote `G1_23dof.usd` inside the scratch clone only.
+
