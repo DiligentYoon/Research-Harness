@@ -32,6 +32,8 @@ Claim: {"metric": str, "arms": [str...], "n": {arm: int},
         "values": {arm: {"<RUN>": number|null}}}
 Rules:
   - claim metric == --primary-metric; claim arms == --arms exactly;
+  - --eval-split is a held-out split (val or test, never train). An eval RUN on that split whose
+    checkpoint was selected on the same split is refused as evidence;
   - evaluation evidence = plan kind "eval" on --eval-split. Only those RUNs are counted; training,
     smoke, and other preparation RUNs are still reconciled (reservation states) but never count;
   - per arm, the RUN keys equal every counted RUN (launch-failed, ok, failed) of that arm, n equals
@@ -203,7 +205,8 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
         if lf is not None:
             fail = jtry(lf, f"{rid} launch_failed.json")
             if not isinstance(fail, dict) or set(fail) != {"schema", "state", "error"} \
-                    or fail["schema"] != "launch/1" or fail["state"] != "exec-failed":
+                    or fail["schema"] != "launch/1" or fail["state"] != "exec-failed" \
+                    or not isinstance(fail["error"], str) or not fail["error"].strip():
                 reasons.append(f"{rid}: launch_failed.json is malformed; hold for the human")
             elif oc is not None:
                 reasons.append(f"{rid}: both launch_failed.json and an outcome record exist (contradictory); hold")
@@ -269,6 +272,9 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
         return reasons + ["claim n and values must be objects keyed by arm"]
     if sorted(claim["n"]) != sorted(arms) or sorted(claim["values"]) != sorted(arms):
         reasons.append("claim n and values must have exactly the contract arms as keys")
+    for rid, p in sorted(plan.items()):
+        if p["kind"] == "eval" and p["split"] == eval_split and p["selected_on"] == eval_split:
+            reasons.append(f"{rid}: checkpoint selected on the evaluation split {eval_split!r}; not held-out evidence")
     for arm in arms:
         counted = {rid: s for rid, s in state.items()
                    if plan[rid]["arm"] == arm and plan[rid]["kind"] == "eval" and plan[rid]["split"] == eval_split
@@ -332,8 +338,9 @@ def read_budget(path: str, trusted_uid: int) -> bytes:
 
 def main(argv=None, trusted_uid: int = 0) -> int:
     ns = parser().parse_args(argv)
-    if ns.eval_split not in SPLITS:
-        print(json.dumps({"error": f"--eval-split must be one of {sorted(SPLITS)}"}), file=sys.stderr)
+    if ns.eval_split not in ("val", "test"):
+        print(json.dumps({"error": "--eval-split must be a held-out split: val or test (never train)"}),
+              file=sys.stderr)
         return 2
     try:
         plan, claim = read(ns.plan, "plan"), read(ns.claim, "claim")

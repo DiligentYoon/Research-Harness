@@ -19,7 +19,7 @@ import contract_check as cc  # noqa: E402
 import draft_approval as da  # noqa: E402
 import exp_audit as ea  # noqa: E402
 import redact as rd  # noqa: E402
-from test_contract_check import EXPIRES, Gate  # noqa: E402
+from test_contract_check import EXPIRES, RUNNER, Gate  # noqa: E402
 
 A64 = "a" * 64
 SEEDS = [1, 2]
@@ -227,6 +227,24 @@ class ExpAudit(unittest.TestCase):
         (s.td / "runs" / "R003" / "launch.json").write_text('{"run_id": "R003"}')
         self.assertTrue(has(s.audit(self.claim()), "R003: launch.json is malformed"))
 
+    def test_T020_selection_on_the_evaluation_split_and_null_error(self):
+        s = self.s
+        s.add("R040", "base", 3, kind="eval", split="test", selected_on="test", value=0.7)
+        self.assertTrue(has(s.audit(self.claim()), "R040: checkpoint selected on the evaluation split"))
+        self.setUp()
+        (self.s.td / "outcomes" / "R003.json").unlink()
+        (self.s.td / "runs" / "R003" / "launch_failed.json").write_text(
+            '{"schema": "launch/1", "state": "exec-failed", "error": null}')
+        self.assertTrue(has(self.s.audit(self.claim()), "R003: launch_failed.json is malformed"))
+
+    def test_T020_cli_refuses_train_as_eval_split(self):
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ea.main(["--plan", "p", "--packets", "p", "--outcomes", "o", "--budget", "b",
+                                      "--runs-root", "r", "--primary-metric", "m", "--eval-split", "train",
+                                      "--arms", "a", "--seeds", "1", "--claim", "c"]), 2)
+
     def test_T019_artifact_through_symlink_is_refused(self):
         s = self.s
         rdir = s.td / "runs" / "R001"
@@ -369,6 +387,56 @@ class DraftApproval(Gate):
                      {"--argv-template": '["/usr/bin/python3", "t.py", "hf_ABCDEFGHIJKLMNOP"]'}):
             with self.assertRaises(Exception, msg=over):
                 self.draft(**over)
+
+
+class RealLauncherRecord(Gate):
+    """B4/B5: the actual research_launch output is checked by redact --check and parsed by exp_audit."""
+
+    def test_real_launch_record_is_clean_and_parseable(self):
+        import subprocess
+        self.reserve()
+        out = self.td / "out"
+        sha_run = sha(self.run_p.read_bytes())
+        r = subprocess.run(["/usr/bin/python3", "-ISB", "-c", RUNNER.format(mod="research_launch"),
+                            "--approval", str(self.store / "approval.json"), "--run", str(self.run_p),
+                            "--budget", str(self.ledger), "--snapshot", str(self.snapshot), "--repo", str(self.repo),
+                            "--runs-root", str(out), "--expect-run-sha256", sha_run, "--expect-task", "T201",
+                            "--expect-commit", self.commit], capture_output=True, timeout=60,
+                           env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        rec_p = out / "toy" / "R001" / "launch.json"
+        self.assertEqual(rd.main(["--check", str(rec_p)]), 0)       # approved command carries no secret
+        rec = cc.loads(rec_p.read_text())
+        self.assertEqual((rec["schema"], rec["state"], rec["run_id"], rec["run_sha256"]),
+                         ("launch/1", "exec", "R001", sha_run))    # the shape exp_audit requires
+
+    def test_documented_draft_command_runs_on_fixture(self):
+        import contextlib
+        import io
+        import shlex
+        text = (ROOT / "skills/research-contract/SKILL.md").read_text()
+        start = text.index("/usr/bin/python3 -I -S -B scripts/draft_approval.py")
+        cmd = text[start:text.index("`", start)].split(" > ")[0]
+        full = cc.git(self.repo, "rev-parse", "HEAD~1").decode().strip()
+        a = self.approval
+        fill = [("<repo>", str(self.repo)), ("<full 40-hex base commit>", full), ("<project>", "toy"),
+                ("<files...>", "eval/"), ("<prefixes...>", "policy/"),
+                ("'<json list>'", shlex.quote(json.dumps(a["command"]["argv_template"]))),
+                ("'<json obj>' --environment '<json obj>'",
+                 shlex.quote(json.dumps(a["command"]["slots"])) + " --environment "
+                 + shlex.quote(json.dumps(a["environment"]))),
+                ("'<json obj of exact run env vars>'", shlex.quote(json.dumps(a["command"]["env"]))),
+                ("--seeds-train ...", "--seeds-train 1 2 3"), ("--seeds-eval ...", "--seeds-eval 101"),
+                ("--runs N", "--runs 2"), ("--gpu-hours H", "--gpu-hours 1.0"), ("<ISO time>", EXPIRES)]
+        for k, v in fill:
+            self.assertIn(k, cmd, k)
+            cmd = cmd.replace(k, v)
+        argv = shlex.split(cmd)
+        self.assertEqual(argv[:5], ["/usr/bin/python3", "-I", "-S", "-B", "scripts/draft_approval.py"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(da.main(argv[5:]), 0)
+        self.assertEqual(json.loads(buf.getvalue())["base_tree"], self.base_tree)
 
 
 class DocumentedCommands(unittest.TestCase):
