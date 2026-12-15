@@ -435,3 +435,19 @@ The researcher rejected strict sealing of the submodule (rev 2, reviewed in `doc
 - A `--check`-only name stays bound to the root it resolved to for later imports.
 
 **Researcher action needed (not done by agents):** the original repo has AISL-RL HEAD `19f6cf2` ≠ gitlink `f783517`. The checker refuses it, as tested read-only. Either check out `f783517` in AISL-RL, or commit the new gitlink in the main repo.
+
+### D-028 Phase 5 items 3–5 for Risk-Flow-Control (prepared in the scratch clone; applying to the original repo awaits human approval)
+- **Item 3, `.gitignore`.** The repo ignores `**/*.md` except `README.md` and `CLAUDE.md`.
+  - Proposed anchored exceptions: `!/AGENTS.md`, `!/research/*.md`, `!/research/math/*.md`, `!/experiments/*.md`, `!/experiments/notes/*.md`.
+  - `git check-ignore` confirms these become trackable, while other Markdown stays ignored: root notes, `docs/**`, `src/**`, `logs/**`, `experiments/logs/**`, `research/<other>/`. `*.csv` stays ignored too.
+  - The original repo has no other Markdown file (only `README.md`), so nothing previously ignored becomes tracked by accident.
+- **Item 4, control timing (researcher-fixed: 0.002 s / decimation 5 / 0.01 s).** Six lines change: `sim_dt 0.005→0.002` and `decimation 4→5` in the p02 G1 base cfg, the p02 `G1_fall` cfg and the p03 `G1_safe` cfg. `SimulationCfg(dt, render_interval)` and the contact-sensor `update_period` derive from the base values, as in p01.
+  - All five G1 p01–p03 configs now declare 0.002/5.
+  - Unverified: the effective `step_dt = 0.01` at runtime (100 Hz policy call) needs an instantiated env, i.e. the human-run GPU smoke.
+  - Time-dependent parameters, observation dimensions (P02 53/53 vs P01 264/282) and checkpoint/dataset compatibility go to Stage B (`docs/study/codex-T025-timing.md`).
+- **Item 5, adapter binding (reuses the step-3.10 adapter).**
+  - `version_lock.json` gains `control` (the timing spec shared with the future G1 deployment) and `dependencies` (AISL-RL policy).
+  - `tests/test_boundary.py` gains `ControlSpec`, a static check of the five G1 configs against the spec with a negative control. It fails on the current original (p02/p03 at 0.005/4).
+  - The project `AGENTS.md` section gains the protected-run entry, AISL-RL ownership and timing rules.
+  - Results: adapter tests 12/12. Version guard passes for `risk_flow` and `isaaclab` with `--isaaclab-repo ~/Repos/IsaacLab`; it refuses a wrong env (base: Isaac Lab not installed).
+- **Patch:** lead store `proposals/risk-flow-control-phase5-items3-4-5.patch` (sha256 `25e7bbac…cbe7`), 11 files. `git apply --check` passes on the original working tree. It does not touch the uncommitted `train.py` change. Not applied.

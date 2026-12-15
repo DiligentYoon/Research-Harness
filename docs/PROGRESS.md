@@ -133,3 +133,15 @@ Findings during implementation:
 - `docs/RELEASE_v1.0.md` written.
 - Awaiting the human v1.0 go/no-go.
 - **v1.0 RELEASED:** the human approved GO on 2026-12-15 (D-026). Tag `v1.0` is local only.
+
+## Phase 5 pre-requisites (2026-12-15)
+- **Stage A (items 1–2): implemented.**
+  - D-027 rev 3: the main repo is sealed; AISL-RL is a trusted, user-managed dependency checked at its gitlink.
+  - `sealed_entry.py` enforces the runtime import policy.
+  - Tests 158/158. Codex T027 found issues, all fixed; T028 re-review followed, with its partials fixed.
+  - Gate 1 re-review package: `docs/review/GATE1_PACKAGE.md` (awaiting the human). Then Gate 2 upgrade by the human (PROTECTED_OPS §1b).
+- **Items 3–5:** prepared in the scratch clone (D-028). Applying them to the original repo awaits approval.
+- **Researcher actions:** align the AISL-RL HEAD (`19f6cf2`) with the gitlink (`f783517`).
+- **Unverified:** Isaac Sim startup through the entry, and the effective 100 Hz step (human-run GPU smoke).
+- **Stage B (time-dependent parameters, observation dimensions, checkpoints):** not started.
+
