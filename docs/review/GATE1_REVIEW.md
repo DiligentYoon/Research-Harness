@@ -4,13 +4,13 @@ Status: **awaiting human source review**. Not installed. Nothing here is root-ow
 
 ## 1. Files under review
 
-Code commit: `5179585bd1128ee977b97fda332add6ac088dbd8`. Read the exact reviewed bytes with `git show 5179585:<path>`. **Record the two tool digests yourself.** PROTECTED_OPS §1 compares against the values you paste, not against this checkout.
+Code commit: `2bc132b8d5a2c6ee79424b55742984504acd249b`. Read the exact bytes with `git show 2bc132b:<path>`. The two tools and PROTECTED_OPS are byte-identical to `5179585`, the commit Codex T016 reviewed; only the test file changed after it. **Record the two tool digests yourself.** PROTECTED_OPS §1 compares against the values you paste, not against this checkout.
 
 | Path | Lines | sha256 (file) | git blob |
 |---|---|---|---|
 | `scripts/contract_check.py` | 721 | `b039df635dfc08ac9e106ea74cbe41ba2ef812b5e4fe94325c6dc98225c8a048` | `82e6e9e7aa75f3673f454630e9a449b25672d3fe` |
 | `scripts/research_launch.py` | 140 | `29360040b634d2523609bf4c06d825936d3088d2a69f1f998a24b19b64c5bb81` | `f4479c981590f4cf65dd674a234614ce961cf7f8` |
-| `tests/test_contract_check.py` | 800 | `57f0448a7cdba686a15642ece069eff3df8fe2b2be619b80d2f0dc040ec9b0cd` | `9f58258fea4746c964118cac3e2981bc0157ba16` |
+| `tests/test_contract_check.py` | 801 | `3f6addf68c5b1cd3ed794fcfcad1bca90799aec50a19c16ed2600b926f19159c` | `48900bf709c5c2109f840a6207dbe861cfbd322f` |
 | `docs/PROTECTED_OPS.md` | 162 | `ab76d989f95d2fc77776d43059d0e1e7881a15a0ff103d233a7240fdeb95aa6d` | `e9da7627aec9632734d6482a270bcc635fad24fa` |
 
 History:
@@ -20,9 +20,10 @@ History:
 4. `1b3a82c`: T012 fixes.
 5. `532fca2`: T013 fixes.
 6. `2211076`: T014 fixes.
-7. `5179585`: T015 fixes.
+7. `5179585`: T015 fixes (Codex T016: ready for human source review).
+8. `2bc132b`: test-only follow-up to T016.
 
-Section 7 has the review history. T016 re-reviews this commit and this document.
+Section 7 has the review history.
 
 **Both** Python files are installed root-owned, mode 0644 (PROTECTED_OPS §1). `research_launch.py` imports `contract_check.py` from its own directory. Both use the Python standard library only and run under `/usr/bin/python3 -I -S -B`.
 
@@ -55,9 +56,9 @@ sha256 (accepted task named) ──────►  pastes them (format-checked)
                                       contract_check export (user) ─────►  copy into a root-only 0700 dir; type gate;
                                                                             chown; five-digit exact modes; verify
                                                                             (types, owner, special bits); publish
-                                      reserve under flock (LOCKED_APPEND,
-                                        --expect-run-sha256) ───────────►  tee -a + fsync, tail verified
-                                      research_launch.py (user, --expect-run-sha256):
+                                      reserve under flock (LOCKED_APPEND, ARGS with
+                                        --expect-run-sha256/-task/-commit) ►  tee -a + fsync, tail verified
+                                      research_launch.py (user, same ARGS):
                                         check --phase launch, exclusive run dir (held by fd),
                                         launch.json, fchdir, execve(approved argv, minimal env)
                                       after run: consume or release (LOCKED_APPEND) ─► tee -a
@@ -106,10 +107,10 @@ sha256 (accepted task named) ──────►  pastes them (format-checked)
 | No mutable dependencies or config (cond. 3, D-015) | enforced for the tool's own code and config; **constrained** for git (the local `.git/config` remains a mutable input) | stdlib only; `-I -S -B`; no config files; git with system/global config, fsmonitor, hooks and replace objects off; plumbing only. Objects **that are read** are re-hashed (`read_objects` `:233`); the base tree is verified through its listing. **Residual:** git reads the repo's user-writable `.git/config`, mitigated by the `-c` overrides and hash verification. | `test_tree_id_matches_git_for_tricky_layouts`, `test_export_ignores_archive_attributes` |
 | Strict records (D-015) | enforced | duplicate keys, NaN/Inf and undecodable numbers refused (`:69–90`); exact key sets; bools are not ints; exact decimals | `test_duplicate_key_and_nonfinite`, `test_bool_reservation_rejected`, `test_exact_decimal_units`, `test_exceptional_numeric_tokens_are_rejections` |
 | Bind to exact task, commit, contract, evidence (cond. 3) | **partial** | **Enforced:** packet bytes = reviewed digest; packet ↔ approval digest; snapshot tree ↔ commit; contract digest; frozen files; packet digest in every ledger line. **Procedural:** the link to the task's *acceptance* (file channel). `contract_check` never reads acceptance records, results, or evaluation evidence. The human takes task, packet digest, commit and tree from the lead's report, which names the accepted task. The checker then requires the packet bytes to carry exactly that digest, task and commit. | `test_commit_must_name_snapshot_tree`, `test_snapshot_tree_mismatch`, `test_contract_changed`, `test_reservation_bound_to_exact_packet` |
-| No stale or reused records (cond. 3) | enforced, within the stated bounds | expiry `:554`, which covers reserve and launch only (earlier approval versions stay valid until their expiry); packet with launch/outcome `:460`; RUN reuse `:614`; shared open-reservation test `:608`; exclusive run dir **within one runs root** (launcher `:68`) | `test_approval_digest_mismatch_expiry_and_unsigned`, `test_reused_packet_with_launch_record`, `test_launch_requires_reservation`, `test_finalize_shares_full_reservation_binding` |
+| No stale or reused records (cond. 3) | enforced, within the stated bounds | expiry `:554`, which covers reserve and launch only (earlier approval versions stay valid until their expiry); packet with launch/outcome `:460`; RUN reuse `:614`; shared open-reservation test `:608`; exclusive run dir **within one runs root** (launcher `:69`) | `test_approval_digest_mismatch_expiry_and_unsigned`, `test_reused_packet_with_launch_record`, `test_launch_requires_reservation`, `test_finalize_shares_full_reservation_binding` |
 | No silent change of objective or evaluation files (D-011) | enforced for **sealed files only** | frozen sha256 and editable surface (`:576–587`); contract digest (`:589`). Code loaded from outside the snapshot (editable installs, the interpreter) is not covered. | `test_frozen_helper_changed`, `test_change_outside_editable` |
 | Seeds and budget not changed by agents (D-017 L1) | enforced for the **declared** values | seeds within the approved per-kind list, train and eval disjoint; exact milli-hours | `test_seed_kind_separation`, `test_precision_and_disjoint_seeds`, `test_exact_decimal_units`, `test_units_grid_bounds_and_overflow`, `test_budget_runs_and_hours`, `test_overage_blocks_further_reservations` |
-| Exactly the approved command (D-012) | enforced for argv and env | argv equals template; slots by regex; builtins expanded only at template positions; env equals approved env with a deny list; minimal launch env (launcher `:85`) | `test_extra_or_changed_argv`, `test_argv_slot_value_outside_regex`, `test_env_injection_denied`, `test_builtin_not_expanded_inside_slot_values`, `test_launch_execs_verified_argv_in_run_dir` |
+| Exactly the approved command (D-012) | enforced for argv and env | argv equals template; slots by regex; builtins expanded only at template positions; env equals approved env with a deny list; minimal launch env (launcher `:86–88`) | `test_extra_or_changed_argv`, `test_argv_slot_value_outside_regex`, `test_env_injection_denied`, `test_builtin_not_expanded_inside_slot_values`, `test_launch_execs_verified_argv_in_run_dir` |
 | Human launches in V1 (D-012) | **procedural** | the wrapper has no operator identity check; it is the human's CLI | — |
 | Hardware prohibited (S-list) | **procedural** | depends on contract review of the approved executable; no tool inspects what a command does | — |
 
@@ -238,4 +239,8 @@ File-channel tests (`tests/test_channel_accept.py`, 35) belong to a **different 
   - **MAJOR, packet metadata compared in a separate read:** fixed. The checker binds task and commit from the same bytes as the digest, and the separate shell read was removed. Tested with a twin commit that has the same tree.
   - **MINOR, startup logging outside the fd cleanup:** fixed.
   - **MINOR, Seal fixture:** fixed. The complete publish line is extracted between stable boundaries, first-gate and final-gate failures are injected separately, and this document states that chown is omitted.
-- **Codex T016:** re-review of `2211076..5179585` and this document (`docs/study/codex-gate1-rereview4.md`).
+- **Codex T016** (`docs/study/codex-gate1-rereview4.md`): all three T015 findings RESOLVED. **"Ready for human source review: YES"**. "Package accurate: NO" because of 2 MINOR items, both fixed after T016 and not re-reviewed by Codex:
+  - The final-gate Seal test now starts the file at 0666, so reaching 0644 proves normalization ran. This changes `tests/test_contract_check.py` only.
+  - The diagram shows all three expected arguments, and the launcher anchors are corrected (`:69`, `:86–88`). This changes this document only.
+
+  The two tool sources are unchanged since `5179585`, the commit T016 reviewed.
