@@ -106,7 +106,10 @@ Findings during implementation:
 - **3.9:** out of the v1.0 scope (D-022). Skills stay inactive.
 
 ### Next
-- Human gate 3.4-1 (source review; package `docs/review/GATE1_PACKAGE.md`). No protected install or gate 2 before it.
+- **Gates 3.4-1 (D-024) and 3.4-2 (SETUP.md) passed.**
+- **3.5:**
+  - toy repo `~/.research-harness/scratch/toy-research` at `0e0a812`;
+  - approval draft `~/approval.draft.json`, sha256 `b6ebf402…7907623`, awaiting human review and the §2 install.
 - **3.10 done** on the Risk-Flow-Control scratch clone (`evals/step-3.10-scratch-clone.md`):
   - F-VER-1 PASS, version guard PASS on both envs, timing computed.
   - Project-specific frame, joint, and reward binding is UNVERIFIED (Phase 5).

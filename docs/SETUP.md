@@ -152,3 +152,13 @@ Trust boundary summary (see ARCHITECTURE §2):
 - **Run tools** with `env -i HOME=$HOME PATH=/usr/bin:/bin ~/.research-harness/envs/harness-analysis/bin/python -I <script>`. Never activate it inside the Isaac Lab shell.
 - **Verification:** `envs/check_harness_analysis.py`. Results are in DEPENDENCY_INVENTORY §9.
 
+## Protected tools: gate 2 install (2026-12-15; human-run; verified by the lead)
+- **The human ran** `docs/PROTECTED_OPS.md` §1 with the gate-1 digests (D-024).
+- **The lead verified independently**, read-only and with no sudo:
+  - `/usr/local/lib/research-harness/` is `root:root 755`. It holds `contract_check.py` and `research_launch.py`, both `root:root 644` regular files and not executable.
+  - The sha256 values are `b039df63…a048` and `29360040…bb81`, equal to D-024, and both files are byte-identical to the reviewed `scripts/`.
+  - `/var/lib/research-approvals` and `/var/lib/research-runs` are `root:root 755` and empty.
+  - Every ancestor (`/`, `/usr`, `/usr/local`, `/usr/local/lib`, `/var`, `/var/lib`) is `root:root 755`.
+  - `find … \( -type l -o -perm /7022 -o ! -user root \)` over the three roots found nothing: no links, no special bits, no group/other write, no non-root owner.
+- **Never executed as root.** Both tools run only as the ordinary user (they refuse euid 0).
+
