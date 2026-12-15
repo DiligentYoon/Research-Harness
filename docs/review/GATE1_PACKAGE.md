@@ -26,55 +26,18 @@ Package commit: `f6176f0237d726ea68a015c8fbf993dc6b9b7e32` (2026-12-15). All fiv
 - **Codex T017** (`docs/study/codex-gate1-final.md`) independently reviewed those diffs: "Post-T016 fixes resolved: YES", "Ready for human source review: YES". Its one nonblocking diagram MINOR is fixed in `f6176f0`, a document-only change.
 - **Status: gate 1 APPROVED by the human on 2026-12-15 (D-024)** for exactly the digests above. Gate 2 (human-run install, PROTECTED_OPS §1) may proceed with these sources only.
 
-## Stage A re-review package (D-027 rev 3; awaiting human source review)
-Package commit `ddb7890`. Gate-1 baseline for the installed tools: `f6176f0` (D-024 digests). The installed tools stay unchanged until the human approves this package and performs PROTECTED_OPS §1b.
-
-| File | SHA-256 at `ddb7890` | Change versus `f6176f0` |
-|---|---|---|
-| `scripts/contract_check.py` | `4f0e961418a4dea283ce2d1718bb69961f06ef0f3b6d78a8fcab5171966edb47` | gitlink entries in tree listings; `check_dependency`; snapshot equals the tree's blob entries; pin changes refused; dependency checks at export/reserve/launch |
-| `scripts/research_launch.py` | `fb62778c5b51fc2614a994fb02989a6869de0e4ac7bf4e039a1070e326592f2b` | records `dependencies` in `launch.json`; passes `RESEARCH_DEPENDENCIES` to the command |
-| `scripts/sealed_entry.py` | `8a474cd05e4d02a26909590653842779d7498d050698a49aa7fb325b49bd7f34` | new protected tool: runtime import policy and `imports.json` |
-| `tests/test_contract_check.py` | `1dcd9efd45715e74cef0752fcddcf100391497e4c40bb82809e599f66204b94e` | `Dependency` class (11 tests, including integrated launch → entry) |
-| `tests/test_sealed_entry.py` | `8cf8aee0dc9a205bfcdbabd07664e589e5b8cfeb063fd249fe76d5ed47777e4d` | new (14 tests) |
-| `docs/PROTECTED_OPS.md` | `5e861560f8b014469b7372549de973c49254b071e7eae1dac8c883ec01e76cf8` | §1b upgrade block, approved-command form |
-
-- **Review the diff:** `git diff f6176f0 ddb7890 -- scripts/contract_check.py scripts/research_launch.py scripts/sealed_entry.py docs/PROTECTED_OPS.md`. The policy is D-027 rev 3 in `docs/DECISIONS.md`.
-- **Trust boundary:**
-  - Unchanged: the main repo is sealed and verified, and nothing executes as root.
-  - New: a gitlink dependency (AISL-RL) is trusted, NOT sealed. The checker verifies HEAD == gitlink and a clean checkout at export, reserve and launch (point-in-time). The entry binds imports to that checkout, to the snapshot, and to the approved roots.
-- **Execution flow:**
-  1. The human runs `export` (dependency must be at the gitlink and clean), seals, and runs `check reserve` (same dependency check, plus the pin must equal `base_tree`'s).
-  2. `research_launch`: `check launch` (same dependency check), then `launch.json` with dependencies, then exec of the approved argv with `RESEARCH_DEPENDENCIES`.
-  3. `sealed_entry`: preload check, `sys.path` filter, meta-path guard, `--check` resolution (not executed), and `imports.json`; then the script runs.
-- **Tests:** 158/158 pass (`/usr/bin/python3 -I -S -B -m unittest discover -s tests -t .`), including the previous 132 regression tests.
-  - Negative tests:
-    - HEAD ≠ gitlink;
-    - modified, deleted, mode-changed, staged, or untracked dependency files;
-    - pin change, including inside an editable prefix and with an identical tree;
-    - dependency files placed in the snapshot;
-    - symlinked or missing checkout;
-    - export from a dirty dependency;
-    - an unverified checkout given as `--dep`, or the dependency supplied only via `--allow`;
-    - preloaded module;
-    - a finder supplying a bound, dunder, or check-only name from elsewhere;
-    - namespace with an unapproved location;
-    - extension-module name;
-    - an original-only module;
-    - bad environment or paths;
-    - wrong cwd;
-    - a create-only `imports.json`.
-  - Real environment (CPU, no simulator):
-    - `risk_flow` + scratch clone: `tasks` comes from the snapshot, `lib`/`wrapper` from the checked AISL-RL, `isaaclab` from `~/Repos/IsaacLab`; the original `~/Repos/Risk-Flow-Control/{src,AISL-RL/src}` entries are dropped; the unverified original AISL-RL is refused.
-    - Read-only check of the original repo: refused, `HEAD 19f6cf2 ≠ gitlink f783517` (status unchanged).
-- **Independent reviews (Codex, GPT family):**
-  - T026 (design rev 2; superseded by the human decision);
-  - T027 code review: reject, 2 BLOCKING and 4 MAJOR, all fixed;
-  - T028 re-review: 4 RESOLVED, 2 PARTIAL, no new BLOCKING/MAJOR; both partials fixed after T028 and covered by tests that fail on the earlier code.
-- **Known limitations:**
-  - Dependencies, interpreter and Isaac Lab are not sealed and can change during a run.
-  - The dependency check is point-in-time: a TOCTOU window exists between the checker's check and the import, and during the run.
-  - Repo-local git `include` config is read (it runs no commands).
-  - Direct file loaders, later `sys.path` edits, and child interpreters bypass the guard.
-  - `imports.json` is same-user evidence.
-  - Isaac Sim startup through the entry is UNVERIFIED until a human-run GPU smoke.
-- **Status: awaiting human source review.**
+## Stage A incremental review package (D-027 rev 3; awaiting human source review)
+- **Archive:** `~/.research-harness/review/stageA-a4ce57c.tar`, SHA-256 `e91b70aa06286d7b6747597ea912fef7eb3f666af9cbf0d53040cef0218c30bb` (26 entries). Start with its `INDEX.md`. It contains:
+  - the full new sources and the installed v1.0 sources;
+  - the diffs versus `f6176f0`;
+  - the tests and the run log (161/161 OK);
+  - Codex reviews T026–T030;
+  - D-027;
+  - PROTECTED_OPS (§1b is the replacement install);
+  - `SHA256SUMS`.
+- **Changed tools only:**
+  - `contract_check.py`: `b039df63…a048` → `4f0e9614…db47`
+  - `research_launch.py`: `29360040…bb81` → `fb62778c…2f2b`
+  - `sealed_entry.py` (new): `32a815d1…31fe`
+- Approvals, ledgers and sealed runs are kept. The toy ledger replays with the new checker (`verify-ledger`: ok, 4 runs, none open).
+- Status: awaiting human incremental source review; then replacement install by the human (PROTECTED_OPS §1b).
