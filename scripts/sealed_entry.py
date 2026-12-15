@@ -204,6 +204,13 @@ def prepare(argv, environ=os.environ):
             if n in bound and bound[n] != root:
                 raise Refuse(f"import name {n} provided by two roots: {bound[n]}, {root}")
             bound[n] = root
+    for c in checked_deps:  # names a verified checkout provides (its root and src-style subdirs) stay bound to it,
+        croot = os.path.realpath(c["checkout"])  # so no other copy of the dependency can supply them
+        subs = [croot] + [os.path.join(croot, e) for e in sorted(os.listdir(croot))
+                          if not e.startswith(".") and os.path.isdir(os.path.join(croot, e))]
+        for sub in subs:
+            for n in top_names(sub):
+                bound.setdefault(n, croot)
     pre = sorted(n for n in bound if n in sys.modules)
     if pre:
         raise Refuse(f"research modules already imported before the entry ran: {pre}")
@@ -261,7 +268,10 @@ def _finish(ns, rest, snap, srcs, deps, allows, script, bound, dropped, deps_by_
         if root is not None and not all(inside(x, root) for x in locs):
             raise Refuse(f"--check {name}: resolves to {locs}, expected under {root}")
         if root is None:  # bind a check-only name to the approved root it resolved to, for later imports too
-            root = max((r for r in allowed_origins if all(inside(x, r) for x in locs)), key=len)
+            common = [r for r in allowed_origins if all(inside(x, r) for x in locs)]
+            if not common:
+                raise Refuse(f"--check {name}: a namespace spanning several approved roots is not supported: {locs}")
+            root = max(common, key=len)
             bound[name] = root
         checked[name] = dict(origin=locs[0], locations=locs, **provenance(name, root, snap, deps_by_root))
 

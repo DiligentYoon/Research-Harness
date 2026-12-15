@@ -434,6 +434,10 @@ The researcher rejected strict sealing of the submodule (rev 2, reviewed in `doc
 - Dunder-named modules are bound.
 - A `--check`-only name stays bound to the root it resolved to for later imports.
 
+**Final re-review T029** (`docs/study/codex-T029-review.md`): one T028 partial still open, plus one new MAJOR. Both are fixed; the new tests fail on the previous code.
+- The top-level names a verified checkout provides (its root and its immediate subdirectories, e.g. `src/lib`) are bound to that checkout. A second copy of the dependency given through `--allow` cannot supply them, even when `--dep` names only a subdirectory.
+- A namespace spanning several approved roots is refused cleanly (exit 3) instead of crashing.
+
 **Researcher action needed (not done by agents):** the original repo has AISL-RL HEAD `19f6cf2` ≠ gitlink `f783517`. The checker refuses it, as tested read-only. Either check out `f783517` in AISL-RL, or commit the new gitlink in the main repo.
 
 ### D-028 Phase 5 items 3–5 for Risk-Flow-Control (prepared in the scratch clone; applying to the original repo awaits human approval)

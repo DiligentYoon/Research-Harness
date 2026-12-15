@@ -38,7 +38,8 @@ echo "$REVIEWED_RL  /usr/local/lib/research-harness/research_launch.py" | sha256
 Both files become root-owned, mode 0644, and are never executable. Nothing may invoke the installed tools until both digest checks pass, after a first install or an upgrade. To upgrade: first finalize open RUNs and replay each project's ledger with the **new** version (`$PY scripts/contract_check.py verify-ledger --budget "$A/budget.jsonl"` from the reviewed checkout must print `"ok": true`); then review the new digests and repeat the two `install` lines for the files (overwrite is intended), and record the new digests in `docs/SETUP.md`.
 
 ## 1b. Upgrade for D-027 (Stage A: gitlink dependencies, `sealed_entry.py`)
-After the new gate-1 review of `contract_check.py`, `research_launch.py` and the new `sealed_entry.py`. First run `verify-ledger` with the new checkout for every project (see above). Then:
+After the incremental gate-1 review of `contract_check.py`, `research_launch.py` and the new `sealed_entry.py` (only these three files change; approvals, ledgers and sealed runs under `/var/lib` are kept as they are). First replay every project's ledger with the new checkout, as the ordinary user:
+`/usr/bin/python3 -I -S -B scripts/contract_check.py verify-ledger --budget /var/lib/research-approvals/<project>/budget.jsonl` must print `"ok": true`. Then:
 ```bash
 set -euo pipefail
 cd ~/Repos/Research_harness

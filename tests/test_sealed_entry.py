@@ -23,6 +23,10 @@ if %(preload)r:
 if %(hostile)r:
     class F(importlib.abc.MetaPathFinder):  # an editable finder mapping a bound name elsewhere
         def find_spec(self, name, path, target=None):
+            if name == "nsp2":              # a namespace split across two approved roots
+                spec = importlib.machinery.ModuleSpec("nsp2", None, is_package=True)
+                spec.submodule_search_locations = [%(td)r + "/a/nsp2", %(td)r + "/b/nsp2"]
+                return spec
             if name == "nsp":               # a namespace split across an approved and another root
                 spec = importlib.machinery.ModuleSpec("nsp", None, is_package=True)
                 spec.submodule_search_locations = [%(dep)r + "/nsp", %(orig)r + "/nsp"]
@@ -69,7 +73,7 @@ class SealedEntry(unittest.TestCase):
     def run_entry(self, opts, script="src/tasks/train.py", args=("--seed", "1"), preload=False, hostile=False,
                   env=None):
         code = LAUNCH % {"scripts": str(ROOT / "scripts"), "orig": str(self.orig), "dep": str(self.dep),
-                         "allow": str(self.td / "allow"),
+                         "allow": str(self.td / "allow"), "td": str(self.td),
                          "preload": preload,
                          "hostile": hostile}
         e = {"PATH": "/usr/bin:/bin", "RESEARCH_SNAPSHOT": str(self.snap), "RESEARCH_RUN_DIR": str(self.run_dir),
@@ -155,6 +159,27 @@ class SealedEntry(unittest.TestCase):
         self.assertTrue(rec["modules"]["extra"]["origin"].startswith(str((self.td / "allow").resolve())))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("outside its approved root", r.stderr)
+
+    def test_dependency_names_cannot_come_from_another_copy(self):
+        """--dep names only a subdirectory of the verified checkout; `lib` from a second copy via --allow is refused."""
+        (self.dep.parent / "assets").mkdir()
+        (self.dep.parent / "assets" / "meshes.py").write_text("M = 1\n")
+        other = self.td / "other" / "src"
+        (other / "lib").mkdir(parents=True)
+        (other / "lib" / "__init__.py").write_text("WHERE = 'other'\n")
+        r = self.run_entry(["--src", "src", "--dep", str(self.dep.parent / "assets"), "--allow", str(other),
+                            "--check", "lib"])
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertRegex(r.stderr, r"lib (resolves outside|not found under) its approved root .*/dep\b")
+
+    def test_namespace_across_two_approved_roots_is_refused_cleanly(self):
+        for root in (self.td / "a", self.td / "b"):
+            (root / "nsp2").mkdir(parents=True)
+        r = self.run_entry(["--src", "src", "--allow", str(self.td / "a"), "--allow", str(self.td / "b"),
+                            "--check", "nsp2"], hostile=True, env={"RESEARCH_DEPENDENCIES": "[]"})
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("spanning several approved roots", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_run_dir_must_be_the_cwd(self):
         other = self.td / "run2"
