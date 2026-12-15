@@ -121,3 +121,32 @@ Trust boundary summary (see ARCHITECTURE §2):
 2. `bwrap --unshare-net --ro-bind / / true` exits 0.
 3. In a Codex pane: `ls` succeeds, and writing outside the workspace fails.
 4. Channel round trip: run task T000 (`.harness/channel/tasks/T000.md`) and compare the sha256.
+
+## CLI status lines (D-021; applied 2026-12-15 with human approval)
+**Backup** of the previous configs, with SHA-256 in `SHA256SUMS`: `~/.research-harness/backups/statusline-20261215/` holds `claude-settings.json` and `codex-config.toml`. To restore, copy them back.
+
+**Claude Code** (2.1.347):
+- **Change:** `~/.claude/settings.json` changes only `statusLine.command` → `/home/aisl_hong/.claude/statusline.sh`. The `SessionStart` Herdr hook, model, and theme are unchanged.
+- **Script:** `~/.claude/statusline.sh`, with a copy in `templates/claude-statusline.sh`. It makes one `/usr/bin/jq` call on the JSON Claude Code passes in. No network, polling, or `refreshInterval`.
+- **Output:** `Opus 5.5·medium │ ctx 346k/1M 34% │ ac 87% │ used 5h 29% 7d 12%` (verified in the live lead pane).
+  - `ctx A/B P%`: tokens now in the context (`total_input_tokens`) over the **full** window (`context_window_size`); P = A×100/B, the same denominator for count and percentage.
+  - `ac Q%`: Claude Code's `used_percentage`, measured against the **auto-compact window** (compaction at 100%). On the verification screen, 34% of the full window was 87% of the auto-compact window.
+  - `used 5h/7d`: account rate-limit **usage** (consumed, not remaining). Shown only when Claude Code provides `rate_limits` (subscription accounts, after the first response).
+  - Session cost is not shown (human decision). Claude Code has no native cumulative session-token field, so none is shown.
+
+**Codex** (codex-cli 0.177.4):
+- **Change:** `~/.codex/config.toml` changes only `[tui] status_line` → `["model-with-reasoning", "context-used", "context-window-size", "used-tokens", "five-hour-limit", "weekly-limit"]`. Herdr `hooks.json` and the hook trust state are unchanged.
+- **Verified** in a temporary Codex session in a separate Herdr pane, which was closed afterwards. The working `codex` session was left alone and picks this up at its next start.
+  - before the first turn: `GPT-6.2-Sol high · Context 0% used · 5h 29% left · weekly 81% left`
+  - after one turn: `GPT-6.2-Sol high · Context 1% used · 475K window · 4.29K used · 5h 29% left · weekly 81% left`
+- **Reading it:**
+  - The window size and `used` tokens appear only after the first response.
+  - Codex labels its limits as **remaining** ("left"), the opposite of Claude Code's `used`. Both labels are explicit on screen.
+  - In a 79-column pane the line wraps to two rows.
+  - After one turn, "4.29K used" matched the context size, so whether it is cumulative across turns or the current context is **not yet distinguished**. Confirm in a multi-turn session.
+
+## Analysis environment `harness-analysis` (D-018; installed 2026-12-15 with human approval)
+- **Prefix:** `~/.research-harness/envs/harness-analysis` (Python 3.12.16, CPU-only PyTorch 2.7.0). Package cache: `~/.research-harness/pkgs`. Base, the `isaaclab` env, and the base package caches were verified unchanged.
+- **Run tools** with `env -i HOME=$HOME PATH=/usr/bin:/bin ~/.research-harness/envs/harness-analysis/bin/python -I <script>`. Never activate it inside the Isaac Lab shell.
+- **Verification:** `envs/check_harness_analysis.py`. Results are in DEPENDENCY_INVENTORY §9.
+

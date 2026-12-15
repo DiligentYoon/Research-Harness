@@ -171,3 +171,19 @@ No step in this inventory requires a privileged system change. The privileged st
 - **Correction:** the stage 1 record listed every package as `linux-64`. 19 are noarch (13 python and 6 generic). `envs/harness-analysis.resolution.json` was corrected from each package's `info/index.json`.
 - **Assessment:** no package-supplied script runs at install. Code runs only in the noarch byte-compile step and the setuptools `.pth` at interpreter start, both confined to the new prefix.
 - **Stage 2b (needs separate approval):** install from these verified local files, offline, into the dedicated prefix `~/.research-harness/envs/harness-analysis`. Proposed command, not run: `conda create --offline -p ~/.research-harness/envs/harness-analysis --file <explicit list of the 60 verified local files>`. Then verify with `conda list -p … --explicit --sha256` against the resolution record.
+
+## 9. Stage 2b result: offline installation (2026-12-15; approved; done)
+- **Inputs:** the 60 downloaded files only, re-verified (sha256 and md5) against `envs/harness-analysis.resolution.json`. The explicit list keeps the dry-run link order.
+- **Command:** `env -i HOME PATH=/usr/bin:/bin CONDA_PKGS_DIRS=~/.research-harness/pkgs CONDA_OFFLINE=true ~/Apps/miniconda3/bin/conda create --offline --yes -p ~/.research-harness/envs/harness-analysis --file explicit.txt`. Exit 0.
+  - No re-resolution and no download: an explicit list with local `file://` URLs.
+  - The log's "Downloading and Extracting Packages" is conda's fixed phase label.
+- **Inventory:** `conda list --explicit --md5` gives 60 packages, an exact match to the resolution record (name, version, build, md5), with no extras.
+- **Isolation:** listings of base `conda-meta`, `isaaclab/conda-meta`, and both shared package caches were identical before and after. No root, no sandbox change.
+- **Functional check** (`envs/check_harness_analysis.py`, under `env -i … python -I`): all pass.
+  - python 3.12.16; numpy 2.5.5; scipy 1.18.1; sympy 1.14.0; torch 2.7.0.
+  - numpy linear solve: ok.
+  - scipy `solve_continuous_lyapunov`: residual ok, eig(P) = [0.191, 1.309] > 0.
+  - sympy derivative: verified symbolically.
+  - torch autograd Jacobian vs central finite differences: max error 7.0e-11.
+  - `torch.version.cuda = None`: CPU-only build confirmed.
+

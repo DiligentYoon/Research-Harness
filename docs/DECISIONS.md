@@ -42,7 +42,7 @@ The human researcher approved the overall architecture direction and authorized 
 | D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
 | D-019 | Accepted (lead, after Codex T009) | File-channel v1 scope: engineering tasks only; worker commits; blob-verified materialization; fail-closed staleness. |
 | D-020 | Accepted (human, 2026-12-15) | Communication policy: Korean for all human-facing communication; English allowed between agents and in code, docs, contracts, and commits. |
-| D-021 | Proposed (awaiting human approval) | CLI status lines: native Codex `tui.status_line` items; a Claude Code `statusLine` script using only fields Claude Code provides. |
+| D-021 | Accepted (human, 2026-12-15) | CLI status lines: native Codex `tui.status_line` items; a Claude Code `statusLine` script using only fields Claude Code provides. |
 | D-018 | Accepted (human, 2026-12-14) | Dependency decisions: analysis env stage 1 (resolve only); CPU-only PyTorch, preferring 2.7.0 parity; copy-mode skill install at 3.9. |
 
 ---
@@ -274,7 +274,7 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
   - The lead's user-level memory records it, so it also applies outside this repository.
   - Workers keep reporting to the lead in English; the lead relays to the human in Korean.
 
-### D-021 CLI status lines (proposed, 2026-12-15; not applied until the human approves)
+### D-021 CLI status lines (human-approved and applied, 2026-12-15)
 - **Inspected:** Claude Code 2.1.347, codex-cli 0.177.4, herdr 0.9.5.
   - Herdr integrates through hooks only: the Claude `SessionStart` hook and Codex `hooks.json`. It does **not** manage either status line.
   - The current Claude `statusLine` (user@host:cwd) was set by the lead on 2026-12-15 at the human's `/statusline` request.
@@ -286,5 +286,19 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
   - `rate_limits.{five_hour,seven_day}.used_percentage`
 
   There is **no native cumulative session-token field**.
-- **Proposal and affected files:** see the lead's report of 2026-12-15. Record the outcome here after approval.
+- **Human conditions:**
+  - no session cost
+  - context count and percentage on the same denominator
+  - the auto-compact window kept distinct from the full window
+  - Codex native items
+  - limits labelled as used or remaining
+  - Herdr hooks kept
+  - backup and minimal change
+  - live screen verification
+- **Applied:**
+  - Claude: `statusLine.command` → `~/.claude/statusline.sh`. Shows `ctx A/B P%` (full window, one denominator), `ac Q%` (auto-compact window), and `used 5h/7d`.
+  - Codex: `[tui].status_line` with six native items. Codex labels its limits "left".
+  - Only those two lines changed. Backups are in `~/.research-harness/backups/statusline-20261215/`.
+- **Verified on screen** in both CLIs (SETUP.md, "CLI status lines").
+- **Open:** whether Codex `used-tokens` is cumulative or the current context. They were indistinguishable after one turn; check in a multi-turn session.
 
