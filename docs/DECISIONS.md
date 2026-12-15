@@ -366,3 +366,71 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
 
   Then come the planned implementation workflow, the G1 C++ deployment, MuJoCo sim2sim, and hardware, each with its own approvals.
 
+
+### D-027 Stage A design: sealed research code and git submodules (PROPOSED rev 2, awaiting human approval)
+Scope: pre-Phase-5 items 1 (editable install) and 2 (submodule), one design. Rev 1 was rejected as written by the independent review T026 (`docs/study/codex-T026-review.md`, 2 BLOCKING, 5 MAJOR); rev 2 adopts all findings.
+
+**Findings (read-only probes, 2026-12-15)**
+- `risk_flow` env: plain-path `.pth` entries `__editable__.risk_flow_control-0.1.0.pth` → `~/Repos/Risk-Flow-Control/src` and `__editable__.aisl_rl-0.1.0.pth` → `~/Repos/Risk-Flow-Control/AISL-RL/src`; Isaac Lab packages use setuptools editable finders → `~/Repos/IsaacLab/source/...`; `isaacsim`, `torch` in the env site-packages.
+- Under `python -I`, `lib`, `tasks`, `wrapper` resolve to the ORIGINAL checkout (`.pth` files are still processed). The checker denies `PYTHON*` env keys, so PYTHONPATH cannot be approved.
+- Original repo: HEAD `6a09afd` with a modified `train.py`; gitlink AISL-RL `f783517`, submodule HEAD `19f6cf2` (clean). A protected run from this state must be refused until the researcher aligns them.
+- Research-code blockers for a read-only sealed snapshot (researcher-owned):
+  - `AISL-RL/src/lib/assets/robots/G1/G1_23dof.py:35-58`, `R1.py`, `R1_upper_fixed.py`: mkdir + forced URDF→USD conversion beside the module at import;
+  - `src/tasks/p02_safety_value/scripts/train.py:41`: a repo file opened by cwd-relative path (the launch cwd is the run dir).
+
+**Item 2: checker change (contract_check.py; new Gate 1 review + Gate 2 reinstall)**
+1. Structure first. `tree_files` re-hashes the UNEXPANDED tree with gitlink entries (160000 commit) kept, so tree identity is authenticated with modes and gitlink ids. Nested gitlinks inside a submodule tree are refused.
+2. Gitlinks frozen. The snapshot's gitlink map (path → commit) must equal the approval `base_tree`'s map exactly. A pin change, a gitlink replaced by an ordinary tree, or a new gitlink needs a new approval.
+3. Explicit stores. Submodule objects are read with `--git-dir=<repo git dir>/modules/<path>` only, with no gitfile discovery. `<repo>/<path>/.git` must be a regular, non-symlink file naming that directory. Path components are validated (no symlinks, no `..`, no prefix conflicts). Every commit, tree, and blob is hash-verified from its own store. `.gitmodules` is ordinary frozen data and is never used to select a remote or to update.
+4. Content. `snapshot_files(sealed) ==` the expanded map (superproject files + `<path>/`-prefixed submodule files), in addition to (1)-(2). The existing protected walk, exec-bit, frozen SHA-256, packet/commit/tree bindings, and editable-surface rule (on the expanded base) stay.
+5. Submodule state at `export` and `check --phase reserve|launch` (not consume/release):
+   - HEAD (`rev-parse --verify HEAD^{commit}`) == gitlink;
+   - the stage-0 index map (`ls-files --stage -z`) == the pinned tree, with no higher stages;
+   - tracked worktree bytes and exec bits == the blobs, read no-follow in Python;
+   - `ls-files --others --exclude-standard -z` is empty.
+   Ignored files are outside the cleanliness claim. They never enter the export, which is object-derived.
+6. Git invocation. Existing env and flags, plus `GIT_NO_LAZY_FETCH=1` and an empty `GIT_ALLOW_PROTOCOL`. Only `cat-file --batch`, `ls-tree`, `rev-parse`, and `ls-files` are used; never status/diff/checkout/fetch/submodule update. Stated limit: repo-local `include`/`includeIf` config is still read; includes read files and run no commands.
+7. `scripts/draft_approval.py` uses the same expansion and per-file store mapping. research_launch.py: no change. Settling (consume) needs the historical submodule objects to remain in the store.
+
+**Item 1: sealed entry point (project files inside the snapshot, frozen in the approval; no checker change)**
+- Approved command: `[<env python>, "-I", "-S", "{snapshot}/harness/sealed_entry.py", "<fixed snapshot-relative script>", <slots...>]`. The script target is a literal in the template, never a slot.
+- `-S` means no `site`, so no `.pth` code and no editable finders run. A later `import site` does not re-run them.
+- `sealed_entry.py` (stdlib only):
+  1. requires `RESEARCH_SNAPSHOT` == its own root;
+  2. refuses if any snapshot-provided top-level name (`lib`, `tasks`, `wrapper`, ...) is already in `sys.modules`;
+  3. builds `sys.path` = snapshot roots, then stdlib, then the reviewed allowlist in the sealed `harness/sealed_paths.json` (env site-packages as a plain directory; Isaac Lab `source/<pkg>` roots; any narrowly required startup init, listed explicitly);
+  4. installs a `meta_path` guard so snapshot-provided names can only load from the snapshot;
+  5. imports the key research modules and refuses unless each origin is inside the snapshot;
+  6. writes `{run_dir}/imports.json` atomically and create-only (run id, snapshot tree, interpreter, `sys.prefix`, canonical origins + versions of `isaaclab`, `isaacsim`, `torch`, `numpy` and the research modules);
+  7. runs the target with `runpy`.
+- No audit hook and no exit-time inventory (beyond minimum).
+- `exp_audit` treats a missing or mismatched `imports.json` as inadmissible.
+- Direct file loaders, later `sys.path` edits, and child Python processes are disallowed procedurally (code review). Any required child Python must go through the same entry.
+- Compatibility of `-S` + allowlist with Isaac Sim startup is UNVERIFIED until a human-run GPU smoke.
+
+**Trust boundary (stated, not overclaimed)**
+- Sealed and verified: superproject + submodule source at the approved commits.
+- Trusted, NOT sealed: the conda env, Isaac Lab (editable `~/Repos/IsaacLab`), Isaac Sim, native code, CUDA and drivers.
+- `imports.json` is same-user diagnostic evidence, not independent enforcement. The guard prevents accidental use of unsealed research code, not deliberate in-process circumvention.
+
+**Verification plan (before Gate 1 review)**
+- Positive:
+  - existing checker regression tests;
+  - unchanged toy export/reserve/launch/consume flow;
+  - export + check of a submodule fixture.
+- Negative:
+  - two pins with the same tree;
+  - gitlink replaced by a plain tree;
+  - mismatched HEAD;
+  - staged addition, dirty tracked file, untracked file;
+  - redirected or symlinked gitfile/gitdir;
+  - tampered object;
+  - sealed tree differing in submodule files;
+  - preloaded research module;
+  - research module from an unsealed origin;
+  - wrong `RESEARCH_SNAPSHOT`.
+- Real project:
+  - CPU import-origin check of the Risk-Flow-Control scratch clone through `sealed_entry.py`, in a user-owned (unsealed) copy;
+  - a human-run GPU smoke later.
+
+**Not done:** no env reinstall, no automatic pull/update/commit, no nested submodules, no generic submodule manager.
