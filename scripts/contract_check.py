@@ -6,13 +6,16 @@ Never run as root. Standard library only; no config files; all inputs are argume
 
   export  --repo GITREPO --commit SHA --dest NEWDIR
           Materialize the commit from verified git blobs (regular files only, no links,
-          no export attributes) into a new directory, for the human to seal.
+          no export attributes) into a new directory, for the human to seal. A submodule
+          (gitlink) is a user-managed dependency: it is not exported; its checkout must be at
+          the gitlink and clean (D-027).
   check   --phase {reserve,launch,consume,release} --approval A.json --run RUN.json --budget budget.jsonl
           --snapshot DIR --repo GITREPO --expect-run-sha256 HEX --expect-task T### --expect-commit SHA
           (the packet bytes read must have the reviewed digest and name that task and commit)
           reserve: RUN ID new, fits the budget -> prints exactly one budget/1 line
                    (appended by the human under flock; docs/PROTECTED_OPS.md).
           launch:  RUN reserved exactly once for this exact packet (run_sha256).
+          reserve and launch also require every gitlink dependency to be at its gitlink and clean.
           consume / release (+ --gpu-hours for consume): prints the finalizing line.
   verify-ledger --budget budget.jsonl
           replay an existing ledger with this version (run before upgrading the tool).
@@ -55,8 +58,9 @@ LEDGER_NAME = "budget.jsonl"
 GIT = "/usr/bin/git"
 GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ATTR_NOSYSTEM": "1",
            "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0",
-           "LANG": "C", "PATH": "/usr/bin:/bin"}
-GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+           "GIT_NO_LAZY_FETCH": "1", "LANG": "C", "PATH": "/usr/bin:/bin"}
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false"]
+GITLINK = "160000"  # a submodule pin: a user-managed dependency, recorded and checked, never sealed (D-027)
 MILLI = 1000  # budget arithmetic in integer milli-GPU-hours
 MAX_HOURS = 1_000_000  # bound before scaling (no float overflow)
 
@@ -263,7 +267,7 @@ def commit_tree(repo: Path, commit: str) -> str:
 
 
 def tree_id(files: dict[str, tuple[str, bytes]]) -> str:
-    """Git tree hash from {relpath: (mode, raw 20-byte blob id)}; modes 100644/100755 only."""
+    """Git tree hash from {relpath: (mode, raw 20-byte object id)}; modes 100644/100755 and 160000 (gitlink)."""
     root: dict = {}
     for path, (mode, oid) in files.items():
         node = root
@@ -293,9 +297,10 @@ def tree_id(files: dict[str, tuple[str, bytes]]) -> str:
     return write(root).hex()
 
 
-def tree_files(repo: Path, tree: str) -> dict[str, tuple[str, bytes]]:
+def tree_files(repo: Path, tree: str, gitlinks: bool = False) -> dict[str, tuple[str, bytes]]:
     """List a tree with plumbing and re-derive its hash, so a tampered object database or
-    listing cannot lie about it."""
+    listing cannot lie about it. With gitlinks=True, submodule pins (160000 commit) are listed
+    as entries of their own; their content is not part of the tree (D-027)."""
     out = {}
     for rec in git(repo, "ls-tree", "-r", "-z", "--full-tree", tree).split(b"\0"):
         if not rec:
@@ -306,7 +311,7 @@ def tree_files(repo: Path, tree: str) -> dict[str, tuple[str, bytes]]:
             p = path.decode("utf-8")
         except UnicodeDecodeError:
             raise Reject("non-UTF-8 path in tree") from None
-        if typ != "blob" or mode not in ("100644", "100755"):
+        if not ((typ == "blob" and mode in ("100644", "100755")) or (gitlinks and typ == "commit" and mode == GITLINK)):
             raise Reject(f"tree has unsupported entry ({mode} {typ}): {p}")
         out[p] = (mode, bytes.fromhex(oid))
     if tree_id(out) != tree:
@@ -314,10 +319,85 @@ def tree_files(repo: Path, tree: str) -> dict[str, tuple[str, bytes]]:
     return out
 
 
+def check_dependency(repo: Path, path: str, gitlink: str) -> dict:
+    """A user-managed dependency at a gitlink (D-027). It is trusted, not sealed: its checkout
+    under the research repo must be its own repository, at exactly the gitlink commit, with no
+    staged, modified, deleted, or untracked (non-ignored) files. Plumbing only; bytes are
+    compared in Python, so no git filter, textconv, or status machinery runs."""
+    repo = Path(os.path.abspath(repo))
+    parts = path.split("/")
+    q = repo
+    for comp in [""] + parts:
+        q = q / comp if comp else q
+        if stat.S_ISLNK(os.lstat(q).st_mode):
+            raise Reject(f"dependency {path}: symlink in path: {q}")
+    sub = repo / path
+    if not stat.S_ISDIR(os.lstat(sub).st_mode):
+        raise Reject(f"dependency {path}: checkout is not a directory")
+    try:
+        if stat.S_ISLNK(os.lstat(sub / ".git").st_mode):
+            raise Reject(f"dependency {path}: .git is a symlink")
+    except FileNotFoundError:
+        raise Reject(f"dependency {path}: not checked out (no .git)") from None
+    top = git(sub, "rev-parse", "--show-toplevel").decode().strip()
+    if os.path.realpath(top) != os.path.realpath(sub):
+        raise Reject(f"dependency {path}: not its own repository")
+    head = git(sub, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").decode().strip()
+    if head != gitlink:
+        raise Reject(f"dependency {path}: HEAD {head} differs from the recorded gitlink {gitlink}")
+    tracked = {}
+    for rec in git(sub, "ls-tree", "-r", "-z", "--full-tree", gitlink).split(b"\0"):
+        if rec:
+            meta, p = rec.split(b"\t", 1)
+            mode, typ, oid = meta.decode().split(" ")
+            if mode == GITLINK:
+                raise Reject(f"dependency {path}: nested submodule unsupported: {p.decode(errors='replace')}")
+            tracked[p] = (mode, oid)
+    index = {}
+    for rec in git(sub, "ls-files", "--stage", "-z").split(b"\0"):
+        if rec:
+            meta, p = rec.split(b"\t", 1)
+            mode, oid, stage = meta.decode().split(" ")
+            if stage != "0":
+                raise Reject(f"dependency {path}: unmerged index entry")
+            index[p] = (mode, oid)
+    if index != tracked:
+        raise Reject(f"dependency {path}: staged changes")
+    real_sub = os.path.realpath(sub)
+    for p, (mode, oid) in sorted(tracked.items()):
+        full = os.path.join(os.fsencode(sub), p)
+        shown = p.decode(errors="replace")
+        try:
+            st = os.lstat(full)
+            if os.path.realpath(os.path.dirname(full)) != os.path.join(os.fsencode(real_sub), os.path.dirname(p)).rstrip(b"/"):
+                raise Reject(f"dependency {path}: path escapes the checkout: {shown}")
+            if mode == "120000":
+                if not stat.S_ISLNK(st.st_mode):
+                    raise Reject(f"dependency {path}: modified tracked file: {shown}")
+                data = os.readlink(full)
+            else:
+                if not stat.S_ISREG(st.st_mode) or bool(st.st_mode & 0o100) != (mode == "100755"):
+                    raise Reject(f"dependency {path}: modified tracked file: {shown}")
+                data = read_plain(Path(os.fsdecode(full)), shown)
+        except FileNotFoundError:
+            raise Reject(f"dependency {path}: deleted tracked file: {shown}") from None
+        if _blob_id(data).hex() != oid:
+            raise Reject(f"dependency {path}: modified tracked file: {shown}")
+    others = git(sub, "ls-files", "--others", "--exclude-standard", "-z")
+    if others.strip(b"\0"):
+        first = others.split(b"\0", 1)[0].decode(errors="replace")
+        raise Reject(f"dependency {path}: untracked file: {first}")
+    return {"path": path, "gitlink": gitlink, "head": head, "clean": True}
+
+
 def export_commit(repo: Path, commit: str, dest: Path) -> str:
     """Write the commit's tree into a NEW directory from verified blobs. Returns the tree id."""
     tree = commit_tree(repo, commit)
-    files = tree_files(repo, tree)
+    files = tree_files(repo, tree, gitlinks=True)
+    for path, (mode, oid) in sorted(files.items()):
+        if mode == GITLINK:
+            check_dependency(repo, path, oid.hex())
+    files = {p: v for p, v in files.items() if v[0] != GITLINK}  # dependencies are not exported
     blobs = read_objects(repo, [o.hex() for _, o in files.values()], "blob")
     os.mkdir(dest, 0o755)  # must not exist
     for path, (mode, oid) in sorted(files.items()):
@@ -568,22 +648,31 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
             raise Reject("snapshot is not the protected sealed copy for this project and RUN")
         trusted_chain(snap_abs, trusted_uid, RUNS_ROOT, "sealed snapshot")
     snap = snapshot_files(snapshot, trusted_uid if production else None)
-    if tree_id(snap) != run["snapshot_tree"]:
+    if not HEX40.fullmatch(run["snapshot_tree"]):
+        raise Reject("snapshot_tree must be 40-hex")
+    try:  # the listing must re-hash to the packet's tree id (gitlinks kept as entries)
+        files = tree_files(repo, run["snapshot_tree"], gitlinks=True)
+    except Reject:
+        raise Reject("sealed snapshot tree hash differs from the packet snapshot_tree") from None
+    if snap != {p: v for p, v in files.items() if v[0] != GITLINK}:
         raise Reject("sealed snapshot tree hash differs from the packet snapshot_tree")
     if commit_tree(repo, run["snapshot_commit"]) != run["snapshot_tree"]:
         raise Reject("snapshot_commit does not name snapshot_tree")
-    base = tree_files(repo, approval["base_tree"])
+    base = tree_files(repo, approval["base_tree"], gitlinks=True)
     frozen = {f["path"]: f["sha256"] for f in approval["frozen"]}
     for path, digest in frozen.items():
         if path not in snap:
             raise Reject(f"frozen file missing: {path}")
         if hashlib.sha256(read_plain(snap_abs / path, path)).hexdigest() != digest:
             raise Reject(f"frozen file changed: {path}")
-    for p in sorted(p for p in set(snap) | set(base) if snap.get(p) != base.get(p)):
+    for p in sorted(p for p in set(files) | set(base) if files.get(p) != base.get(p)):  # a gitlink change counts
         if not under(p, approval["editable"]):
             raise Reject(f"change outside editable surface: {p}")
         if p in frozen:
             raise Reject(f"frozen file changed: {p}")
+    deps = []  # user-managed dependencies: at the gitlink and clean when a run is reserved or launched
+    if phase in ("reserve", "launch"):
+        deps = [check_dependency(repo, p, v[1].hex()) for p, v in sorted(files.items()) if v[0] == GITLINK]
     cp = approval["contract_path"]
     if cp not in snap or hashlib.sha256(read_plain(snap_abs / cp, cp)).hexdigest() != approval["contract_sha256"]:
         raise Reject("contract digest mismatch")
@@ -608,7 +697,7 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
     open_for_packet = ([e["kind"] for e in mine] == ["reserve"] and mine[0]["approval_sha256"] == a_sha
                        and mine[0]["run_sha256"] == r_sha and mine[0]["units"] == res_units)
     spec = {"approval_sha256": a_sha, "run_sha256": r_sha, "run": run, "snapshot": str(snap_abs),
-            "argv_template": list(approval["command"]["argv_template"])}
+            "argv_template": list(approval["command"]["argv_template"]), "dependencies": deps}
     if phase == "reserve":
         if mine:
             raise Reject("reused RUN ID")

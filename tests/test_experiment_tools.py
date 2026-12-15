@@ -405,7 +405,8 @@ class RealLauncherRecord(Gate):
                            env={"PATH": "/usr/bin:/bin"})
         self.assertEqual(r.returncode, 0, r.stderr.decode())
         rec_p = out / "toy" / "R001" / "launch.json"
-        self.assertEqual(rd.main(["--check", str(rec_p)]), 0)       # approved command carries no secret
+        text = rec_p.read_text()  # approved command carries no secret (home-path normalization is not a secret,
+        self.assertEqual(rd.redact(text, env={}, home=""), text)  # nor are this session's env values)
         rec = cc.loads(rec_p.read_text())
         self.assertEqual((rec["schema"], rec["state"], rec["run_id"], rec["run_sha256"]),
                          ("launch/1", "exec", "R001", sha_run))    # the shape exp_audit requires

@@ -44,8 +44,8 @@ def refuse_secrets(argv_template, slots, env) -> None:
 def build(ns) -> dict:
     commit = cc.git(ns.repo, "rev-parse", "--verify", "--end-of-options", f"{ns.commit}^{{commit}}").decode().strip()
     tree = cc.commit_tree(ns.repo, commit)  # resolved once; every read below uses this verified tree
-    files = cc.tree_files(ns.repo, tree)
-    listing = {p: (mode, oid.hex()) for p, (mode, oid) in files.items()}
+    files = cc.tree_files(ns.repo, tree, gitlinks=True)  # gitlinks: dependencies, never frozen files (D-027)
+    listing = {p: (mode, oid.hex()) for p, (mode, oid) in files.items() if mode != cc.GITLINK}
     frozen_paths = []
     for f in ns.frozen:
         ca.check_relpath(f, "frozen")

@@ -9,7 +9,7 @@ Run ONLY by the human, as the ordinary user (D-012, D-016):
 1. contract_check phase=launch. The packet is read ONCE; the validated spec is what runs.
 2. Create <runs-root>/<project>/<RUN> exclusively (the user-level launch claim; becomes the cwd).
 3. Write launch.json (create-only): run id, packet and approval digests, snapshot commit/tree,
-   resolved argv, env NAMES, pid, host, time, state "exec". If exec fails, write
+   user-managed dependencies checked at their gitlinks (D-027), resolved argv, env NAMES, pid, host, time, state "exec". If exec fails, write
    launch_failed.json and exit 127.
 4. exec. `{snapshot}` / `{run_dir}` are expanded only in argv positions where the approved
    template declares them (as one leading builtin); slot values are never expanded.
@@ -89,7 +89,7 @@ def _finish(run, spec, snapshot, run_dir, dfd):
     record = {"schema": "launch/1", "state": "exec", "run_id": run["run_id"], "task_id": run["task_id"],
               "run_sha256": spec["run_sha256"], "approval_sha256": spec["approval_sha256"],
               "snapshot_commit": run["snapshot_commit"], "snapshot_tree": run["snapshot_tree"],
-              "argv": argv, "env_names": sorted(env), "pid": os.getpid(), "host": socket.gethostname(),
+              "dependencies": spec["dependencies"], "argv": argv, "env_names": sorted(env), "pid": os.getpid(), "host": socket.gethostname(),
               "started_at": _dt.datetime.now().astimezone().isoformat(timespec="seconds")}
     write_new(dfd, "launch.json", record)
     return argv, env, run_dir, dfd

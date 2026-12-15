@@ -799,3 +799,116 @@ class Launch(Gate):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Dependency(Gate):
+    """D-027: a gitlink is a user-managed dependency: not exported or sealed, but it must be at its
+    gitlink and clean when a run is reserved or launched; a changed pin is a change outside the
+    editable surface."""
+
+    def setUp(self):
+        super().setUp()
+        self.dep_src = self.td / "dep-src"
+        self.dep_src.mkdir()
+        sh(self.dep_src, "init", "-q")
+        (self.dep_src / "lib").mkdir()
+        (self.dep_src / "lib" / "__init__.py").write_text("X = 1\n")
+        (self.dep_src / "tool.sh").write_text("#!/bin/sh\n")
+        os.chmod(self.dep_src / "tool.sh", 0o755)
+        (self.dep_src / ".gitignore").write_text("*.usd\n__pycache__/\n")
+        sh(self.dep_src, "add", "-A")
+        sh(self.dep_src, "commit", "-q", "-m", "dep")
+        sh(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.dep_src), "dep")
+        sh(self.repo, "commit", "-q", "-m", "add dep")
+        self.dep = self.repo / "dep"
+        self.pin = sh(self.dep, "rev-parse", "HEAD")
+        self.approval["base_tree"] = self.base_tree = sh(self.repo, "rev-parse", "HEAD^{tree}")
+        self.write_approval()
+        (self.repo / "policy" / "net.py").write_text("W = 2\n")
+        sh(self.repo, "commit", "-qam", "edit policy")
+        self.commit = sh(self.repo, "rev-parse", "HEAD")
+        snap = self.td / "runs" / "R001b" / "src"
+        snap.parent.mkdir(parents=True)
+        cc.export_commit(self.repo, self.commit, snap)
+        self.snapshot = snap
+        self.write_run(snapshot_commit=self.commit, snapshot_tree=sh(self.repo, "rev-parse", "HEAD^{tree}"))
+
+    def test_clean_pin_passes_and_is_recorded_not_exported(self):
+        out = self.check("reserve")
+        self.assertEqual(out["dependencies"], [{"path": "dep", "gitlink": self.pin, "head": self.pin, "clean": True}])
+        self.assertFalse((self.snapshot / "dep").exists())
+        self.assertTrue((self.snapshot / ".gitmodules").is_file())
+        (self.dep / "lib" / "x.usd").write_text("generated")  # ignored output is outside the claim
+        self.check("reserve")
+
+    def test_head_differs_from_gitlink(self):
+        (self.dep / "lib" / "__init__.py").write_text("X = 2\n")
+        sh(self.dep, "commit", "-qam", "moved")
+        self.rejects("differs from the recorded gitlink")
+
+    def test_modified_deleted_mode_staged_and_untracked(self):
+        cases = [
+            (lambda: (self.dep / "lib" / "__init__.py").write_text("X = 9\n"), "modified tracked file"),
+            (lambda: os.chmod(self.dep / "tool.sh", 0o644), "modified tracked file"),
+            (lambda: (self.dep / "lib" / "__init__.py").unlink(), "deleted tracked file"),
+            (lambda: ((self.dep / "new.py").write_text("1\n"), sh(self.dep, "add", "new.py")), "staged changes"),
+            (lambda: (self.dep / "new.py").write_text("1\n"), "untracked file"),
+        ]
+        for act, msg in cases:
+            with self.subTest(msg=msg):
+                act()
+                self.rejects(msg)
+                self.rejects(msg, phase="launch")
+                sh(self.dep, "reset", "-q", "--hard")
+                sh(self.dep, "clean", "-qfd")
+                os.chmod(self.dep / "tool.sh", 0o755)
+                self.check("reserve")
+
+    def test_finalize_does_not_depend_on_the_checkout(self):
+        self.reserve()
+        (self.dep / "lib" / "__init__.py").write_text("X = 9\n")
+        self.rejects("modified tracked file", phase="launch")
+        out = cc.check("consume", self.store / "approval.json", self.run_p, self.ledger, self.snapshot, self.repo,
+                       trusted_uid=UID, now=NOW, actual_hours=0)
+        self.assertEqual((out["phase"], out["dependencies"]), ("consume", []))
+
+    def test_changed_pin_is_outside_editable_surface(self):
+        (self.dep / "lib" / "__init__.py").write_text("X = 2\n")
+        sh(self.dep, "commit", "-qam", "moved")
+        sh(self.repo, "add", "dep")
+        sh(self.repo, "commit", "-q", "-m", "bump dep")
+        self.new_snapshot("R001c")
+        self.rejects("change outside editable surface: dep")
+
+    def test_dependency_files_in_snapshot_rejected(self):
+        os.chmod(self.snapshot, 0o755)
+        (self.snapshot / "dep").mkdir()
+        (self.snapshot / "dep" / "lib.py").write_text("X = 1\n")
+        self.rejects("sealed snapshot tree hash differs")
+
+    def test_symlinked_or_missing_checkout(self):
+        moved = self.td / "dep-moved"
+        os.rename(self.dep, moved)
+        os.symlink(moved, self.dep)
+        self.rejects("symlink in path")
+        os.unlink(self.dep)
+        self.dep.mkdir()
+        self.rejects("not checked out")
+
+    def test_export_requires_a_clean_pinned_dependency(self):
+        (self.dep / "lib" / "__init__.py").write_text("X = 9\n")
+        with self.assertRaises(cc.Reject):
+            cc.export_commit(self.repo, self.commit, self.td / "runs" / "exp")
+        self.assertFalse((self.td / "runs" / "exp").exists())
+
+    def test_launch_receipt_records_dependencies(self):
+        self.reserve()
+        r = subprocess.run(["/usr/bin/python3", "-ISB", "-c", RUNNER.format(mod="research_launch"),
+                            "--approval", str(self.store / "approval.json"), "--run", str(self.run_p),
+                            "--budget", str(self.ledger), "--snapshot", str(self.snapshot), "--repo", str(self.repo),
+                            "--runs-root", str(self.td / "out"), "--expect-run-sha256", sha(self.run_p.read_bytes()),
+                            "--expect-task", "T201", "--expect-commit", self.commit],
+                           capture_output=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        rec = json.loads((self.td / "out" / "toy" / "R001" / "launch.json").read_text())
+        self.assertEqual(rec["dependencies"][0]["gitlink"], self.pin)
