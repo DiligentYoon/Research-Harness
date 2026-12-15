@@ -94,6 +94,19 @@ Findings during implementation:
 - **Analysis env:** installed offline from the 60 verified packages. Inventory is an exact match, base and isaaclab unchanged, and the functional check passed (DEPENDENCY_INVENTORY §9).
 - **Gate-1 package:** `docs/review/GATE1_PACKAGE.md` and archive `~/.research-harness/review/gate1-review-f6176f0.tar`. Codex T017 reviewed the post-T016 diffs: resolved, ready.
 
+### 2026-12-15 (evening) — v1.0 finalization (D-022 feature freeze)
+- **3.7 math verification: VERIFIED** (T018, accepted through channel v1 with the sandboxed re-run). Covered:
+  - SymPy identity under assumptions;
+  - the discrete Lyapunov transpose convention and residual;
+  - finite differences vs autograd.
+
+  The planted transpose error was detected as FAILED.
+- **3.6 code fixes:** the T011 B1–B8 fixes and three Codex review rounds (T019 2B/4M → T020 1B/1M → T021) are complete, with **0 BLOCKING, 0 MAJOR open**. 132 harness tests pass. Gate-1 files are unchanged versus `f6176f0`.
+  - The 3.6 **live** verification (CPU toy run launched by the human, manifest) is still **pending**. It needs gates 3.4-1/2 and 3.5.
+- **3.9:** out of the v1.0 scope (D-022). Skills stay inactive.
+
 ### Next
-Human gate 3.4-1 (source review). No protected install or gate 2 before it. Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
+- Human gate 3.4-1 (source review; package `docs/review/GATE1_PACKAGE.md`). No protected install or gate 2 before it.
+- 3.10 scratch-clone adapter test: needs the human to approve the scope.
+- Phase 4 preparation (blocking-fixture run and comparison tasks) after the Phase 3 gates. Then fix experiment tools (T011 B1/B2, M1–M8) and the analysis-env resolution report.
 
