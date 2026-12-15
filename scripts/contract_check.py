@@ -86,6 +86,8 @@ def loads(text: str):
         return json.loads(text, object_pairs_hook=_pairs, parse_constant=_const, parse_float=decimal.Decimal)
     except json.JSONDecodeError as e:
         raise Reject(f"invalid JSON: {e}") from None
+    except (ArithmeticError, ValueError) as e:  # e.g. out-of-range exponent, over-long integer literal
+        raise Reject(f"invalid JSON number: {type(e).__name__}") from None
 
 
 def keys(obj, need: set, what: str):
@@ -335,6 +337,9 @@ def snapshot_files(root: Path, trusted_uid: int | None) -> dict[str, tuple[str, 
     root = Path(os.path.abspath(root))
     if os.path.islink(root) or not root.is_dir():
         raise Reject("snapshot is not a real directory")
+    rst = os.lstat(root)
+    if rst.st_mode & 0o7000 or (trusted_uid is not None and (rst.st_uid != trusted_uid or rst.st_mode & 0o022)):
+        raise Reject("snapshot root not sealed (owner/mode/special bits)")
 
     def onerror(e):
         raise Reject(f"snapshot unreadable: {e}")
@@ -521,11 +526,11 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
     approval = loads(abytes.decode("utf-8"))
     validate_approval(approval)
     rbytes = read_plain(run_p, "run packet")
+    a_sha, r_sha = hashlib.sha256(abytes).hexdigest(), hashlib.sha256(rbytes).hexdigest()
+    if expect_run_sha256 is not None and r_sha != expect_run_sha256:  # before decoding the bytes
+        raise Reject("run packet bytes differ from the expected (reviewed) packet digest")
     run = loads(rbytes.decode("utf-8"))
     validate_run(run)
-    a_sha, r_sha = hashlib.sha256(abytes).hexdigest(), hashlib.sha256(rbytes).hexdigest()
-    if expect_run_sha256 is not None and r_sha != expect_run_sha256:
-        raise Reject("run packet bytes differ from the expected (reviewed) packet digest")
     store_dir = Path(os.path.abspath(approval_p)).parent
     if production and store_dir != APPROVAL_ROOT / approval["project"]:
         raise Reject("approval is not in the protected approval store for its project")

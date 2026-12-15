@@ -47,7 +47,8 @@ def build(ns) -> dict:
                     "env": cc.loads(ns.env)},
         "environment": cc.loads(ns.environment),
         "seeds": {"train": ns.seeds_train, "eval": ns.seeds_eval},
-        "budget": {"runs": ns.runs, "gpu_hours": ns.gpu_hours}, "expires": ns.expires,
+        "budget": {"runs": ns.runs, "gpu_hours": cc.hours_out(cc.units(ns.gpu_hours, "draft budget"))},
+        "expires": ns.expires,
         "approved_by": "PENDING-HUMAN", "approved_at": "1970-01-01T00:00:00+00:00"}
     cc.validate_approval(approval)
     overlap = [p for p in frozen_paths if cc.under(p, ns.editable)]
@@ -67,7 +68,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--seeds-train", nargs="+", type=int, required=True)
     ap.add_argument("--seeds-eval", nargs="+", type=int, required=True)
     ap.add_argument("--runs", type=int, required=True)
-    ap.add_argument("--gpu-hours", type=float, required=True)
+    ap.add_argument("--gpu-hours", type=cc.hours_arg, required=True, help="e.g. 2.5 (at most 3 decimals)")
     return ap
 
 

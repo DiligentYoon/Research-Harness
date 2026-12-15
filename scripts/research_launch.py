@@ -111,20 +111,25 @@ def main(argv=None, trusted_uid: int = 0) -> int:
     ns = ap.parse_args(argv)
     try:
         cmd, env, run_dir, dfd = prepare(ns, trusted_uid)
-    except (cc.Reject, OSError, UnicodeDecodeError) as e:
+    except (cc.Reject, OSError, UnicodeDecodeError, ArithmeticError, ValueError) as e:
         print(f"research-launch: REFUSED: {e}", file=sys.stderr)
         return 1
     print(f"research-launch: {run_dir.name} pid {os.getpid()} cwd {run_dir}", file=sys.stderr)
     sys.stderr.flush()
     try:
-        os.fchdir(dfd)
-        os.execve(cmd[0], cmd, env)
-    except OSError as e:
-        write_new(dfd, "launch_failed.json", {"schema": "launch/1", "state": "exec-failed",
-                                                   "error": e.strerror or str(e)})
-        print(f"research-launch: exec failed: {e.strerror}", file=sys.stderr)
-        os.close(dfd)
-        return 127
+        try:
+            os.fchdir(dfd)
+            os.execve(cmd[0], cmd, env)
+        except OSError as e:
+            print(f"research-launch: exec failed: {e.strerror or e}", file=sys.stderr)  # reported first
+            try:
+                write_new(dfd, "launch_failed.json", {"schema": "launch/1", "state": "exec-failed",
+                                                      "error": e.strerror or str(e)})
+            except OSError as e2:
+                print(f"research-launch: could not record launch_failed.json: {e2}", file=sys.stderr)
+            return 127
+    finally:
+        os.close(dfd)  # reached only if exec did not replace the process
     return 127  # not reached
 
 

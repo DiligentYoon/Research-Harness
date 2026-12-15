@@ -449,6 +449,26 @@ class FGate2a(Gate):
         self.rejects("setuid/setgid/sticky")
         os.chmod(self.snapshot / "policy", 0o755)
 
+    def test_snapshot_root_special_bits_rejected(self):
+        os.chmod(self.snapshot, 0o2755)
+        self.rejects("snapshot root not sealed")
+        os.chmod(self.snapshot, 0o0755)
+        if os.stat(self.snapshot).st_mode & 0o7000:  # GNU semantics: clear explicitly
+            subprocess.run(["/usr/bin/chmod", "00755", str(self.snapshot)], check=True)
+        self.check("reserve")
+
+    def test_exceptional_numeric_tokens_are_rejections(self):
+        for raw in ('{"h": 1e9999999999999999999999}', '{"h": 1.5e-9999999999999999999999}', '{"h": ' + "9" * 5000 + '}'):
+            with self.assertRaises(cc.Reject, msg=raw[:20]):
+                cc.loads(raw)
+
+    def test_digest_checked_before_decoding(self):
+        self.run_p.write_bytes(b"\xff not utf-8")
+        with self.assertRaises(cc.Reject) as cm:
+            cc.check("reserve", self.store / "approval.json", self.run_p, self.ledger, self.snapshot, self.repo,
+                     trusted_uid=UID, now=NOW, expect_run_sha256="0" * 64)
+        self.assertIn("expected (reviewed) packet digest", str(cm.exception))
+
     def test_verify_ledger_cli(self):
         self.reserve()
         self.assertEqual(cc.main(["verify-ledger", "--budget", str(self.ledger)]), 0)
@@ -516,6 +536,70 @@ def documented_locked_append() -> str:
     body = doc.split("LOCKED_APPEND='", 1)[1].split("'\n", 1)[0]
     assert body.count("sudo /usr/bin/tee") == 1 and "sudo" not in body.replace("sudo /usr/bin/tee", "")
     return body.replace("sudo /usr/bin/tee", "/usr/bin/tee")
+
+
+def documented_seal_gates() -> str:
+    """The seal lines of PROTECTED_OPS §3(b) from the first type gate to the final publish, with
+    `sudo ` removed, `-user root` mapped to the test user, and the chown line dropped (the only
+    substitutions), for an unprivileged fixture."""
+    doc = (ROOT / "docs" / "PROTECTED_OPS.md").read_text()
+    start = doc.index('BAD=$(sudo /usr/bin/find "$R/src" ! -type f')
+    end = doc.index('sudo /usr/bin/chmod 00755 "$R"')
+    body = [ln for ln in doc[start:end].splitlines() if "chown" not in ln]
+    text = "\n".join(body) + '\n/usr/bin/chmod 00755 "$R"\n'
+    return text.replace("sudo ", "").replace("-user root", "-user " + pwd_name())
+
+
+def pwd_name():
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+class Seal(unittest.TestCase):
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.R = Path(self._td.name) / "R001"
+        self.R.mkdir(mode=0o700)
+        (self.R / "src" / "pkg").mkdir(parents=True)
+        (self.R / "src" / "pkg" / "a.py").write_text("x\n")
+        (self.R / "src" / "run.sh").write_text("#!/bin/sh\n")
+        self.body = documented_seal_gates()
+
+    def tearDown(self):
+        subprocess.run(["/usr/bin/chmod", "-R", "u+rwx", self._td.name])
+        self._td.cleanup()
+
+    def seal(self):
+        return subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", 'R=$1\n' + self.body, "_", str(self.R)],
+                              capture_output=True, env={"PATH": "/usr/bin:/bin"})
+
+    def test_normalizes_special_bits_including_root_and_publishes(self):
+        os.chmod(self.R / "src", 0o2775)
+        os.chmod(self.R / "src" / "pkg", 0o2777)
+        os.chmod(self.R / "src" / "run.sh", 0o4775)
+        os.chmod(self.R / "src" / "pkg" / "a.py", 0o666)
+        r = self.seal()
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        modes = {p: os.stat(self.R / p).st_mode & 0o7777 for p in ("", "src", "src/pkg", "src/run.sh", "src/pkg/a.py")}
+        self.assertEqual(modes, {"": 0o755, "src": 0o755, "src/pkg": 0o755, "src/run.sh": 0o755, "src/pkg/a.py": 0o644})
+        cc.snapshot_files(self.R / "src", os.getuid())  # the checker accepts the result
+
+    def test_symlink_or_fifo_stops_before_publish(self):
+        for make in (lambda: os.symlink("a.py", self.R / "src" / "pkg" / "l"),
+                     lambda: os.mkfifo(self.R / "src" / "pkg" / "p")):
+            make()
+            r = self.seal()
+            self.assertNotEqual(r.returncode, 0)
+            self.assertEqual(os.stat(self.R).st_mode & 0o777, 0o700)  # still private
+            for n in ("l", "p"):
+                if os.path.lexists(self.R / "src" / "pkg" / n):
+                    os.unlink(self.R / "src" / "pkg" / n)
+
+    def test_failed_inspection_stops_before_publish(self):
+        subprocess.run(["/bin/rm", "-rf", str(self.R / "src")], check=True)  # find fails: no such directory
+        r = self.seal()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(os.stat(self.R).st_mode & 0o777, 0o700)
 
 
 class FGate2c(Gate):

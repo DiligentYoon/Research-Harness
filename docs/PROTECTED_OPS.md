@@ -74,11 +74,16 @@ P=toy; RUN=R001; V=approval-1.json; REPO="$HOME/Repos/AISL-RL"   # the research 
 [[ "$P" =~ ^[a-z0-9][a-z0-9_-]*$ && "$RUN" =~ ^R[0-9]{3,}$ ]]
 T=/usr/local/lib/research-harness; PY="/usr/bin/python3 -I -S -B"; A=/var/lib/research-approvals/$P
 PACKET="$REPO/experiments/runs/$RUN.json"
-RUN_SHA=""   # paste from the lead's report: packet sha256 (the checker refuses other bytes)
+# from the lead's report, which names the ACCEPTED task (check its acceptance record id in the report)
+TASK=""      # paste: task id, e.g. T201
+RUN_SHA=""   # paste: packet sha256 (the checker refuses any other bytes)
 COMMIT=""    # paste: snapshot_commit
 TREE=""      # paste: snapshot_tree
-[[ "$RUN_SHA" =~ ^[0-9a-f]{64}$ && "$COMMIT" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]]
+[[ "$TASK" =~ ^T[0-9]{3,}$ && "$RUN_SHA" =~ ^[0-9a-f]{64}$ && "$COMMIT" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]]
 [ "$(/usr/bin/git -C "$REPO" rev-parse "$COMMIT^{tree}")" = "$TREE" ]
+# the packet itself names the same task, commit and tree (its bytes are later pinned by RUN_SHA)
+echo "$RUN_SHA  $PACKET" | sha256sum -c -
+[ "$($PY -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["task_id"], r["snapshot_commit"], r["snapshot_tree"])' "$PACKET")" = "$TASK $COMMIT $TREE" ]
 
 # (a) export as the user: fresh directory, verified git blobs, regular files only
 STAGE=$(mktemp -d)   # mode 0700, owned by you
@@ -92,12 +97,17 @@ R="/var/lib/research-runs/$P/$RUN"
 sudo /usr/bin/install -d -o root -g root -m 0755 "/var/lib/research-runs/$P"
 sudo /usr/bin/mkdir -m 0700 "$R"                                        # root-only; fails if the RUN was sealed before
 sudo /usr/bin/cp -r --no-dereference --preserve=mode "$STAGE/src" "$R/src"
-[ -z "$(sudo /usr/bin/find "$R/src" ! -type f ! -type d -print -quit)" ]   # only regular files and dirs
+BAD=$(sudo /usr/bin/find "$R/src" ! -type f ! -type d -print -quit)     # a failed find stops the block here
+[ -z "$BAD" ]                                                           # only regular files and dirs
 sudo /usr/bin/chown -R root:root "$R/src"
-sudo /usr/bin/find "$R/src" -type d -exec /usr/bin/chmod 0755 {} +
-sudo /usr/bin/find "$R/src" -type f -perm -u=x -exec /usr/bin/chmod 0755 {} +
-sudo /usr/bin/find "$R/src" -type f ! -perm -u=x -exec /usr/bin/chmod 0644 {} +
-sudo /usr/bin/chmod 0755 "$R"                                           # publish: root-owned, read-only, exact modes
+# five-digit modes: GNU chmod keeps a directory's setgid bit for "0755" but clears it for "00755"
+sudo /usr/bin/find "$R/src" -type d -exec /usr/bin/chmod 00755 {} +
+sudo /usr/bin/find "$R/src" -type f -perm -u=x -exec /usr/bin/chmod 00755 {} +
+sudo /usr/bin/find "$R/src" -type f ! -perm -u=x -exec /usr/bin/chmod 00644 {} +
+# verify before publishing: nothing but root-owned files/dirs, no special bits, no group/other write
+BAD=$(sudo /usr/bin/find "$R/src" \( \( ! -type f ! -type d \) -o ! -user root -o -perm /7022 \) -print -quit)
+[ -z "$BAD" ]
+sudo /usr/bin/chmod 00755 "$R"                                          # publish: root-owned, read-only, exact modes
 rm -rf "$STAGE"
 SNAP="$R/src"
 ARGS=(--approval "$A/$V" --run "$PACKET" --budget "$A/budget.jsonl" --snapshot "$SNAP" --repo "$REPO"
