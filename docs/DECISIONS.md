@@ -461,3 +461,10 @@ The researcher rejected strict sealing of the submodule (rev 2, reviewed in `doc
   - The project `AGENTS.md` section gains the protected-run entry, AISL-RL ownership and timing rules.
   - Results: adapter tests 12/12. Version guard passes for `risk_flow` and `isaaclab` with `--isaaclab-repo ~/Repos/IsaacLab`; it refuses a wrong env (base: Isaac Lab not installed).
 - **Patch:** lead store `proposals/risk-flow-control-phase5-items3-4-5.patch` (sha256 `25e7bbac…cbe7`), 11 files. `git apply --check` passes on the original working tree. It does not touch the uncommitted `train.py` change. Not applied.
+
+### D-029 — Phase 5 closed (2026-12-15)
+- **Decision (human):** S003 G1-loco is sufficient for the Phase 5 integration check. G1-fall's rollout failure and P03 belong to research tasks still under development. All five items are recorded as done, with evidence in `docs/PROGRESS.md`, "Phase 5 complete".
+- **Effect:**
+  - Harness development stops. The protected tools stay at `4f0e9614…`/`fb62778c…`/`32a815d1…`.
+  - The usage guide `docs/USAGE.md` covers how to use what exists.
+  - The next phase (Implementation Workflow design) needs its own approval.

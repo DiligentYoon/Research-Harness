@@ -145,3 +145,28 @@ Findings during implementation:
 - **Unverified:** Isaac Sim startup through the entry, and the effective 100 Hz step (human-run GPU smoke).
 - **Stage B (time-dependent parameters, observation dimensions, checkpoints):** not started.
 
+
+## 2026-12-15: Phase 5 complete (D-029)
+
+| # | Item | Result | Evidence |
+|---|---|---|---|
+| 1 | Editable install | DONE | `sealed_entry.py` (Gate 1 incremental GO, Gate 2 installed); S003 G1-loco: `tasks` from the snapshot, the original `src` dropped |
+| 2 | Git submodule | DONE | checker gitlink handling; installed `export` and dependency check on the real repo (AISL-RL `19f6cf2`, clean); refusal tests (mismatch, dirty, pin change, other copy) |
+| 3 | `.gitignore` | DONE | only the harness Markdown is whitelisted; `check-ignore` on the original repo |
+| 4 | Control timing | DONE (100 Hz verified at runtime for P01 and P02) | G1 P01/P02/P03 cfg 0.002/5; S003 timing for G1-loco and G1-fall: step_dt 0.01; P03 static only |
+| 5 | Adapter binding | DONE | committed in Risk-Flow-Control `b7d50cd`; adapter tests 12/12; version guard ok |
+
+- **Regression:** 161/161 harness tests; adapter 12/12; toy ledger replay ok with the installed checker.
+- **Reviews:** Codex T025–T031. The final diff review T031 reported no BLOCKING/MAJOR; human Gate 1 GO.
+- **S003 (human-run):**
+  - G1-loco PASS on every criterion.
+  - G1-fall: timing and imports met; the rollout FAILED in the smoke script (P01 wrapper vs P02's 5-value reset). The human accepted it as a research-task item.
+- **Usage guide:** `docs/USAGE.md`.
+- **Research tasks carried out of the harness (owner: researcher):**
+  1. P02/P03 under the new 100 Hz timing, decided per parameter: γ (0.999→0.9995, 0.99→0.99499 to keep the horizon), GAE λ, the time compensator, rollout length (24 steps = 0.24 s), the reward and action-rate weights, the contact-history window, and `continuing_target_thr` (10 steps = 0.10 s). Source: `docs/study/codex-T025-timing.md`.
+  2. Observation-dimension mismatch: P02 G1-fall obs 53 vs P01 G1-loco 546 at runtime (T025 cfg reading: 264/282). The P01 checkpoint cannot be loaded into P02 as is.
+  3. Retrain the P02/P03 (and R1) policies and predictors, and re-collect the P02 predictor and P03 reset datasets. The old 50 Hz checkpoints and datasets are not reusable; the G1 P01 checkpoint remains valid.
+  4. P03 G1-safe runtime check once its dataset exists (`dataset_path: ""` today); the P02 rollout through `SafetyEnvWrapper`.
+  5. The reward tensor shape `[4, 1]` for 2 envs in G1-loco: confirm the reward/termination interface in the adapter.
+  6. The uncommitted `p01 .../train.py` change in the original repo is the researcher's.
+- **Harness development is closed.** Next: Implementation Workflow design (separate approval).
