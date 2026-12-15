@@ -41,6 +41,7 @@ The human researcher approved the overall architecture direction and authorized 
 | D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
 | D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
 | D-019 | Accepted (lead, after Codex T009) | File-channel v1 scope: engineering tasks only; worker commits; blob-verified materialization; fail-closed staleness. |
+| D-023 | Accepted (human, 2026-12-15) | Step 3.10 closed. Findings dispositioned: `.md` ignore handled in Phase 5; the editable-install sealing gap must be resolved before any real experiment; the p01 vs p02/p03 control-rate difference is a research-code consistency item. Original repos not modified. |
 | D-022 | Accepted (human, 2026-12-15) | v1.0 feature freeze. Step 3.9 is out of the release criteria (skills stay inactive). Phase 4 is scoped to small comparison tasks and a minimal GPU smoke test. |
 | D-020 | Accepted (human, 2026-12-15) | Communication policy: Korean for all human-facing communication; English allowed between agents and in code, docs, contracts, and commits. |
 | D-021 | Accepted (human, 2026-12-15) | CLI status lines: native Codex `tui.status_line` items; a Claude Code `statusLine` script using only fields Claude Code provides. |
@@ -311,4 +312,12 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
   - comparison on small representative tasks with identical inputs and budget;
   - GPU limited to an Isaac Lab 2.3.2 headless-step and checkpoint-reload smoke test, run by the human after separate approval.
 - **Unverified items stay labelled unverified** in `evals/RESULTS.md`.
+
+### D-023 Step 3.10 closure and finding dispositions (human, 2026-12-15)
+- Step 3.10 is complete within the approved scope (`evals/step-3.10-scratch-clone.md`).
+- **`.gitignore` `**/*.md` in Risk-Flow-Control:** handled in Phase 5 by un-ignoring only the harness files needed (AGENTS.md, research/, experiments/ records).
+- **Editable-install sealing gap** (the `risk_flow` env imports the live original checkout): **must be resolved before any real research experiment.** It is a precondition for Phase 5 runs, not for v1.0 harness release.
+- **Control-rate difference** (G1 p01 at 100 Hz vs p02/p03 at 50 Hz): recorded as a separate research-code consistency review item for the researcher.
+- Risk-Flow-Control and AISL-RL are not modified now.
+- **Phase 4 work allowed now:** blocking fixtures and comparison preparation that need no human approval. Checks that depend on gates 1–2 wait for them.
 
