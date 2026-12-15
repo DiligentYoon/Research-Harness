@@ -27,7 +27,7 @@ Package commit: `f6176f0237d726ea68a015c8fbf993dc6b9b7e32` (2026-12-15). All fiv
 - **Status: gate 1 APPROVED by the human on 2026-12-15 (D-024)** for exactly the digests above. Gate 2 (human-run install, PROTECTED_OPS §1) may proceed with these sources only.
 
 ## Stage A incremental review package (D-027 rev 3; awaiting human source review)
-- **Archive:** `~/.research-harness/review/stageA-a4ce57c.tar`, SHA-256 `e91b70aa06286d7b6747597ea912fef7eb3f666af9cbf0d53040cef0218c30bb` (26 entries). Start with its `INDEX.md`. It contains:
+- **Final archive:** `~/.research-harness/review/stageA-final.tar`, SHA-256 `2cc3e6a5c7b6474a367c9aae649b9b61730cbac88fdb51691d14ecc8d10baa6d` (27 entries). It adds Codex T031 (final diff review: YES, no BLOCKING/MAJOR) to the earlier `stageA-a4ce57c.tar`; the tools are identical. Start with its `INDEX.md`. It contains:
   - the full new sources and the installed v1.0 sources;
   - the diffs versus `f6176f0`;
   - the tests and the run log (161/161 OK);
