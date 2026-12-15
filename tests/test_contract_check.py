@@ -399,14 +399,19 @@ class FGate2a(Gate):
     def test_cli_refuses_user_owned_store(self):
         code = cc.main(["check", "--phase", "reserve", "--approval", str(self.store / "approval.json"), "--run",
                         str(self.run_p), "--budget", str(self.ledger), "--snapshot", str(self.snapshot),
-                        "--repo", str(self.repo), "--expect-run-sha256", sha(self.run_p.read_bytes())])
+                        "--repo", str(self.repo), "--expect-run-sha256", sha(self.run_p.read_bytes()),
+                        "--expect-task", "T201", "--expect-commit", self.commit])
         self.assertEqual(code, 1)
 
     def test_cli_requires_expected_packet_digest_and_strict_hours(self):
         base = ["check", "--phase", "consume", "--approval", "a", "--run", "r", "--budget", "b", "--snapshot", "s",
                 "--repo", "g"]
-        for extra in ([], ["--expect-run-sha256", "XYZ"], ["--expect-run-sha256", "a" * 64, "--gpu-hours", "1e-3"],
-                      ["--expect-run-sha256", "a" * 64, "--gpu-hours", "0.0001"]):
+        ok = ["--expect-task", "T201", "--expect-commit", "c" * 40]
+        for extra in ([], ["--expect-run-sha256", "XYZ"] + ok, ["--expect-run-sha256", "a" * 64, "--gpu-hours", "1e-3"] + ok,
+                      ["--expect-run-sha256", "a" * 64, "--gpu-hours", "0.0001"] + ok,
+                      ["--expect-run-sha256", "a" * 64],  # task and commit are required
+                      ["--expect-run-sha256", "a" * 64, "--expect-task", "201", "--expect-commit", "c" * 40],
+                      ["--expect-run-sha256", "a" * 64, "--expect-task", "T201", "--expect-commit", "HEAD"]):
             with self.assertRaises(SystemExit):
                 cc.main(base + extra)
 
@@ -461,6 +466,25 @@ class FGate2a(Gate):
         for raw in ('{"h": 1e9999999999999999999999}', '{"h": 1.5e-9999999999999999999999}', '{"h": ' + "9" * 5000 + '}'):
             with self.assertRaises(cc.Reject, msg=raw[:20]):
                 cc.loads(raw)
+
+    def test_task_and_commit_bound_from_the_same_bytes(self):
+        def run(**kw):
+            return cc.check("reserve", self.store / "approval.json", self.run_p, self.ledger, self.snapshot, self.repo,
+                            trusted_uid=UID, now=NOW, expect_run_sha256=sha(self.run_p.read_bytes()), **kw)
+        run(expect_task="T201", expect_commit=self.commit)
+        with self.assertRaises(cc.Reject) as cm:
+            run(expect_task="T999", expect_commit=self.commit)
+        self.assertIn("task_id differs", str(cm.exception))
+        # a different commit object with the SAME tree: tree checks pass, the commit binding must not
+        tree = sh(self.repo, "rev-parse", f"{self.commit}^{{tree}}")
+        twin = subprocess.run(["/usr/bin/git", "-C", str(self.repo), "commit-tree", tree, "-m", "twin"], check=True,
+                              capture_output=True, env=GITENV).stdout.decode().strip()
+        self.assertNotEqual(twin, self.commit)
+        self.write_run(snapshot_commit=twin)
+        run(expect_task="T201", expect_commit=twin)  # consistent twin packet passes on its own terms
+        with self.assertRaises(cc.Reject) as cm:
+            run(expect_task="T201", expect_commit=self.commit)
+        self.assertIn("snapshot_commit differs", str(cm.exception))
 
     def test_digest_checked_before_decoding(self):
         self.run_p.write_bytes(b"\xff not utf-8")
@@ -542,12 +566,14 @@ def documented_seal_gates() -> str:
     """The seal lines of PROTECTED_OPS §3(b) from the first type gate to the final publish, with
     `sudo ` removed, `-user root` mapped to the test user, and the chown line dropped (the only
     substitutions), for an unprivileged fixture."""
+    # stable boundaries outside the commands under test: after the cp line, up to the stage removal
     doc = (ROOT / "docs" / "PROTECTED_OPS.md").read_text()
-    start = doc.index('BAD=$(sudo /usr/bin/find "$R/src" ! -type f')
-    end = doc.index('sudo /usr/bin/chmod 00755 "$R"')
-    body = [ln for ln in doc[start:end].splitlines() if "chown" not in ln]
-    text = "\n".join(body) + '\n/usr/bin/chmod 00755 "$R"\n'
-    return text.replace("sudo ", "").replace("-user root", "-user " + pwd_name())
+    lines = doc.splitlines()
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("sudo /usr/bin/cp -r ")) + 1
+    end = next(i for i, ln in enumerate(lines) if i > start and ln.startswith('rm -rf "$STAGE"'))
+    body = [ln for ln in lines[start:end] if not ln.startswith("sudo /usr/bin/chown ")]
+    assert body[-1].startswith('sudo /usr/bin/chmod 00755 "$R"')  # the complete publish line is included
+    return "\n".join(body).replace("sudo ", "").replace("-user root", "-user " + pwd_name()) + "\n"
 
 
 def pwd_name():
@@ -569,9 +595,15 @@ class Seal(unittest.TestCase):
         subprocess.run(["/usr/bin/chmod", "-R", "u+rwx", self._td.name])
         self._td.cleanup()
 
-    def seal(self):
-        return subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", 'R=$1\n' + self.body, "_", str(self.R)],
+    def seal(self, body=None):
+        return subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", 'R=$1\n' + (body or self.body), "_", str(self.R)],
                               capture_output=True, env={"PATH": "/usr/bin:/bin"})
+
+    def fake(self, name, script):
+        f = Path(self._td.name) / name
+        f.write_text("#!/bin/sh\n" + script + "\n")
+        os.chmod(f, 0o755)
+        return str(f)
 
     def test_normalizes_special_bits_including_root_and_publishes(self):
         os.chmod(self.R / "src", 0o2775)
@@ -595,10 +627,22 @@ class Seal(unittest.TestCase):
                 if os.path.lexists(self.R / "src" / "pkg" / n):
                     os.unlink(self.R / "src" / "pkg" / n)
 
-    def test_failed_inspection_stops_before_publish(self):
-        subprocess.run(["/bin/rm", "-rf", str(self.R / "src")], check=True)  # find fails: no such directory
-        r = self.seal()
+    def test_failed_first_inspection_stops_the_block_there(self):
+        # only the FIRST find fails (no output, exit 7); every later command would succeed
+        os.chmod(self.R / "src" / "pkg" / "a.py", 0o666)
+        body = self.body.replace("/usr/bin/find", self.fake("find-fails", "exit 7"), 1)
+        r = self.seal(body)
+        self.assertEqual(r.returncode, 7, r.stderr.decode())
+        self.assertEqual(os.stat(self.R / "src" / "pkg" / "a.py").st_mode & 0o777, 0o666)  # later chmods never ran
+        self.assertEqual(os.stat(self.R).st_mode & 0o777, 0o700)
+
+    def test_final_verification_gate_stops_publish(self):
+        # the LAST find (verification) reports an offending entry; normalization has already run
+        i = self.body.rindex("/usr/bin/find")
+        body = self.body[:i] + self.fake("find-reports", 'echo "$2"') + self.body[i + len("/usr/bin/find"):]
+        r = self.seal(body)
         self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(os.stat(self.R / "src" / "pkg" / "a.py").st_mode & 0o777, 0o644)
         self.assertEqual(os.stat(self.R).st_mode & 0o777, 0o700)
 
 
@@ -614,7 +658,8 @@ class FGate2c(Gate):
         # same outer invocation as PROTECTED_OPS: flock, env -i PATH=/usr/bin:/bin, bash -euo pipefail -c BODY
         args = ["--approval", str(self.store / "approval.json"), "--run", str(run_p), "--budget", str(self.ledger),
                 "--snapshot", str(self.snapshot), "--repo", str(self.repo),
-                "--expect-run-sha256", sha(run_p.read_bytes())]
+                "--expect-run-sha256", sha(run_p.read_bytes()), "--expect-task", "T201",
+                "--expect-commit", self.commit]
         return subprocess.Popen(["/usr/bin/flock", str(self.ledger), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin",
                                  "/bin/bash", "-euo", "pipefail", "-c", self.body,
                                  "_", str(tdir or self.tdir), str(self.ledger), *phase, *args],
@@ -674,7 +719,8 @@ class Launch(Gate):
     def args(self, runs_root):
         return ["--approval", str(self.store / "approval.json"), "--run", str(self.run_p), "--budget",
                 str(self.ledger), "--snapshot", str(self.snapshot), "--repo", str(self.repo),
-                "--runs-root", str(runs_root), "--expect-run-sha256", sha(self.run_p.read_bytes())]
+                "--runs-root", str(runs_root), "--expect-run-sha256", sha(self.run_p.read_bytes()),
+                "--expect-task", "T201", "--expect-commit", self.commit]
 
     def launch(self, runs_root, env=None):
         return subprocess.run(["/usr/bin/python3", "-ISB", "-c", RUNNER.format(mod="research_launch"),
@@ -703,7 +749,8 @@ class Launch(Gate):
         ns = rl.argparse.Namespace(approval=str(self.store / "approval.json"), run=str(self.run_p),
                                    budget=str(self.ledger), snapshot=str(self.snapshot), repo=str(self.repo),
                                    runs_root=str(self.td / "out"),
-                                   expect_run_sha256=sha(self.run_p.read_bytes()))
+                                   expect_run_sha256=sha(self.run_p.read_bytes()), expect_task="T201",
+                                   expect_commit=self.commit)
         _, _, run_dir, dfd = rl.prepare(ns, UID)
         try:
             moved = run_dir.with_name("moved")
@@ -731,7 +778,8 @@ class Launch(Gate):
             ns = rl.argparse.Namespace(approval=str(self.store / "approval.json"), run=str(self.run_p),
                                        budget=str(self.ledger), snapshot=str(self.snapshot), repo=str(self.repo),
                                        runs_root=str(self.td / "out"),
-                                   expect_run_sha256=sha(self.run_p.read_bytes()))
+                                   expect_run_sha256=sha(self.run_p.read_bytes()), expect_task="T201",
+                                   expect_commit=self.commit)
             argv, _, _, dfd = rl.prepare(ns, UID)
             os.close(dfd)
         finally:

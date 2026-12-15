@@ -4,7 +4,7 @@
 Run ONLY by the human, as the ordinary user (D-012, D-016):
   /usr/bin/python3 -I -S -B research_launch.py --approval A.json --run RUN.json \\
       --budget budget.jsonl --snapshot /var/lib/research-runs/<P>/<RUN>/src --repo GITREPO \\
-      --expect-run-sha256 HEX [--runs-root ~/research-runs]
+      --expect-run-sha256 HEX --expect-task T### --expect-commit SHA [--runs-root ~/research-runs]
 
 1. contract_check phase=launch. The packet is read ONCE; the validated spec is what runs.
 2. Create <runs-root>/<project>/<RUN> exclusively (the user-level launch claim; becomes the cwd).
@@ -53,7 +53,8 @@ def resolve(argv: list[str], template: list[str], snapshot: str, run_dir: str) -
 
 def prepare(ns, trusted_uid: int):
     spec = cc.check("launch", Path(ns.approval), Path(ns.run), Path(ns.budget), Path(ns.snapshot),
-                    Path(ns.repo), trusted_uid=trusted_uid, expect_run_sha256=ns.expect_run_sha256)
+                    Path(ns.repo), trusted_uid=trusted_uid, expect_run_sha256=ns.expect_run_sha256,
+                    expect_task=ns.expect_task, expect_commit=ns.expect_commit)
     run = spec["run"]  # validated values only; the packet file is never re-read
     snapshot = spec["snapshot"]
     root = Path(os.path.abspath(os.path.expanduser(ns.runs_root)))
@@ -107,6 +108,8 @@ def main(argv=None, trusted_uid: int = 0) -> int:
     for k in ("--approval", "--run", "--budget", "--snapshot", "--repo"):
         ap.add_argument(k, required=True)
     ap.add_argument("--expect-run-sha256", required=True, type=cc.sha_arg)
+    ap.add_argument("--expect-task", required=True, type=cc.task_arg)
+    ap.add_argument("--expect-commit", required=True, type=cc.commit_arg)
     ap.add_argument("--runs-root", default="~/research-runs")
     ns = ap.parse_args(argv)
     try:
@@ -114,10 +117,10 @@ def main(argv=None, trusted_uid: int = 0) -> int:
     except (cc.Reject, OSError, UnicodeDecodeError, ArithmeticError, ValueError) as e:
         print(f"research-launch: REFUSED: {e}", file=sys.stderr)
         return 1
-    print(f"research-launch: {run_dir.name} pid {os.getpid()} cwd {run_dir}", file=sys.stderr)
-    sys.stderr.flush()
-    try:
+    try:  # the fd is owned from here on; every later step is inside this cleanup scope
         try:
+            print(f"research-launch: {run_dir.name} pid {os.getpid()} cwd {run_dir}", file=sys.stderr)
+            sys.stderr.flush()
             os.fchdir(dfd)
             os.execve(cmd[0], cmd, env)
         except OSError as e:

@@ -81,9 +81,8 @@ COMMIT=""    # paste: snapshot_commit
 TREE=""      # paste: snapshot_tree
 [[ "$TASK" =~ ^T[0-9]{3,}$ && "$RUN_SHA" =~ ^[0-9a-f]{64}$ && "$COMMIT" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]]
 [ "$(/usr/bin/git -C "$REPO" rev-parse "$COMMIT^{tree}")" = "$TREE" ]
-# the packet itself names the same task, commit and tree (its bytes are later pinned by RUN_SHA)
-echo "$RUN_SHA  $PACKET" | sha256sum -c -
-[ "$($PY -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["task_id"], r["snapshot_commit"], r["snapshot_tree"])' "$PACKET")" = "$TASK $COMMIT $TREE" ]
+# The checker reads the packet ONCE and requires, from those same bytes: digest = RUN_SHA,
+# task_id = TASK, snapshot_commit = COMMIT; it also verifies that COMMIT names the sealed tree.
 
 # (a) export as the user: fresh directory, verified git blobs, regular files only
 STAGE=$(mktemp -d)   # mode 0700, owned by you
@@ -111,7 +110,7 @@ sudo /usr/bin/chmod 00755 "$R"                                          # publis
 rm -rf "$STAGE"
 SNAP="$R/src"
 ARGS=(--approval "$A/$V" --run "$PACKET" --budget "$A/budget.jsonl" --snapshot "$SNAP" --repo "$REPO"
-      --expect-run-sha256 "$RUN_SHA")
+      --expect-run-sha256 "$RUN_SHA" --expect-task "$TASK" --expect-commit "$COMMIT")
 
 # (c) reserve: check and append under one lock; any failure stops before or after the append
 # LOCKED_APPEND is a fixed program text; every variable reaches it only as a positional argument.

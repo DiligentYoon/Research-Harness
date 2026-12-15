@@ -8,8 +8,8 @@ Never run as root. Standard library only; no config files; all inputs are argume
           Materialize the commit from verified git blobs (regular files only, no links,
           no export attributes) into a new directory, for the human to seal.
   check   --phase {reserve,launch,consume,release} --approval A.json --run RUN.json --budget budget.jsonl
-          --snapshot DIR --repo GITREPO --expect-run-sha256 HEX
-          (the packet bytes read must have the digest the human reviewed)
+          --snapshot DIR --repo GITREPO --expect-run-sha256 HEX --expect-task T### --expect-commit SHA
+          (the packet bytes read must have the reviewed digest and name that task and commit)
           reserve: RUN ID new, fits the budget -> prints exactly one budget/1 line
                    (appended by the human under flock; docs/PROTECTED_OPS.md).
           launch:  RUN reserved exactly once for this exact packet (run_sha256).
@@ -514,7 +514,8 @@ def check_argv(a, r):
 
 def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: Path, repo: Path,
           trusted_uid: int = 0, now: _dt.datetime | None = None, actual_hours=None,
-          expect_run_sha256: str | None = None) -> dict:
+          expect_run_sha256: str | None = None, expect_task: str | None = None,
+          expect_commit: str | None = None) -> dict:
     """Validate once from captured bytes and return the validated, immutable run spec."""
     now = now or _dt.datetime.now().astimezone()
     production = trusted_uid == 0
@@ -531,6 +532,11 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
         raise Reject("run packet bytes differ from the expected (reviewed) packet digest")
     run = loads(rbytes.decode("utf-8"))
     validate_run(run)
+    # task and commit come from the same captured bytes as the digest (two commits can share a tree)
+    if expect_task is not None and run["task_id"] != expect_task:
+        raise Reject("packet task_id differs from the expected (reported) task")
+    if expect_commit is not None and run["snapshot_commit"] != expect_commit:
+        raise Reject("packet snapshot_commit differs from the expected (reported) commit")
     store_dir = Path(os.path.abspath(approval_p)).parent
     if production and store_dir != APPROVAL_ROOT / approval["project"]:
         raise Reject("approval is not in the protected approval store for its project")
@@ -651,6 +657,18 @@ def sha_arg(s: str) -> str:
     return s
 
 
+def task_arg(s: str) -> str:
+    if not TASK_ID.fullmatch(s):
+        raise argparse.ArgumentTypeError("expected a task id like T201")
+    return s
+
+
+def commit_arg(s: str) -> str:
+    if not HEX40.fullmatch(s):
+        raise argparse.ArgumentTypeError("expected 40 lowercase hex digits")
+    return s
+
+
 def main(argv=None, trusted_uid: int = 0) -> int:
     if os.geteuid() == 0:
         print("refusing to run as root (D-016)", file=sys.stderr)
@@ -665,6 +683,8 @@ def main(argv=None, trusted_uid: int = 0) -> int:
     c.add_argument("--gpu-hours", type=hours_arg, help="actual GPU-hours (phase consume), e.g. 0.42")
     c.add_argument("--expect-run-sha256", required=True, type=sha_arg,
                    help="sha256 of the run packet as reviewed (from the lead's report)")
+    c.add_argument("--expect-task", required=True, type=task_arg, help="accepted task id from the lead's report")
+    c.add_argument("--expect-commit", required=True, type=commit_arg, help="snapshot commit from the lead's report")
     for k in ("--approval", "--run", "--budget", "--snapshot", "--repo"):
         c.add_argument(k, required=True)
     v = sub.add_parser("verify-ledger", help="replay a ledger with this version (preflight before upgrades)")
@@ -685,7 +705,8 @@ def main(argv=None, trusted_uid: int = 0) -> int:
             return 0
         out = check(ns.phase, Path(ns.approval), Path(ns.run), Path(ns.budget), Path(ns.snapshot),
                     Path(ns.repo), trusted_uid=trusted_uid, actual_hours=ns.gpu_hours,
-                    expect_run_sha256=ns.expect_run_sha256)
+                    expect_run_sha256=ns.expect_run_sha256, expect_task=ns.expect_task,
+                    expect_commit=ns.expect_commit)
     except (Reject, OSError, UnicodeDecodeError, ArithmeticError) as e:
         print(f"contract-check: REJECT: {e}", file=sys.stderr)
         return 1
