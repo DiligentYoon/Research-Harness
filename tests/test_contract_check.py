@@ -374,6 +374,8 @@ class FGate2a(Gate):
         self.write_run(reservation={"runs": 1, "gpu_hours": 0.0001})
         self.rejects("at most 3 decimals")
         self.write_run(reservation={"runs": 1, "gpu_hours": 1e-10})
+        self.rejects("at most 3 decimals")
+        self.write_run(reservation={"runs": 1, "gpu_hours": 0})
         self.rejects("at least 0.001")
         self.approval["seeds"]["eval"] = [1]
         self.write_approval()
@@ -397,8 +399,61 @@ class FGate2a(Gate):
     def test_cli_refuses_user_owned_store(self):
         code = cc.main(["check", "--phase", "reserve", "--approval", str(self.store / "approval.json"), "--run",
                         str(self.run_p), "--budget", str(self.ledger), "--snapshot", str(self.snapshot),
-                        "--repo", str(self.repo)])
+                        "--repo", str(self.repo), "--expect-run-sha256", sha(self.run_p.read_bytes())])
         self.assertEqual(code, 1)
+
+    def test_cli_requires_expected_packet_digest_and_strict_hours(self):
+        base = ["check", "--phase", "consume", "--approval", "a", "--run", "r", "--budget", "b", "--snapshot", "s",
+                "--repo", "g"]
+        for extra in ([], ["--expect-run-sha256", "XYZ"], ["--expect-run-sha256", "a" * 64, "--gpu-hours", "1e-3"],
+                      ["--expect-run-sha256", "a" * 64, "--gpu-hours", "0.0001"]):
+            with self.assertRaises(SystemExit):
+                cc.main(base + extra)
+
+    def test_packet_bytes_must_match_expected_digest(self):
+        with self.assertRaises(cc.Reject) as cm:
+            cc.check("reserve", self.store / "approval.json", self.run_p, self.ledger, self.snapshot, self.repo,
+                     trusted_uid=UID, now=NOW, expect_run_sha256="0" * 64)
+        self.assertIn("expected (reviewed) packet digest", str(cm.exception))
+        cc.check("reserve", self.store / "approval.json", self.run_p, self.ledger, self.snapshot, self.repo,
+                 trusted_uid=UID, now=NOW, expect_run_sha256=sha(self.run_p.read_bytes()))
+
+    def test_exact_decimal_units(self):
+        D = cc.decimal.Decimal
+        for bad in (0.0010000001, D("0.0010000001"), D("0.00100000000000000001"), 10 ** 401, D("1e999999"),
+                    D("-0"), True, "1"):
+            with self.assertRaises(cc.Reject, msg=repr(bad)):
+                cc.units(bad, "x")
+        with self.assertRaises(cc.Reject):
+            cc.units(1e-10, "x", allow_zero=True)
+        self.assertEqual(cc.units(D("0.001"), "x"), 1)
+        self.assertEqual(cc.units(D("0.500"), "x"), 500)
+        self.assertEqual(cc.loads('{"h": 0.00100000000000000001}')["h"], D("0.00100000000000000001"))
+        self.assertEqual([cc.hours_out(m) for m in (0, 1, 420, 1000, 999999999)], [0, 0.001, 0.42, 1, 999999.999])
+
+    def test_protected_paths_must_be_canonical(self):
+        # pathlib already folds "." and repeated "/" (the folded Path is also what is opened);
+        # ".." survives pathlib and must be refused
+        for bad in ("rel/x", "/a/../b", "//a/b", "/a/b/../c"):
+            with self.assertRaises(cc.Reject, msg=bad):
+                cc.canonical_abs(cc.Path(bad), "x")
+        with self.assertRaises(cc.Reject):
+            cc.canonical_abs("/a/./b", "x")
+        self.assertEqual(str(cc.canonical_abs(cc.Path("/var/lib/x"), "x")), "/var/lib/x")
+
+    def test_nested_git_and_special_dir_bits_rejected(self):
+        (self.snapshot / "policy" / ".git").mkdir()
+        self.rejects(".git entry")
+        os.rmdir(self.snapshot / "policy" / ".git")
+        os.chmod(self.snapshot / "policy", 0o2755)
+        self.rejects("setuid/setgid/sticky")
+        os.chmod(self.snapshot / "policy", 0o755)
+
+    def test_verify_ledger_cli(self):
+        self.reserve()
+        self.assertEqual(cc.main(["verify-ledger", "--budget", str(self.ledger)]), 0)
+        self.ledger.write_text(self.ledger.read_text().rstrip("\n"))
+        self.assertEqual(cc.main(["verify-ledger", "--budget", str(self.ledger)]), 1)
 
 
 class GitParity(Gate):
@@ -471,12 +526,37 @@ class FGate2c(Gate):
         (self.tdir / "contract_check.py").write_text(RUNNER.format(mod="contract_check") + "\n")
         self.body = documented_locked_append()
 
-    def locked(self, run_p, *phase):
+    def locked(self, run_p, *phase, tdir=None):
+        # same outer invocation as PROTECTED_OPS: flock, env -i PATH=/usr/bin:/bin, bash -euo pipefail -c BODY
         args = ["--approval", str(self.store / "approval.json"), "--run", str(run_p), "--budget", str(self.ledger),
-                "--snapshot", str(self.snapshot), "--repo", str(self.repo)]
-        return subprocess.Popen(["/usr/bin/flock", str(self.ledger), "/bin/bash", "-euo", "pipefail", "-c", self.body,
-                                 "_", str(self.tdir), str(self.ledger), *phase, *args],
-                                stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"})
+                "--snapshot", str(self.snapshot), "--repo", str(self.repo),
+                "--expect-run-sha256", sha(run_p.read_bytes())]
+        return subprocess.Popen(["/usr/bin/flock", str(self.ledger), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin",
+                                 "/bin/bash", "-euo", "pipefail", "-c", self.body,
+                                 "_", str(tdir or self.tdir), str(self.ledger), *phase, *args],
+                                stderr=subprocess.DEVNULL)
+
+    def test_guards_stop_empty_multiline_and_failing_producers(self):
+        for name, prog in (("empty", "pass"), ("multi", "print('a'); print('b')"),
+                           ("fail", "import sys; print('{}'); sys.exit(1)")):
+            d = self.td / f"fake-{name}"
+            d.mkdir()
+            (d / "contract_check.py").write_text(prog + "\n")
+            self.assertNotEqual(self.locked(self.run_p, "--phase", "reserve", tdir=d).wait(), 0, name)
+            self.assertEqual(self.ledger.read_text(), "", name)
+
+    def test_successful_release_through_documented_pipeline(self):
+        self.assertEqual(self.locked(self.run_p, "--phase", "reserve").wait(), 0)
+        self.assertEqual(self.locked(self.run_p, "--phase", "release").wait(), 0)
+        self.assertEqual([(e["kind"], e["gpu_hours"]) for e in self.lines()], [("reserve", 0.5), ("release", 0.5)])
+
+    def test_every_documented_block_passes_bash_syntax_check(self):
+        doc = (ROOT / "docs" / "PROTECTED_OPS.md").read_text()
+        blocks = [b.split("\n```", 1)[0] for b in doc.split("```bash\n")[1:]]
+        self.assertGreaterEqual(len(blocks), 5)
+        for b in blocks:
+            r = subprocess.run(["/bin/bash", "-n"], input=b.encode(), capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr.decode())
 
     def lines(self):
         return [json.loads(ln) for ln in self.ledger.read_text().splitlines() if ln]
@@ -510,7 +590,7 @@ class Launch(Gate):
     def args(self, runs_root):
         return ["--approval", str(self.store / "approval.json"), "--run", str(self.run_p), "--budget",
                 str(self.ledger), "--snapshot", str(self.snapshot), "--repo", str(self.repo),
-                "--runs-root", str(runs_root)]
+                "--runs-root", str(runs_root), "--expect-run-sha256", sha(self.run_p.read_bytes())]
 
     def launch(self, runs_root, env=None):
         return subprocess.run(["/usr/bin/python3", "-ISB", "-c", RUNNER.format(mod="research_launch"),
@@ -538,7 +618,8 @@ class Launch(Gate):
         self.reserve()
         ns = rl.argparse.Namespace(approval=str(self.store / "approval.json"), run=str(self.run_p),
                                    budget=str(self.ledger), snapshot=str(self.snapshot), repo=str(self.repo),
-                                   runs_root=str(self.td / "out"))
+                                   runs_root=str(self.td / "out"),
+                                   expect_run_sha256=sha(self.run_p.read_bytes()))
         _, _, run_dir, dfd = rl.prepare(ns, UID)
         try:
             moved = run_dir.with_name("moved")
@@ -565,7 +646,8 @@ class Launch(Gate):
         try:
             ns = rl.argparse.Namespace(approval=str(self.store / "approval.json"), run=str(self.run_p),
                                        budget=str(self.ledger), snapshot=str(self.snapshot), repo=str(self.repo),
-                                       runs_root=str(self.td / "out"))
+                                       runs_root=str(self.td / "out"),
+                                   expect_run_sha256=sha(self.run_p.read_bytes()))
             argv, _, _, dfd = rl.prepare(ns, UID)
             os.close(dfd)
         finally:

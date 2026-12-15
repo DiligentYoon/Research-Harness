@@ -4,7 +4,7 @@
 Run ONLY by the human, as the ordinary user (D-012, D-016):
   /usr/bin/python3 -I -S -B research_launch.py --approval A.json --run RUN.json \\
       --budget budget.jsonl --snapshot /var/lib/research-runs/<P>/<RUN>/src --repo GITREPO \\
-      [--runs-root ~/research-runs]
+      --expect-run-sha256 HEX [--runs-root ~/research-runs]
 
 1. contract_check phase=launch. The packet is read ONCE; the validated spec is what runs.
 2. Create <runs-root>/<project>/<RUN> exclusively (the user-level launch claim; becomes the cwd).
@@ -53,7 +53,7 @@ def resolve(argv: list[str], template: list[str], snapshot: str, run_dir: str) -
 
 def prepare(ns, trusted_uid: int):
     spec = cc.check("launch", Path(ns.approval), Path(ns.run), Path(ns.budget), Path(ns.snapshot),
-                    Path(ns.repo), trusted_uid=trusted_uid)
+                    Path(ns.repo), trusted_uid=trusted_uid, expect_run_sha256=ns.expect_run_sha256)
     run = spec["run"]  # validated values only; the packet file is never re-read
     snapshot = spec["snapshot"]
     root = Path(os.path.abspath(os.path.expanduser(ns.runs_root)))
@@ -67,8 +67,17 @@ def prepare(ns, trusted_uid: int):
         raise cc.Reject("run dir must be outside the sealed snapshot")
     os.mkdir(run_dir, 0o755)  # exclusive within this runs root: one RUN, one directory
     # Hold the directory by descriptor: the receipt and the working directory are the directory
-    # just created even if its path is renamed afterwards.
+    # opened here even if its path is renamed afterwards. (Between mkdir and this open, a
+    # same-user process could swap the directory; that interval is a documented assumption.)
     dfd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        return _finish(run, spec, snapshot, run_dir, dfd)
+    except BaseException:
+        os.close(dfd)
+        raise
+
+
+def _finish(run, spec, snapshot, run_dir, dfd):
     argv = resolve(run["argv"], spec["argv_template"], snapshot, str(run_dir))
     if not argv[0].startswith("/"):
         raise cc.Reject("resolved argv[0] must be absolute")
@@ -97,6 +106,7 @@ def main(argv=None, trusted_uid: int = 0) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for k in ("--approval", "--run", "--budget", "--snapshot", "--repo"):
         ap.add_argument(k, required=True)
+    ap.add_argument("--expect-run-sha256", required=True, type=cc.sha_arg)
     ap.add_argument("--runs-root", default="~/research-runs")
     ns = ap.parse_args(argv)
     try:
@@ -113,6 +123,7 @@ def main(argv=None, trusted_uid: int = 0) -> int:
         write_new(dfd, "launch_failed.json", {"schema": "launch/1", "state": "exec-failed",
                                                    "error": e.strerror or str(e)})
         print(f"research-launch: exec failed: {e.strerror}", file=sys.stderr)
+        os.close(dfd)
         return 127
     return 127  # not reached
 

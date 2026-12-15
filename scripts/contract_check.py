@@ -8,11 +8,14 @@ Never run as root. Standard library only; no config files; all inputs are argume
           Materialize the commit from verified git blobs (regular files only, no links,
           no export attributes) into a new directory, for the human to seal.
   check   --phase {reserve,launch,consume,release} --approval A.json --run RUN.json --budget budget.jsonl
-          --snapshot DIR --repo GITREPO
+          --snapshot DIR --repo GITREPO --expect-run-sha256 HEX
+          (the packet bytes read must have the digest the human reviewed)
           reserve: RUN ID new, fits the budget -> prints exactly one budget/1 line
                    (appended by the human under flock; docs/PROTECTED_OPS.md).
           launch:  RUN reserved exactly once for this exact packet (run_sha256).
           consume / release (+ --gpu-hours for consume): prints the finalizing line.
+  verify-ledger --budget budget.jsonl
+          replay an existing ledger with this version (run before upgrading the tool).
 Exit: 0 pass; 1 rejected (reason on stderr); 2 usage error.
 
 Trusted mode (the CLI; trusted uid 0): approval and ledger live in
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import decimal
 import hashlib
 import json
 import math
@@ -77,7 +81,9 @@ def _const(name):
 
 def loads(text: str):
     try:
-        return json.loads(text, object_pairs_hook=_pairs, parse_constant=_const)
+        # Non-integer numbers are parsed as exact decimals from their original tokens (no binary
+        # rounding before the milli-hour grid check).
+        return json.loads(text, object_pairs_hook=_pairs, parse_constant=_const, parse_float=decimal.Decimal)
     except json.JSONDecodeError as e:
         raise Reject(f"invalid JSON: {e}") from None
 
@@ -91,22 +97,50 @@ def is_int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
-def is_num(x):
-    return (is_int(x) or isinstance(x, float)) and math.isfinite(x)
+GRID = decimal.Decimal("0.001")
 
 
 def units(x, what, allow_zero=False) -> int:
-    """The single conversion from a gpu_hours number to integer milli-hours. The value must lie
-    on the milli-hour grid (at most 3 decimals) and be bounded; it is at least one unit unless
-    allow_zero (actual usage may be zero). Used for caps, reservations, finalization and replay."""
-    if not is_num(x) or x < 0 or x > MAX_HOURS:
-        raise Reject(f"{what}: gpu_hours must be a number in [0, {MAX_HOURS}]")
-    m = int(round(x * MILLI))
-    if abs(m - x * MILLI) > 1e-6:
+    """The single conversion from a gpu_hours number to integer milli-hours, done in exact decimal
+    arithmetic. Type and bounds are checked before any scaling; the value must lie exactly on the
+    milli-hour grid; it is at least one unit unless allow_zero (actual usage may be zero). Used for
+    caps, reservations, finalization and ledger replay. JSON numbers arrive as int or Decimal;
+    float is accepted only from in-process callers and converted from its shortest repr."""
+    if isinstance(x, bool) or not isinstance(x, (int, float, decimal.Decimal)):
+        raise Reject(f"{what}: gpu_hours must be a number")
+    if isinstance(x, int):
+        if not 0 <= x <= MAX_HOURS:
+            raise Reject(f"{what}: gpu_hours must be in [0, {MAX_HOURS}]")
+        d = decimal.Decimal(x)
+    else:
+        if isinstance(x, float):
+            if not math.isfinite(x):
+                raise Reject(f"{what}: gpu_hours must be finite")
+            x = decimal.Decimal(repr(x))
+        if not x.is_finite() or not 0 <= x <= MAX_HOURS:
+            raise Reject(f"{what}: gpu_hours must be in [0, {MAX_HOURS}]")
+        d = x
+    q = d.quantize(GRID)  # bounded above, so no context overflow
+    if q != d:
         raise Reject(f"{what}: gpu_hours must have at most 3 decimals")
+    m = int(q * 1000)
     if m < (0 if allow_zero else 1):
         raise Reject(f"{what}: gpu_hours must be at least 0.001")
     return m
+
+
+def hours_out(m: int):
+    """JSON value for m milli-hours (exact: m/1000 has a short float repr for m <= 1e9)."""
+    return m // 1000 if m % 1000 == 0 else m / 1000
+
+
+def canonical_abs(p: Path, what: str) -> Path:
+    """Protected paths must be spelled absolute and normalized, so that the path inspected is the
+    path opened (no '..' through a symbolic component)."""
+    s = str(p)
+    if not os.path.isabs(s) or os.path.normpath(s) != s or s.startswith("//"):
+        raise Reject(f"{what}: path must be absolute and normalized: {s!r}")
+    return Path(s)
 
 
 def relpath(s, what="path") -> str:
@@ -314,14 +348,14 @@ def snapshot_files(root: Path, trusted_uid: int | None) -> dict[str, tuple[str, 
                 raise Reject(f"symlink in snapshot: {rel}")
             if trusted_uid is not None and (st.st_uid != trusted_uid or st.st_mode & 0o022):
                 raise Reject(f"snapshot entry not sealed (owner/mode): {rel}")
+            if st.st_mode & 0o7000:
+                raise Reject(f"setuid/setgid/sticky bit in snapshot: {rel}")
+            if ".git" in rel.split("/"):
+                raise Reject(f"snapshot contains a .git entry: {rel}")
             if stat.S_ISDIR(st.st_mode):
-                if rel.split("/")[0] == ".git":
-                    raise Reject("snapshot contains .git")
                 continue
             if not stat.S_ISREG(st.st_mode):
                 raise Reject(f"non-regular file in snapshot: {rel}")
-            if st.st_mode & 0o7000:
-                raise Reject(f"setuid/setgid/sticky bit in snapshot: {rel}")
             mode = "100755" if st.st_mode & 0o100 else "100644"
             out[rel] = (mode, _blob_id(read_plain(Path(full), rel)))
     return out
@@ -474,10 +508,15 @@ def check_argv(a, r):
 
 
 def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: Path, repo: Path,
-          trusted_uid: int = 0, now: _dt.datetime | None = None, actual_hours=None) -> dict:
+          trusted_uid: int = 0, now: _dt.datetime | None = None, actual_hours=None,
+          expect_run_sha256: str | None = None) -> dict:
     """Validate once from captured bytes and return the validated, immutable run spec."""
     now = now or _dt.datetime.now().astimezone()
     production = trusted_uid == 0
+    if production:
+        approval_p = canonical_abs(approval_p, "approval")
+        budget_p = canonical_abs(budget_p, "budget ledger")
+        snapshot = canonical_abs(snapshot, "snapshot")
     abytes = read_trusted(approval_p, trusted_uid, APPROVAL_ROOT if production else None, "approval")
     approval = loads(abytes.decode("utf-8"))
     validate_approval(approval)
@@ -485,6 +524,8 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
     run = loads(rbytes.decode("utf-8"))
     validate_run(run)
     a_sha, r_sha = hashlib.sha256(abytes).hexdigest(), hashlib.sha256(rbytes).hexdigest()
+    if expect_run_sha256 is not None and r_sha != expect_run_sha256:
+        raise Reject("run packet bytes differ from the expected (reviewed) packet digest")
     store_dir = Path(os.path.abspath(approval_p)).parent
     if production and store_dir != APPROVAL_ROOT / approval["project"]:
         raise Reject("approval is not in the protected approval store for its project")
@@ -563,7 +604,7 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
         if used_runs + 1 > cap_runs or used_mh + res_units > cap_mh:
             raise Reject("budget exhausted")
         line = {"schema": "budget/1", "kind": "reserve", "run_id": run["run_id"], "approval_sha256": a_sha,
-                "run_sha256": r_sha, "runs": 1, "gpu_hours": res["gpu_hours"],
+                "run_sha256": r_sha, "runs": 1, "gpu_hours": hours_out(res_units),
                 "at": now.isoformat(timespec="seconds")}
         out = json.dumps(line, separators=(",", ":"))
         parse_ledger(ledger_text + out + "\n")
@@ -580,18 +621,29 @@ def check(phase: str, approval_p: Path, run_p: Path, budget_p: Path, snapshot: P
         if phase == "release":
             if actual_hours is not None:
                 raise Reject("release takes no --gpu-hours (it frees exactly the reservation)")
-            hours = mine[0]["gpu_hours"]
+            hours = hours_out(mine[0]["units"])
         else:
             if actual_hours is None:
                 raise Reject("consume needs --gpu-hours")
-            units(actual_hours, "consume", allow_zero=True)
-            hours = actual_hours
+            hours = hours_out(units(actual_hours, "consume", allow_zero=True))
         line = {"schema": "budget/1", "kind": phase, "run_id": run["run_id"], "approval_sha256": a_sha,
                 "run_sha256": r_sha, "runs": 1, "gpu_hours": hours, "at": now.isoformat(timespec="seconds")}
         out = json.dumps(line, separators=(",", ":"))
         parse_ledger(ledger_text + out + "\n")  # the prospective transition must replay cleanly
         return dict(spec, ok=True, phase=phase, ledger_line=out)
     raise Reject(f"unknown phase {phase}")
+
+
+def hours_arg(s: str) -> decimal.Decimal:
+    if not re.fullmatch(r"[0-9]{1,7}(\.[0-9]{1,3})?", s):
+        raise argparse.ArgumentTypeError("GPU-hours: digits with at most 3 decimals, e.g. 0.42")
+    return decimal.Decimal(s)
+
+
+def sha_arg(s: str) -> str:
+    if not HEX64.fullmatch(s):
+        raise argparse.ArgumentTypeError("expected 64 lowercase hex digits")
+    return s
 
 
 def main(argv=None, trusted_uid: int = 0) -> int:
@@ -605,18 +657,31 @@ def main(argv=None, trusted_uid: int = 0) -> int:
         e.add_argument(k, required=True)
     c = sub.add_parser("check")
     c.add_argument("--phase", required=True, choices=("reserve", "launch", "consume", "release"))
-    c.add_argument("--gpu-hours", type=float, help="actual GPU-hours (phase consume)")
+    c.add_argument("--gpu-hours", type=hours_arg, help="actual GPU-hours (phase consume), e.g. 0.42")
+    c.add_argument("--expect-run-sha256", required=True, type=sha_arg,
+                   help="sha256 of the run packet as reviewed (from the lead's report)")
     for k in ("--approval", "--run", "--budget", "--snapshot", "--repo"):
         c.add_argument(k, required=True)
+    v = sub.add_parser("verify-ledger", help="replay a ledger with this version (preflight before upgrades)")
+    v.add_argument("--budget", required=True)
     ns = ap.parse_args(argv)
     try:
         if ns.cmd == "export":
             tree = export_commit(Path(ns.repo), ns.commit, Path(ns.dest))
             print(json.dumps({"commit": ns.commit, "tree": tree, "dest": os.path.abspath(ns.dest)}))
             return 0
+        if ns.cmd == "verify-ledger":
+            text = read_plain(Path(ns.budget), "budget ledger").decode("utf-8")
+            if text and not text.endswith("\n"):
+                raise Reject("budget ledger does not end with a newline")
+            per = parse_ledger(text)
+            print(json.dumps({"ok": True, "runs": len(per),
+                              "open": sorted(r for r, s in per.items() if len(s) == 1)}))
+            return 0
         out = check(ns.phase, Path(ns.approval), Path(ns.run), Path(ns.budget), Path(ns.snapshot),
-                    Path(ns.repo), trusted_uid=trusted_uid, actual_hours=ns.gpu_hours)
-    except (Reject, OSError, UnicodeDecodeError) as e:
+                    Path(ns.repo), trusted_uid=trusted_uid, actual_hours=ns.gpu_hours,
+                    expect_run_sha256=ns.expect_run_sha256)
+    except (Reject, OSError, UnicodeDecodeError, ArithmeticError) as e:
         print(f"contract-check: REJECT: {e}", file=sys.stderr)
         return 1
     if ns.phase != "launch":
