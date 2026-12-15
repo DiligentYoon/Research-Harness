@@ -52,6 +52,7 @@ def build(env):
     o = buf.tensors["observations"].shape[-1]; a = buf.tensors["actions"].shape[-1]
     s = buf.tensors["states"].shape[-1] if env.state_space else o
     cfg["models"]["model_type"] = "mlp"
+    cfg["models"]["multi_agent"] = False  # as train.py: multi_agent = (algorithm == "mappo"); PPO here
     models = ModelFactory(cfg=cfg["models"], device=env.device).generate_mlp_models(
         observation_size=o, state_size=s, action_size=a, possible_agents=None)
     return PPO(model=models, buffer=buf, device=env.device, cfg=cfg["agent"]), (o, s, a)
