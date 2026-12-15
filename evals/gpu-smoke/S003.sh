@@ -16,7 +16,9 @@ SMOKE_SHA=af5ecc63dad3443ca05e88e9213ff9c985b249dc632f5fdfa50d5b8c3d0b60ca
 test ! -e "$OUT"
 sha256sum "$T"/contract_check.py "$T"/research_launch.py "$T"/sealed_entry.py
 COMMIT=$(git -C "$REPO" rev-parse --verify "$COMMIT^{commit}")
-echo "$SMOKE_SHA  -" | (git -C "$REPO" show "$COMMIT:adapters/isaaclab-2.3.2/gpu_smoke.py" | sha256sum -c -)
+GOT=$(git -C "$REPO" show "$COMMIT:adapters/isaaclab-2.3.2/gpu_smoke.py" | sha256sum | cut -d' ' -f1)
+[ "$GOT" = "$SMOKE_SHA" ] || { echo "gpu_smoke.py sha256 mismatch: $GOT"; exit 1; }
+echo "gpu_smoke.py: OK"
 nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader
 
 mkdir -p "$OUT"

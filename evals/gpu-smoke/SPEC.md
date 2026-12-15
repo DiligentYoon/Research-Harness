@@ -75,7 +75,7 @@
 
 
 ## S003 — Phase 5 final smoke (sealed_entry, real repo, 100 Hz)
-- Runner: `evals/gpu-smoke/S003.sh` (sha256 `31bb1a56aec6e782d139b689ea5ed42689f6c72f062fb664e601f013dd22e047`); run by the human as the ordinary user, `bash S003.sh <COMMIT>`.
+- Runner: `evals/gpu-smoke/S003.sh` (sha256 `5f03339eff3517d745aa3d14f64f277f4492738a2bd9df19f8f79cb2f781875d`; the first version `31bb1a56…` stopped before Isaac Sim on a broken checksum pipe, its own bug, and created nothing); run by the human as the ordinary user, `bash S003.sh <COMMIT>`.
 - Target: `~/Repos/Risk-Flow-Control` at the researcher's commit of the Phase 5 files; AISL-RL at its gitlink (`19f6cf2`), clean.
 - Path:
   1. The installed `contract_check.py export` writes a snapshot to `~/research-runs/gpu-smoke/S003/snap`. It refuses a dirty or mismatched AISL-RL.
