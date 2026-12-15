@@ -9,8 +9,12 @@
 | test-driven-development, systematic-debugging, verification-before-completion, receiving-code-review, using-git-worktrees | obra/superpowers (MIT) | 522986dabe61 |
 | sympy, hypothesis-generation | K-Dense-AI/scientific-agent-skills (MIT) | 157fc7be3a4b |
 
-## Activation status: NOT ACTIVE
-Nothing here is linked into `.agents/skills/` or `.claude/skills/`. Before activation (human condition, 2026-12-14):
+## Activation status
+**ACTIVE (D-030, human approval 2026-12-16):** test-driven-development, systematic-debugging, verification-before-completion, receiving-code-review, as user-scope symlinks `~/.agents/skills/<name>` → this folder's copy, and `~/.claude/skills/<name>` → `../../.agents/skills/<name>`. Lead review verdict: no conflict with AGENTS.md gates once the overrides below apply; they rank below gates and human instructions (D-011).
+
+**NOT ACTIVE:** using-git-worktrees, sympy, hypothesis-generation, and every helper script.
+
+Rule kept from 2026-12-14 for any further activation:
 1. The lead reviews each SKILL.md for conflicts with AGENTS.md (gates, D-012, D-017) and records the verdict here.
 2. The human approves activation.
 

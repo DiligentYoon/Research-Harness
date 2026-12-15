@@ -1,0 +1,44 @@
+---
+name: implementation
+description: Use when implementing software in a bound target repository, either as a standalone implementation project (e.g. a deployment framework) or as the implementation sub-task of a research iteration (W2 step 3). Covers the 7-step procedure, Routine/Standard/Critical tiers, acceptance before dependents, and the hand-back to research (D-030).
+---
+
+# Implementation workflow (W1, generalized; D-030)
+
+Procedure only. Code, build files, configs, and tests live in the **target repo**, never in the harness. Gates in AGENTS.md (D-017) always win over this skill.
+
+## Target repo
+- **Standalone:** the project's own repo (e.g. `~/Repos/G1-Deployment`). Its `AGENTS.md` names build/test commands, reference pins, and the hardware boundary.
+- **Research sub-task:** the research repo itself. No new repo.
+- Lead store: `~/.research-harness/<project>/`. No remote creation or push without approval.
+
+## Spec file
+`impl/<UNIT>/IMPL.md` from `templates/IMPL.md`: one file per project or independent unit (G1 Deployment: one file for DEP-000…DEP-010). A Routine task needs no file: its commit message ends with `Acceptance: <checks> PASS`.
+
+## Procedure
+1. **Requirements.** Inputs, human-fixed decisions, out of scope.
+2. **References.** Official or existing code first. URL + commit + path. Link prior studies; do not redo them.
+3. **Design & spec.** Interfaces, units, frames, timing, failure behavior: only what the task needs.
+4. **Decompose.** Task table rows: ID, scope, tier, depends-on, **acceptance criteria and verification method, fixed before coding**. Changing them afterwards is recorded with a reason; changing a human-fixed criterion is `NEEDS-INPUT`.
+5. **Implement.** TDD where testable (Standard/Critical). One code writer per checkout.
+6. **Verify & review.** Record command, exit code, and commit for each check. A check not run is `NOT RUN`, never PASS. When a test is the main evidence, show it fails on a seeded defect (mutant) or without the change.
+7. **Accept & integrate.** Per tier below. Set the row's status: `ACCEPTED <commit>`, `FAILED`, or `BLOCKED`.
+
+**Dependency rule:** a task starts only when every task in its depends-on column is `ACCEPTED`. A failed task is fixed and re-verified (lead: same ID; delegated: new task ID with `parent`, file-channel rule) before any dependent starts.
+
+## Tiers
+| Tier | Typical | Who | Acceptance |
+|---|---|---|---|
+| Routine | build fix, rename, docs, small config | lead alone | declared checks pass, recorded |
+| Standard | module with a clear spec | lead, or Codex via `file-channel` | declared checks pass; delegated → `channel_accept.py accept` exit 0 |
+| Critical | algorithm math, core interface, concurrency, real-time loop, hardware command path, safety limit, obs/action mapping vs training | author + **different-family** reviewer | Standard acceptance **and** `cross-model-review` `approve` bound to the same commit/tree; dependent math steps VERIFIED (`math-verification`) |
+
+The lead sets the tier. Raising it is free; lowering a Critical item needs a written reason in IMPL.md. TDD and independent review are not required for Routine tasks.
+
+## Execution limits (D-017 as amended by D-030)
+- L0: C++/Python builds, unit tests, ONNX CPU inference, and **headless CPU MuJoCo** runs with a stated time limit, a simulator-only DDS domain, loopback interface only, no hardware backend, no robot network, inside the normal sandbox.
+- L1 (ask): dependency downloads/installs, MuJoCo GUI, GPU/Isaac Lab runs, anything hardware-related.
+- L2 (never): acquiring robot control or sending commands to a robot. The human does that.
+
+## Hand-back to research (W2 step 3)
+Fill IMPL.md §Hand-back: changed sources (commit, files) and the reason for each, checks with results (incl. `NOT RUN`), review verdict and relation, acceptance status, limitations. Implementation acceptance is **not** evidence for a research claim: performance and hypotheses are judged in W2 (contract, sealed runs). Research-critical surfaces follow the `file-channel` routing rule.

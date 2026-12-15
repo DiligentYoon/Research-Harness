@@ -239,7 +239,8 @@ Automated checks run by agents are **advisory**.
 
 ## 8. Workflows
 
-### W1 Engineering change
+### W1 Implementation (generalized by D-030; procedure in skill `implementation`)
+Standalone project or W2 sub-task, in the bound target repo; Routine/Standard/Critical tiers; acceptance criteria before coding; dependents wait for acceptance; hand-back to W2 via IMPL.md. The steps below are the delegated (Standard/Critical) path.
 1. Brief (Superpowers writing-plans template).
 2. The **lead assigns an isolated checkout** (`herdr worktree create`).
    - If creation is denied or unavailable: STOP, or explicitly serialize in a verified clean checkout.
@@ -259,7 +260,7 @@ Automated checks run by agents are **advisory**.
    The human approves the payload into the root-owned store (HUMAN GATE).
 1. **EXP note.** Hypothesis, linking to the approval digest.
 2. **Math.** W3 if a derivation is involved.
-3. **Implement.** W1 **through acceptance only**; no merge before evaluation (M7).
+3. **Implement.** W1 (skill `implementation`) **through acceptance only**; no merge before evaluation (M7). The hand-back (IMPL.md §6) is input here, not evidence for the hypothesis.
 4. **Offline evidence.** Unit and CPU tests, adapter boundary tests, the domain check catalog (§9).
 5. **Launch packet → human launch** (§7). Smoke first, as its own RUN.
 6. **Evaluate.**

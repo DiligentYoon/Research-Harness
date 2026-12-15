@@ -170,3 +170,7 @@ Findings during implementation:
   5. The reward tensor shape `[4, 1]` for 2 envs in G1-loco: confirm the reward/termination interface in the adapter.
   6. The uncommitted `p01 .../train.py` change in the original repo is the researcher's.
 - **Harness development is closed.** Next: Implementation Workflow design (separate approval).
+
+## 2026-12-16: Implementation Workflow (D-030)
+- Design approved by the human; skill `implementation`, IMPL.md template, AGENTS.md (implementation block, D-017 L0 MuJoCo exception, Superpowers activation), ARCHITECTURE §8 W1/W2, USAGE §3, vendor README.
+- Next: Codex review of the skill diff; CPU dry-run (Routine + Critical, seeded defect, dependency gate, hand-back). Then the workflow's development closes. DEP-000 waits for a separate instruction.

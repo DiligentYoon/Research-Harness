@@ -468,3 +468,14 @@ The researcher rejected strict sealing of the submodule (rev 2, reviewed in `doc
   - Harness development stops. The protected tools stay at `4f0e9614…`/`fb62778c…`/`32a815d1…`.
   - The usage guide `docs/USAGE.md` covers how to use what exists.
   - The next phase (Implementation Workflow design) needs its own approval.
+
+### D-030 — Implementation Workflow (human approval 2026-12-16)
+- **Design:** W1 generalized into the Implementation Workflow, documented by skill `skills/implementation/` (SKILL.md + `templates/IMPL.md`). Proposal: `docs/study/claude-impl-workflow-design.md`. No new CLI, schema, scheduler, runtime or protected-tool change.
+  - 7 steps; Routine / Standard / Critical tiers; acceptance criteria fixed before coding; `NOT RUN` never counts as PASS; dependents wait for acceptance.
+  - Code lives in the target repo. Standalone: `~/Repos/G1-Deployment` (created at DEP-000, local only). Research sub-task: the research repo.
+  - G1 Deployment keeps DEP-000…DEP-010 in one IMPL.md. Separate T0xx briefs only for delegation and review.
+  - W2 step 3 calls the workflow and receives IMPL.md §6 Hand-back. Implementation acceptance is not hypothesis acceptance; contracts, sealing and budgets are not required for implementation.
+- **Q1, D-017 exception (L0):** headless CPU-only MuJoCo with a stated time limit, simulator-only DDS domain, loopback only, no hardware backend, no robot network, no sandbox bypass. C++ builds, unit tests, ONNX CPU inference and loopback DDS tests are L0. MuJoCo GUI, installs, GPU/Isaac Lab and hardware stay L1; robot control and command sending stay with the human.
+- **Q2:** Superpowers test-driven-development, systematic-debugging, verification-before-completion, receiving-code-review activated (user-scope symlinks, `skills/vendor/README.md`). Overrides kept. using-git-worktrees and helper scripts stay inactive. They rank below gates and human requirements; Routine tasks need neither TDD nor review.
+- **Q3:** G1 dependencies are installed later (DEP-003, separate approval) at pinned versions with hashes under `~/.local/g1-deps`, or vendored when the official reference structure needs it. No dependency-management system. No sudo.
+- **Roadmap amendments:** DEP-004 is Critical (simulator physics, PD control, state extraction verified on their own); DEP-005 covers SDK2/DDS messages, CRC, communication and timeouts, integrated only after DEP-004 is accepted. The on-robot inner PD loop rate stays unconfirmed until measured.

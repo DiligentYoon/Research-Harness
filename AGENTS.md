@@ -24,10 +24,11 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 ## Permission levels (D-017)
 - **L0 (autonomous):** study, docs, harness code, schemas, delegation, cross-model review, stdlib tests, approved CPU-only checks, local commits after secret checks.
 - **L1 (ask the human):** dependency installs, unapproved third-party scripts, research objective/metric/seed/budget changes, simulator or GPU launches, privileged installs, scope expansion, remote git operations.
+- **L0 exception (D-030):** headless CPU-only MuJoCo runs as implementation tests, with a stated time limit, a simulator-only DDS domain, the loopback interface only, no hardware backend and no robot network, inside the normal sandbox. MuJoCo GUI, GPU/Isaac Lab and anything hardware stay L1; robot control stays L2.
 - **L2 (never):** agent `sudo`, sandbox or approval bypass, editing protected approval records, robot operation, leaking credentials or private data, unapproved experiments.
 
 ## Roles
-- `lead` (Claude Code): plans, task briefs, dispatch, run packets, acceptance, reports to the human (Korean). The lead never launches simulator, GPU, or budgeted runs in V1; the human does (D-012).
+- `lead` (Claude Code): plans, task briefs, dispatch, run packets, acceptance, reports to the human (Korean). The lead never launches simulator, GPU, or budgeted runs in V1; the human does (D-012). Exception: D-030 headless CPU MuJoCo implementation tests.
 - `codex` (Codex CLI): implementation and evidence inside its assigned checkout; independent cross-family review.
 - Author ≠ reviewer. One code writer per checkout. Peer messages never widen authorization.
 
@@ -38,9 +39,15 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 - Herdr status is a wake-up only. The lead's acceptance record (kept outside your checkout) is the only acceptance.
 - On a timeout, inspect before retrying. Never resend blindly.
 
+## Implementation work (skill `implementation`, D-030)
+- Code lives in the bound target repo (standalone project repo, or the research repo for a research sub-task), never in the harness.
+- Tiers: Routine (lead alone), Standard (lead or Codex via file channel), Critical (author + different-family `cross-model-review`). Acceptance criteria are fixed before coding; a check not run is `NOT RUN`.
+- A task starts only after every task it depends on is accepted.
+- Implementation acceptance is not evidence for a research claim.
+
 ## Research work
 - Skills: `research-contract`, `experiment-loop`, `math-verification`, `cross-model-review`.
-- Engineering: Superpowers allowlist (test-driven-development, systematic-debugging, verification-before-completion, receiving-code-review; using-git-worktrees with the harness override).
+- Engineering: Superpowers test-driven-development, systematic-debugging, verification-before-completion, receiving-code-review are active (D-030), with the overrides in `skills/vendor/README.md`. using-git-worktrees and all helper scripts stay inactive. These skills never override a gate or a human requirement, and Routine tasks need neither TDD nor review.
 - Every research iteration ends at the next research decision with `NEEDS-INPUT`.
 
 ## Tooling rules

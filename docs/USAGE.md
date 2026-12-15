@@ -32,12 +32,13 @@ Risk-Flow-Control is already bound (commit `b7d50cd`). For another repo:
 Talk to the lead in plain Korean.
 - **Simple work:** the lead does it directly.
 - **Work for Codex:** the lead writes a brief to `.harness/channel/tasks/<ID>.md` and wakes Codex with `herdr agent prompt codex "Execute task <ID> ..."`. Codex writes `results/<ID>.md`. The lead accepts or rejects it; acceptance is kept in the lead store `~/.research-harness/<project>/` (skill `file-channel`).
+- **Implementation:** skill `implementation` (D-030). Work happens in the target repo with `impl/<UNIT>/IMPL.md` (template in the skill); Routine tasks need only a commit message. Critical tasks get a cross-model review. Headless CPU MuJoCo tests are allowed under the L0 conditions in `AGENTS.md`.
 - **Review:** ask for a cross-model review (skill `cross-model-review`). The author never reviews their own work.
 - **Math:** derivations go to `research/math/` with the `math-verification` skill and the `harness-analysis` env (SymPy, NumPy, SciPy, CPU PyTorch).
 - **Experiments:** the `experiment-loop` skill plans them. Every research iteration stops at the next research decision with `NEEDS-INPUT`.
 - **What agents never do** (permission levels L1/L2, `AGENTS.md`):
   - sudo;
-  - simulator or GPU launches;
+  - simulator or GPU launches (except headless CPU MuJoCo tests under D-030);
   - installs;
   - changing objectives, metrics, seeds or budgets;
   - pushing;
