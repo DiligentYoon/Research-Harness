@@ -29,3 +29,12 @@ The channel is the **only** record of delegated work. Herdr status is a wake-up 
 
 ## Not supported in v1 (manual acceptance, ARCHITECTURE §6)
 Research tasks, human-run checks (simulator/GPU), uncommitted submissions, checks needing git metadata, submodules, and symlinks.
+
+**Research-critical work is never recast as an engineering task** to fit v1. This covers anything that touches a frozen surface, a metric, an evaluator, a run, or a claim. Route it instead:
+1. Engineering parts that touch no frozen surface (e.g. a helper with unit tests) may go through v1 as usual.
+2. The research part uses manual acceptance (ARCHITECTURE §6):
+   - the lead reviews the diff against the approved contract and the frozen-file digests;
+   - checks run via the `experiment-loop` audit;
+   - a cross-family review is done (`cross-model-review`);
+   - the lead records the decision, with the digests, in the lead store.
+3. Missing evidence → hold with `NEEDS-INPUT`. Never accept on the worker's word.

@@ -2,8 +2,9 @@
 """draft_approval: compute an approval/1 DRAFT from a committed contract for the human to review.
 
 The output is a draft only. It has no authority until the human reviews it and stores it
-root-owned (docs/PROTECTED_OPS.md §2). Hashes are taken from git blobs at --commit, not from
-the working tree.
+root-owned (docs/PROTECTED_OPS.md §2). --commit is resolved once to a full commit; every hash is
+taken from verified git objects of that commit's tree, not from the working tree. Secret-looking
+flags, values, or environment names in the command are refused (launch records persist them).
 
   draft_approval.py --repo R --commit C --project P --contract research/CONTRACT.md
       --frozen F [F ...] --editable E [E ...] --argv-template JSON --slots JSON
@@ -20,13 +21,26 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import channel_accept as ca  # noqa: E402  (tree_listing / read_blobs / check_relpath)
-import contract_check as cc  # noqa: E402  (validate_approval)
+import channel_accept as ca  # noqa: E402  (check_relpath)
+import contract_check as cc  # noqa: E402  (verified git enumeration, validate_approval)
+import redact as rd  # noqa: E402  (secret detection)
+
+
+def refuse_secrets(argv_template, slots, env) -> None:
+    """Launch records persist argv and env names verbatim, so secrets must never be approved inputs."""
+    for k, v in env.items():
+        if rd.NAME_RX.match(k):
+            raise ca.Reject(f"secret-looking environment variable in the approved command: {k}")
+    for s in list(argv_template) + list(slots) + list(slots.values()) + list(env.values()):
+        if isinstance(s, str) and (rd.redact(s, env={}, home="") != s or rd.NAME_RX.match(s.lstrip("-"))):
+            raise ca.Reject(f"secret-looking value or flag in the approved command: {s[:40]!r}")
 
 
 def build(ns) -> dict:
-    listing = ca.tree_listing(ns.repo, ns.commit)
-    tree = ca.git(ns.repo, "rev-parse", f"{ns.commit}^{{tree}}").decode().strip()
+    commit = cc.git(ns.repo, "rev-parse", "--verify", "--end-of-options", f"{ns.commit}^{{commit}}").decode().strip()
+    tree = cc.commit_tree(ns.repo, commit)  # resolved once; every read below uses this verified tree
+    files = cc.tree_files(ns.repo, tree)
+    listing = {p: (mode, oid.hex()) for p, (mode, oid) in files.items()}
     frozen_paths = []
     for f in ns.frozen:
         ca.check_relpath(f, "frozen")
@@ -37,14 +51,17 @@ def build(ns) -> dict:
     frozen_paths = sorted(set(frozen_paths))
     if ns.contract not in listing:
         raise ca.Reject("contract not in commit")
-    blobs = ca.read_blobs(ns.repo, [listing[p][1] for p in frozen_paths + [ns.contract]])
+    blobs = cc.read_objects(ns.repo, [listing[p][1] for p in frozen_paths + [ns.contract]], "blob")
     h = lambda p: hashlib.sha256(blobs[listing[p][1]]).hexdigest()
+    argv_template, slots, env = cc.loads(ns.argv_template), cc.loads(ns.slots), cc.loads(ns.env)
+    if not isinstance(argv_template, list) or not isinstance(slots, dict) or not isinstance(env, dict):
+        raise ca.Reject("argv-template must be a JSON list; slots and env JSON objects")
+    refuse_secrets(argv_template, slots, env)
     approval = {
         "schema": "approval/1", "project": ns.project, "contract_path": ns.contract, "contract_sha256": h(ns.contract),
         "base_tree": tree, "frozen": [{"path": p, "sha256": h(p)} for p in frozen_paths],
         "editable": ns.editable,
-        "command": {"argv_template": cc.loads(ns.argv_template), "slots": cc.loads(ns.slots),
-                    "env": cc.loads(ns.env)},
+        "command": {"argv_template": argv_template, "slots": slots, "env": env},
         "environment": cc.loads(ns.environment),
         "seeds": {"train": ns.seeds_train, "eval": ns.seeds_eval},
         "budget": {"runs": ns.runs, "gpu_hours": cc.hours_out(cc.units(ns.gpu_hours, "draft budget"))},

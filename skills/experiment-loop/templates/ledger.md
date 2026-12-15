@@ -1,13 +1,19 @@
-# experiments/ledger.jsonl format
+# experiments/ledger.jsonl format (plan/1)
 
-One JSON object per line, append-only. Never edit or delete a line; supersede it with a newer line for the same `run_id` (the last line wins).
+The ledger is the **plan index**: one line per RUN, written when the launch packet is prepared, append-only. A RUN's identity (arm, kind, seed, split, packet digest) never changes. A changed plan is a new RUN ID.
 
 ```json
-{"run_id": "R001", "arm": "baseline", "seed": 1, "split": "train", "status": "planned", "metric": null, "selected_on": null, "manifest": "experiments/runs/R001.json"}
+{"schema": "plan/1", "run_id": "R001", "arm": "baseline", "kind": "train", "seed": 1, "split": "train", "selected_on": null, "run_sha256": "<sha256 of experiments/runs/R001.json>"}
 ```
 
 Fields:
-- `status`: `planned`, `launched`, `ok`, `failed`, `crashed`, `invalid`, or `ambiguous`.
-- `split`: what the run *trains or evaluates on*: `train`, `val`, or `test`.
-- `selected_on`: the split used to pick this checkpoint (`val`, never `test`), or null.
-- `metric`: a number, or null for failed or crashed runs. **Failed and crashed runs still count in denominators.**
+- `kind`: `train` or `eval`, equal to the packet's `kind`. `seed` equals the packet's single seed.
+- `split`: the data the run trains or evaluates on: `train`, `val`, or `test`. A `train` run never uses `test`.
+- `selected_on`: the split used to pick the evaluated checkpoint: `val` or null, never `test`. An `eval` run on `test` with `selected_on: "val"` is the authorized held-out evaluation.
+
+**Status is not written here. It is derived from evidence** by `scripts/exp_audit.py`:
+- the protected budget ledger;
+- launch receipts;
+- `experiments/outcomes/<RUN>.json` (`outcome/1`, `schemas/README.md`).
+
+Failed, crashed, and launch-failed runs count in every denominator.

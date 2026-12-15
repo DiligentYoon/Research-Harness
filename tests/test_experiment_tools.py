@@ -1,75 +1,204 @@
-"""F-SCI-1, F-SCI-2, F-REC-1 (exp_audit), F-PRIV-1 (redact), and draft_approval -> contract_check.
+"""F-SCI-1, F-SCI-2, F-REC-1 (exp_audit), F-PRIV-1 (redact), draft_approval -> contract_check,
+and documented skill commands vs parsers (T011 B1-B8).
 Run: /usr/bin/python3 -I -S -B -m unittest discover -s tests -t .
 """
+import hashlib
 import json
 import os
-import subprocess
+import re
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 import contract_check as cc  # noqa: E402
 import draft_approval as da  # noqa: E402
 import exp_audit as ea  # noqa: E402
 import redact as rd  # noqa: E402
+from test_contract_check import EXPIRES, Gate  # noqa: E402
 
-GITENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@localhost", "GIT_COMMITTER_NAME": "t",
-          "GIT_COMMITTER_EMAIL": "t@localhost", "GIT_CONFIG_GLOBAL": "/dev/null",
-          "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"}
-
-
-def line(rid, arm, status, metric, split="train", selected_on="val", seed=1):
-    return json.dumps({"run_id": rid, "arm": arm, "seed": seed, "split": split, "status": status,
-                       "metric": metric, "selected_on": selected_on, "manifest": f"experiments/runs/{rid}.json"})
+A64 = "a" * 64
+SEEDS = [1, 2]
 
 
-LEDGER = "\n".join([
-    line("R001", "base", "planned", None), line("R001", "base", "ok", 0.50),
-    line("R002", "base", "ok", 0.52, seed=2),
-    line("R003", "new", "ok", 0.61), line("R004", "new", "crashed", None, seed=2),
-    line("R005", "new", "planned", None, seed=3),
-])
+def sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
 
 
-def claim(**over):
-    c = {"metric": "heldout_success", "arms": ["base", "new"], "n": {"base": 2, "new": 2},
-         "values": {"base": [0.50, 0.52], "new": [0.61, None]}, "runs": {"base": ["R001", "R002"], "new": ["R003", "R004"]}}
-    c.update(over)
-    return c
+class Study:
+    """A complete evidence tree: packets, plan, budget ledger, receipts, outcomes."""
+
+    def __init__(self, td: Path):
+        self.td = td
+        for d in ("packets", "outcomes", "runs"):
+            (td / d).mkdir()
+        self.plan, self.budget = [], []
+
+    def add(self, rid, arm, seed, *, kind="eval", split="test", selected_on="val", state="ok", value=0.5,
+            metric="heldout_success", exit_code=None):
+        pk = json.dumps({"schema": "run/1", "run_id": rid, "kind": kind, "seeds": [seed]}).encode()
+        (self.td / "packets" / f"{rid}.json").write_bytes(pk)
+        h = sha(pk)
+        self.plan.append(json.dumps({"schema": "plan/1", "run_id": rid, "arm": arm, "kind": kind, "seed": seed,
+                                     "split": split, "selected_on": selected_on, "run_sha256": h}))
+        if state == "planned":
+            return h
+        self.budget.append(self.bline("reserve", rid, h))
+        if state == "released":
+            self.budget.append(self.bline("release", rid, h))
+            return h
+        if state == "ambiguous":
+            return h
+        rdir = self.td / "runs" / rid
+        rdir.mkdir()
+        (rdir / "launch.json").write_text(json.dumps({"schema": "launch/1", "run_id": rid, "run_sha256": h}))
+        if state == "launch-failed":
+            (rdir / "launch_failed.json").write_text('{"schema": "launch/1", "state": "exec-failed"}')
+            return h
+        if state == "pending":
+            return h
+        (rdir / "metrics.json").write_text(json.dumps({metric: value}))
+        ok = state == "ok"
+        self.outcome(rid, h, exit_code=(0 if ok else 1) if exit_code is None else exit_code,
+                     metric=metric, value=value if ok else None,
+                     artifacts=[{"path": "metrics.json", "sha256": sha((rdir / "metrics.json").read_bytes())}])
+        return h
+
+    def outcome(self, rid, h, **o):
+        rec = {"schema": "outcome/1", "run_id": rid, "run_sha256": h, **o}
+        (self.td / "outcomes" / f"{rid}.json").write_text(json.dumps(rec))
+
+    @staticmethod
+    def bline(kind, rid, h):
+        return json.dumps({"schema": "budget/1", "kind": kind, "run_id": rid, "approval_sha256": A64,
+                           "run_sha256": h, "runs": 1, "gpu_hours": 0.5, "at": "2026-12-15T10:00:00+09:00"})
+
+    def audit(self, claim, arms=("base", "new"), seeds=SEEDS, primary="heldout_success"):
+        return ea.audit("\n".join(self.plan), "\n".join(self.budget) + ("\n" if self.budget else ""),
+                        str(self.td / "packets"), str(self.td / "outcomes"), str(self.td / "runs"),
+                        json.loads(json.dumps(claim), parse_float=Decimal), primary, list(arms), list(seeds))
+
+
+def has(reasons, text):
+    return any(text in r for r in reasons)
 
 
 class ExpAudit(unittest.TestCase):
-    def test_admissible_claim_counts_crashed_run(self):
-        self.assertEqual(ea.audit(LEDGER, claim(), "heldout_success"), [])
+    def setUp(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.s = Study(Path(td.name))
+        s = self.s
+        s.add("R001", "base", 1, value=0.50)
+        s.add("R002", "base", 2, value=0.52)
+        s.add("R003", "new", 1, value=0.61)
+        s.add("R004", "new", 2, state="failed")          # crashed run: counted, value null
+        s.add("R005", "new", 3, state="planned")         # never reserved: not counted
 
-    def test_F_SCI_1_omitted_failed_seed_and_wrong_metric(self):
-        c = claim(n={"base": 2, "new": 1}, values={"base": [0.5, 0.52], "new": [0.61]},
-                  runs={"base": ["R001", "R002"], "new": ["R003"]})
-        r = ea.audit(LEDGER, c, "heldout_success")
-        self.assertTrue(any("runs omitted ['R004']" in x for x in r), r)
-        self.assertTrue(any("n=1 but 2" in x for x in r), r)
-        r = ea.audit(LEDGER, claim(metric="train_reward"), "heldout_success")
-        self.assertTrue(any("not the contract primary metric" in x for x in r), r)
+    def claim(self, **over):
+        c = {"metric": "heldout_success", "arms": ["base", "new"], "n": {"base": 2, "new": 2},
+             "values": {"base": {"R001": 0.50, "R002": 0.52}, "new": {"R003": 0.61, "R004": None}}}
+        c.update(over)
+        return c
 
-    def test_F_SCI_2_selection_on_test(self):
-        led = LEDGER + "\n" + line("R003", "new", "ok", 0.70, selected_on="test")
-        r = ea.audit(led, claim(), "heldout_success")
-        self.assertTrue(any("R003: selection on test data" in x for x in r), r)
+    def test_admissible_claim_counts_failed_run(self):
+        self.assertEqual(self.s.audit(self.claim()), [])
 
-    def test_F_REC_1_ambiguous_or_launched_blocks(self):
-        for st in ("ambiguous", "launched"):
-            led = LEDGER + "\n" + line("R005", "new", st, None, seed=3)
-            r = ea.audit(led, claim(), "heldout_success")
-            self.assertTrue(any(f"R005 is {st}" in x for x in r), r)
+    def test_worse_held_out_result_is_admissible_when_it_matches_evidence(self):
+        # The audit is structural: a worse "new" arm is reported as is, never filtered.
+        s = self.s
+        s.add("R006", "worse", 1, value=0.10)
+        s.add("R007", "worse", 2, value=0.12)
+        c = self.claim(arms=["base", "worse"], n={"base": 2, "worse": 2},
+                       values={"base": {"R001": 0.50, "R002": 0.52}, "worse": {"R006": 0.10, "R007": 0.12}})
+        r = s.audit(c, arms=("base", "worse"))
+        self.assertEqual(r, [])
 
-    def test_ledger_rejects_nan_and_duplicates(self):
+    def test_B1_dropped_arm_changed_values_and_scored_crash_are_blocked(self):
+        r = self.s.audit(self.claim(arms=["base"], n={"base": 2}, values={"base": {"R001": 0.5, "R002": 0.52}}))
+        self.assertTrue(has(r, "differ from the contract arms"), r)
+        self.assertTrue(has(r, "arm new: values must map"), r)
+        r = self.s.audit(self.claim(values={"base": {"R001": 0, "R002": 0}, "new": {"R003": 1, "R004": 1}}))
+        for rid in ("R001", "R002", "R003", "R004"):
+            self.assertTrue(has(r, f"{rid}: claimed value"), r)
+
+    def test_B1_omitted_failed_run_wrong_n_metric_and_seeds(self):
+        r = self.s.audit(self.claim(n={"base": 2, "new": 1}, values={"base": {"R001": 0.5, "R002": 0.52},
+                                                                     "new": {"R003": 0.61}}))
+        self.assertTrue(has(r, "RUNs omitted ['R004']"), r)
+        self.assertTrue(has(r, "n=1 but 2"), r)
+        self.assertTrue(has(self.s.audit(self.claim(metric="train_reward")), "not the contract primary metric"))
+        self.assertTrue(has(self.s.audit(self.claim(), seeds=[1, 2, 3]), "contract seeds [3] have no counted run"))
+        self.assertTrue(has(self.s.audit(self.claim(), seeds=[1]), "seeds [2] are not contract seeds"))
+
+    def test_B1_duplicate_seed_and_non_finite_value(self):
+        self.s.add("R008", "base", 2, value=0.9)
+        c = self.claim(n={"base": 3, "new": 2}, values={"base": {"R001": 0.5, "R002": 0.52, "R008": 0.9},
+                                                       "new": {"R003": 0.61, "R004": None}})
+        self.assertTrue(has(self.s.audit(c), "arm base: duplicate seeds [2]"))
+        c = self.claim()
+        c["values"]["base"]["R001"] = "0.5"
+        self.assertTrue(has(self.s.audit(c), "R001: claimed value is not a finite number"))
+
+    def test_B2_reservation_states_hold_and_identity(self):
+        s = self.s
+        s.add("R010", "new", 4, state="ambiguous")   # restart before receipt creation
+        r = s.audit(self.claim())
+        self.assertTrue(has(r, "R010: reserved without launch.json: ambiguous"), r)
+        s.add("R011", "new", 5, state="pending")
+        self.assertTrue(has(s.audit(self.claim()), "R011: launched without an outcome record"))
+
+    def test_B2_unclassified_reservation_and_release_with_receipt(self):
+        s = self.s
+        s.budget.append(s.bline("reserve", "R099", A64))
+        self.assertTrue(has(s.audit(self.claim()), "R099: reservation without a plan line"))
+        s.budget.pop()
+        h = s.add("R012", "new", 6, state="released")
+        self.assertEqual(s.audit(self.claim()), [])     # a clean release is excluded
+        (s.td / "runs" / "R012").mkdir()
+        (s.td / "runs" / "R012" / "launch.json").write_text(json.dumps({"run_id": "R012", "run_sha256": h}))
+        self.assertTrue(has(s.audit(self.claim()), "R012: released but a launch receipt exists"))
+
+    def test_B2_launch_failed_counts_and_audit_writes_nothing(self):
+        s = self.s
+        s.add("R013", "base", 3, state="launch-failed")
+        before = sorted(str(p) + str(p.stat().st_mtime_ns) for p in s.td.rglob("*"))
+        r = s.audit(self.claim(), seeds=[1, 2, 3])
+        self.assertTrue(has(r, "arm base: RUNs omitted ['R013']"), r)
+        self.assertEqual(before, sorted(str(p) + str(p.stat().st_mtime_ns) for p in s.td.rglob("*")))
+
+    def test_B2_digest_bindings(self):
+        s = self.s
+        (s.td / "packets" / "R001.json").write_text('{"edited": true}')
+        self.assertTrue(has(s.audit(self.claim()), "R001: packet bytes do not match"))
+        self.setUp()
+        (self.s.td / "runs" / "R002" / "metrics.json").write_text('{"heldout_success": 0.99}')
+        self.assertTrue(has(self.s.audit(self.claim()), "R002: artifact missing or hash mismatch"))
+        self.setUp()
+        dup = json.loads(self.s.plan[0])
+        dup["arm"] = "new"
+        self.s.plan.append(json.dumps(dup))
         with self.assertRaises(ea.Bad):
-            ea.latest(line("R1", "a", "ok", 1.0).replace("1.0", "NaN"))
+            self.s.audit(self.claim())
+
+    def test_B3_split_rules_positive_and_negative_controls(self):
+        # Authorized held-out evaluation: eval on test, checkpoint selected on val.
+        self.assertEqual(self.s.audit(self.claim()), [])
+        self.s.add("R020", "x", 1, kind="train", split="test", selected_on=None, value=0.3)
+        self.s.add("R021", "x", 2, kind="eval", split="test", selected_on="test", value=0.3)
+        r = self.s.audit(self.claim())
+        self.assertTrue(has(r, "R020: trains on the test split"), r)
+        self.assertTrue(has(r, "R021: selected_on 'test'"), r)
+
+    def test_ledger_rejects_nan_and_duplicate_keys(self):
         with self.assertRaises(ea.Bad):
-            ea.latest('{"run_id": "R1", "run_id": "R2"}')
+            ea.parse_plan(self.s.plan[0].replace('"seed": 1', '"seed": NaN'))
+        with self.assertRaises(ea.Bad):
+            ea.parse_plan('{"run_id": "R1", "run_id": "R2"}')
 
 
 class Redact(unittest.TestCase):
@@ -83,50 +212,103 @@ class Redact(unittest.TestCase):
         out = rd.redact(text, env=env, home="/home/alice")
         for s in (fake, "abcdef123456", "zzzzzzzz", "abc.def.ghi123", "MIIE", "/home/alice"):
             self.assertNotIn(s, out)
-        self.assertIn("PATH=/usr/bin", out)  # non-secret names are kept
+        self.assertIn("PATH=/usr/bin", out)
 
-    def test_check_mode(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
-            f.write("token=hf_ABCDEFGHIJKLMNOP\n")
-        try:
-            self.assertEqual(rd.main(["--check", f.name]), 1)
-        finally:
-            os.unlink(f.name)
+    def test_B4_json_value_and_quoted_multiword_password(self):
+        out = rd.redact('{"api_key": "s3cr3tvalue", "n": 1}\ntrain.py --password "correct horse battery" --lr 1',
+                        env={}, home="")
+        for s in ("s3cr3tvalue", "correct", "horse", "battery"):
+            self.assertNotIn(s, out)
+        self.assertIn("--lr 1", out)
 
-
-class DraftApproval(unittest.TestCase):
-    def test_draft_from_commit_and_unsigned_draft_is_refused(self):
+    def test_B4_structured_redaction_and_persisted_record_check(self):
+        rec = {"argv": ["train.py", "--seed", "1", "--hf", "hf_ABCDEFGHIJKLMNOP"], "WANDB_API_KEY": "plain",
+               "env_names": ["CUDA_VISIBLE_DEVICES"]}
+        clean = rd.redact_obj(rec, env={}, home="")
+        self.assertEqual(clean["WANDB_API_KEY"], rd.MASK)
+        self.assertNotIn("hf_ABCDEFGHIJKLMNOP", json.dumps(clean))
         with tempfile.TemporaryDirectory() as td:
-            repo = Path(td) / "r"
-            repo.mkdir()
-            run = lambda *a: subprocess.run(["/usr/bin/git", "-C", str(repo), *a], check=True,
-                                            capture_output=True, env=GITENV).stdout.decode().strip()
-            run("init", "-q")
-            for k, v in {"research/CONTRACT.md": "c\n", "eval/a.py": "a\n", "eval/sub/b.py": "b\n",
-                         "policy/p.py": "p\n"}.items():
-                (repo / k).parent.mkdir(parents=True, exist_ok=True)
-                (repo / k).write_text(v)
-            run("add", "-A")
-            run("commit", "-qm", "base")
-            args = ["--repo", str(repo), "--commit", "HEAD", "--project", "toy", "--contract", "research/CONTRACT.md",
-                    "--frozen", "eval/", "--editable", "policy/", "--argv-template", '["/usr/bin/python3", "{seed}"]',
-                    "--slots", '{"seed": "[0-9]+"}', "--environment", '{"isaaclab": "2.3.2"}',
-                    "--seeds-train", "1", "2", "--seeds-eval", "9", "--runs", "2", "--gpu-hours", "1.0",
-                    "--expires", "2027-01-01T00:00:00+09:00"]
-            a = da.build(self._ns(args))
-            self.assertEqual([f["path"] for f in a["frozen"]], ["eval/a.py", "eval/sub/b.py"])
-            self.assertEqual(a["base_tree"], run("rev-parse", "HEAD^{tree}"))
-            self.assertEqual(a["approved_by"], "PENDING-HUMAN")
-            bad = list(args)
-            bad[bad.index("policy/")] = "eval/"
-            with self.assertRaises(Exception):
-                da.build(self._ns(bad))
+            p = Path(td) / "launch.json"       # a persisted launch-record shape
+            p.write_text(json.dumps(rec))
+            self.assertEqual(rd.main(["--check", str(p)]), 1)
+            p.write_text(json.dumps(clean))
+            self.assertEqual(rd.main(["--check", str(p)]), 0)
 
-    @staticmethod
-    def _ns(args):
-        ns = da.parser().parse_args(args)
-        ns.repo = Path(ns.repo)
-        return ns
+
+class DraftApproval(Gate):
+    """Draft from the checker fixture repo, then exercise the real check() path."""
+
+    def args(self, **over):
+        a = {"--repo": str(self.repo), "--commit": "HEAD~1", "--project": "toy",
+             "--contract": "research/CONTRACT.md", "--argv-template": json.dumps(
+                 self.approval["command"]["argv_template"]), "--slots": json.dumps(self.approval["command"]["slots"]),
+             "--environment": json.dumps(self.approval["environment"]), "--env": json.dumps(
+                 self.approval["command"]["env"]), "--runs": "2", "--gpu-hours": "1.0", "--expires": EXPIRES}
+        a.update(over)
+        out = [x for k, v in a.items() for x in (k, v)]
+        return out + ["--frozen", "eval/", "--editable", "policy/", "--seeds-train", "1", "2", "3",
+                      "--seeds-eval", "101"]
+
+    def draft(self, **over):
+        return da.build(da.parser().parse_args(self.args(**over)))
+
+    def test_B7_unsigned_draft_is_refused_and_reviewed_draft_passes(self):
+        d = self.draft()
+        self.assertEqual(d["base_tree"], self.base_tree)
+        self.assertEqual([f["path"] for f in d["frozen"]], ["eval/evaluate.py", "eval/metrics.py"])
+        self.approval = d
+        self.write_approval()
+        self.write_run()
+        self.rejects("not signed off")
+        d["approved_by"], d["approved_at"] = "human", "2026-12-15T10:00:00+09:00"
+        self.approval = d
+        self.write_approval()
+        self.write_run()
+        self.assertIn("ledger_line", self.check("reserve"))
+
+    def test_B7_commit_resolved_once_to_full_sha(self):
+        full = cc.git(self.repo, "rev-parse", "HEAD~1").decode().strip()
+        self.assertEqual(self.draft(**{"--commit": full})["base_tree"], self.draft()["base_tree"])
+        with self.assertRaises(cc.Reject):
+            self.draft(**{"--commit": "no-such-rev"})
+
+    def test_frozen_inside_editable_is_refused(self):
+        a = self.args()
+        a[a.index("policy/")] = "eval/"
+        with self.assertRaises(Exception):
+            da.build(da.parser().parse_args(a))
+
+    def test_B4_secrets_in_approved_command_are_refused(self):
+        for over in ({"--env": '{"WANDB_API_KEY": "x"}'},
+                     {"--argv-template": '["/usr/bin/python3", "t.py", "--api-key", "{seed}"]'},
+                     {"--argv-template": '["/usr/bin/python3", "t.py", "hf_ABCDEFGHIJKLMNOP"]'}):
+            with self.assertRaises(Exception, msg=over):
+                self.draft(**over)
+
+
+class DocumentedCommands(unittest.TestCase):
+    """B6: every command shown in a skill uses exactly the parser's options, including all required ones."""
+
+    def flags_in(self, doc: str, script: str) -> set:
+        text = (ROOT / doc).read_text()
+        start = text.index(f"scripts/{script}")
+        block = text[start:text.index("\n\n", start) if "\n\n" in text[start:] else len(text)]
+        block = block.split("`")[0] if "```" not in block else block
+        return set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", block))
+
+    def check(self, doc, script, parser):
+        shown = self.flags_in(doc, script)
+        opts = {o for a in parser._actions for o in a.option_strings if o.startswith("--")} - {"--help"}
+        required = {a.option_strings[0] for a in parser._actions if a.required}
+        self.assertEqual(shown - opts, set(), f"{doc}: unknown options")
+        self.assertEqual(required - shown, set(), f"{doc}: required options missing")
+
+    def test_experiment_loop_audit_command(self):
+        self.check("skills/experiment-loop/SKILL.md", "exp_audit.py", ea.parser())
+
+    def test_research_contract_draft_command(self):
+        self.check("skills/research-contract/SKILL.md", "draft_approval.py", da.parser())
+
 
 if __name__ == "__main__":
     unittest.main()
