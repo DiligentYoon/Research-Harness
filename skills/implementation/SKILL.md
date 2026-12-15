@@ -20,7 +20,7 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 2. **References.** Official or existing code first. URL + commit + path. Link prior studies; do not redo them.
 3. **Design & spec.** Interfaces, units, frames, timing, failure behavior: only what the task needs.
 4. **Decompose.** Task table rows: ID, scope, tier, depends-on, **acceptance criteria and verification method, fixed before coding**. Changing them afterwards is recorded with a reason; changing a human-fixed criterion is `NEEDS-INPUT`.
-5. **Implement.** TDD where testable (Standard/Critical). One code writer per checkout.
+5. **Implement.** TDD where testable (Standard/Critical). One code writer per checkout: while a delegated task is open, the lead does not commit to that checkout (IMPL.md status included); record status after acceptance. Codex's sandbox keeps `.git` read-only, so its `git add`/`commit` ask for human approval in its pane.
 6. **Verify & review.** Record command, exit code, and commit for each check. A check not run is `NOT RUN`, never PASS. When a test is the main evidence, show it fails on a seeded defect (mutant) or without the change.
 7. **Accept & integrate.** Per tier below. Set the row's status: `ACCEPTED <commit>`, `FAILED`, or `BLOCKED`. A Critical row is `ACCEPTED` only when channel acceptance (if delegated) **and** the review `approve` both hold for the same commit.
 

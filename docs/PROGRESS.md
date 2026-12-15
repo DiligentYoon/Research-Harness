@@ -174,3 +174,18 @@ Findings during implementation:
 ## 2026-12-16: Implementation Workflow (D-030)
 - Design approved by the human; skill `implementation`, IMPL.md template, AGENTS.md (implementation block, D-017 L0 MuJoCo exception, Superpowers activation), ARCHITECTURE §8 W1/W2, USAGE §3, vendor README.
 - Next: Codex review of the skill diff; CPU dry-run (Routine + Critical, seeded defect, dependency gate, hand-back). Then the workflow's development closes. DEP-000 waits for a separate instruction.
+
+### 2026-12-16: D-030 review and dry run (workflow development closed)
+- **Codex review of the skill diff:** T032 found 1 BLOCKING and 4 MAJOR. All were fixed (`6a27dfd`, `c33be46`); T033 and T034 re-reviews were RESOLVED, with "Ready for dry-run: YES" (`docs/study/codex-T032…T034-review.md`).
+- **Dry run** (`~/.research-harness/scratch/impl-dryrun`, lead store `~/.research-harness/impl-dryrun/`; temporary worker `impw`, now closed):
+  - IMPL.md acceptance criteria were committed before any code (`fd5a36a`).
+  - **R1, Routine, lead:** the seeded defect at `48f0572` failed ctest (exit 8, `lower bound: got -2 want -1`). R1 was marked FAILED and C1 BLOCKED. After the fix, `4463b2c` passed and R1 was ACCEPTED; only then was C1 issued.
+  - **C1, Critical, Codex:**
+    - T001 was refused by the worker at intake because the lead had committed to the checkout after issue (a real procedural error). It was superseded by T002.
+    - `channel_accept` accepted T002 at `e709934`, re-running build-test and mutants in the Codex sandbox (exit 0, 3/3 mutants killed).
+    - The lead's different-family review (Claude reviewing GPT) gave approve, bound to the same commit.
+  - The hand-back was filled in (IMPL.md §6, `6c7c8fc`).
+- **Unchanged:** the protected tools match their installed hashes (`4f0e9614…`/`fb62778c…`/`32a815d1…`); `scripts/`, `schemas/` and `tests/` have no diff since `a1c3d38`; harness tests pass 161/161.
+- **Lessons recorded in the skill:**
+  - the lead never commits to a checkout while a delegated task is open;
+  - Codex's `git add`/`commit` need human approval in its pane, because `.git` is read-only in the sandbox.
