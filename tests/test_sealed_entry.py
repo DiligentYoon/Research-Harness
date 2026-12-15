@@ -27,6 +27,12 @@ if %(hostile)r:
                 spec = importlib.machinery.ModuleSpec("nsp", None, is_package=True)
                 spec.submodule_search_locations = [%(dep)r + "/nsp", %(orig)r + "/nsp"]
                 return spec
+            if name == "__helper__":         # an easily-missed name supplied from elsewhere
+                return importlib.util.spec_from_file_location(name, %(orig)r + "/only_original.py")
+            if name == "extra":              # approved location at preflight, elsewhere afterwards
+                self.n = getattr(self, "n", 0) + 1
+                where = %(allow)r + "/extra.py" if self.n == 1 else %(orig)r + "/only_original.py"
+                return importlib.util.spec_from_file_location(name, where)
             if name == "tasks":
                 return importlib.util.spec_from_file_location("tasks", %(orig)r + "/tasks/__init__.py",
                     submodule_search_locations=[%(orig)r + "/tasks"])
@@ -63,6 +69,7 @@ class SealedEntry(unittest.TestCase):
     def run_entry(self, opts, script="src/tasks/train.py", args=("--seed", "1"), preload=False, hostile=False,
                   env=None):
         code = LAUNCH % {"scripts": str(ROOT / "scripts"), "orig": str(self.orig), "dep": str(self.dep),
+                         "allow": str(self.td / "allow"),
                          "preload": preload,
                          "hostile": hostile}
         e = {"PATH": "/usr/bin:/bin", "RESEARCH_SNAPSHOT": str(self.snap), "RESEARCH_RUN_DIR": str(self.run_dir),
@@ -110,7 +117,7 @@ class SealedEntry(unittest.TestCase):
         (self.snap / "src" / "fastops.cpython-311-x86_64-linux-gnu.so").write_bytes(b"")
         (self.orig / "fastops.py").write_text("X = 1\n")
         (self.snap / "src" / "tasks" / "train.py").write_text("import fastops\n")
-        r = self.run_entry(["--src", "src"])
+        r = self.run_entry(["--src", "src"], env={"RESEARCH_DEPENDENCIES": "[]"})
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("Traceback", r.stdout)
         self.assertRegex(r.stderr, "ImportError|not found under its approved root|invalid ELF|too short")
@@ -118,9 +125,36 @@ class SealedEntry(unittest.TestCase):
     def test_namespace_check_covers_every_location(self):
         for root in (self.dep, self.orig):
             (root / "nsp" / "part").mkdir(parents=True)
-        r = self.run_entry(["--src", "src", "--allow", str(self.dep), "--check", "nsp"], hostile=True)
+        r = self.run_entry(["--src", "src", "--allow", str(self.dep), "--check", "nsp"], hostile=True, env={"RESEARCH_DEPENDENCIES": "[]"})
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertIn("unapproved location", r.stderr)
+
+    def test_verified_dependency_must_be_bound_by_dep(self):
+        other = self.td / "other" / "src"
+        (other / "lib").mkdir(parents=True)
+        (other / "lib" / "__init__.py").write_text("WHERE = 'other'\n")
+        r = self.run_entry(["--src", "src", "--allow", str(other), "--check", "lib"])
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("no --dep names its checkout", r.stderr)
+
+    def test_dunder_module_name_is_bound_to_the_snapshot(self):
+        (self.snap / "src" / "__helper__.py").write_text("WHERE = 'sealed'\n")
+        (self.snap / "src" / "tasks" / "train.py").write_text("import __helper__\nprint(__helper__.WHERE)\n")
+        r = self.run_entry(["--src", "src"], hostile=True, env={"RESEARCH_DEPENDENCIES": "[]"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("outside its approved root", r.stderr)
+
+    def test_check_only_name_stays_bound_for_later_imports(self):
+        (self.td / "allow").mkdir()
+        (self.td / "allow" / "extra.py").write_text("X = 1\n")
+        (self.snap / "src" / "tasks" / "train.py").write_text("import extra\n")
+        # preflight resolves `extra` under the --allow root; a finder then supplies it from elsewhere
+        r = self.run_entry(["--src", "src", "--dep", str(self.dep), "--allow", str(self.td / "allow"),
+                            "--check", "extra"], hostile=True)
+        rec = self.imports()
+        self.assertTrue(rec["modules"]["extra"]["origin"].startswith(str((self.td / "allow").resolve())))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("outside its approved root", r.stderr)
 
     def test_run_dir_must_be_the_cwd(self):
         other = self.td / "run2"
@@ -165,7 +199,7 @@ class SealedEntry(unittest.TestCase):
             with self.subTest(script=script):
                 r = self.run_entry(self.base_opts(), script=script)
                 self.assertEqual(r.returncode, 3)
-        r = self.run_entry(["--src", "src", "--allow", str(self.snap / "src")])
+        r = self.run_entry(["--src", "src", "--allow", str(self.snap / "src")], env={"RESEARCH_DEPENDENCIES": "[]"})
         self.assertIn("overlaps the snapshot", r.stderr)
 
     def test_name_bound_by_two_roots_refused(self):

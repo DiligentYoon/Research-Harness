@@ -80,7 +80,7 @@ def top_names(root: str) -> set:
     names = set()
     suffixes = sorted(importlib.machinery.all_suffixes(), key=len, reverse=True)
     for e in os.listdir(root):
-        if e.startswith((".", "__")) or e.endswith((".egg-info", ".dist-info")):
+        if e.startswith(".") or e in ("__pycache__", "__init__.py") or e.endswith((".egg-info", ".dist-info")):
             continue
         full = os.path.join(root, e)
         if os.path.isdir(full):
@@ -187,6 +187,9 @@ def prepare(argv, environ=os.environ):
         if not hit:
             raise Refuse(f"--dep {d} is not inside a dependency checkout verified for this run")
         deps_by_root[d] = hit[0]
+    for c in checked_deps:  # a verified dependency is imported only through a --dep bound to its checkout
+        if not any(inside(d, os.path.realpath(c["checkout"])) for d in deps):
+            raise Refuse(f"dependency {c.get('path')} was verified for this run but no --dep names its checkout")
     allows = [real_dir(d, "--allow") for d in ns["--allow"]]
     for d in deps + allows:
         if inside(d, snap) or inside(snap, d):
@@ -257,6 +260,9 @@ def _finish(ns, rest, snap, srcs, deps, allows, script, bound, dropped, deps_by_
         root = bound.get(name)
         if root is not None and not all(inside(x, root) for x in locs):
             raise Refuse(f"--check {name}: resolves to {locs}, expected under {root}")
+        if root is None:  # bind a check-only name to the approved root it resolved to, for later imports too
+            root = max((r for r in allowed_origins if all(inside(x, r) for x in locs)), key=len)
+            bound[name] = root
         checked[name] = dict(origin=locs[0], locations=locs, **provenance(name, root, snap, deps_by_root))
 
     record = {"schema": "imports/1", "run_id": environ.get("RESEARCH_RUN_ID"), "snapshot": snap,

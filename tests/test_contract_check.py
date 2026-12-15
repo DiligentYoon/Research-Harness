@@ -931,6 +931,9 @@ class Dependency(Gate):
         other = self.td / "dep-other"
         subprocess.run(["/usr/bin/git", "clone", "-q", str(self.dep_src), str(other)], check=True, env=GITENV,
                        capture_output=True)
+        (other / "lib" / "__init__.py").write_text("X = 'other commit'\n")
+        sh(other, "commit", "-qam", "another commit")
+        self.assertNotEqual(sh(other, "rev-parse", "HEAD"), self.pin)
         entry = str(ROOT / "scripts" / "sealed_entry.py")
         (self.repo / "policy" / "run.py").write_text("import lib\nopen('out.txt', 'w').write(lib.__file__)\n")
         sh(self.repo, "commit", "-qam", "use lib")

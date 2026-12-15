@@ -429,4 +429,9 @@ The researcher rejected strict sealing of the submodule (rev 2, reviewed in `doc
   - the install runbook covers `sealed_entry.py` (PROTECTED_OPS §1b);
   - provenance is labeled snapshot / dependency gitlink / distribution metadata / unknown, and the schemas are documented.
 
+**Re-review T028** (`docs/study/codex-T028-review.md`): 4 RESOLVED, 2 PARTIAL, no new BLOCKING/MAJOR. Both partials are now fixed and tested; each new test fails on the previous code.
+- A dependency verified for the run must be bound by a `--dep` inside its checkout, so `--allow` cannot stand in for it. The integrated test now uses a second checkout at a different commit.
+- Dunder-named modules are bound.
+- A `--check`-only name stays bound to the root it resolved to for later imports.
+
 **Researcher action needed (not done by agents):** the original repo has AISL-RL HEAD `19f6cf2` ≠ gitlink `f783517`. The checker refuses it, as tested read-only. Either check out `f783517` in AISL-RL, or commit the new gitlink in the main repo.
