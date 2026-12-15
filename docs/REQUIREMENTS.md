@@ -51,3 +51,31 @@ R-Ops1 (human, 2026-12-15): CLI status lines for Claude Code and Codex inside He
   - Proposal approved by the human before applying (D-021).
 R-Doc4: Record unresolved questions and compatibility issues.
 R-Doc5: Evaluate whether the file channel is a persistent component or a workaround.
+
+## v1.0 release scope (human, 2026-12-15; D-022)
+R-Rel1: **Feature freeze.** Architecture, requirements, and safety policy are unchanged. Only defect fixes and verification needed to meet existing requirements are allowed. No new features, abstractions, generalization, or infrastructure.
+R-Rel2: **Completed and closed:** communication policy (R-Doc6, D-020), CLI status lines (R-Ops1, D-021), analysis environment (D-018).
+R-Rel3: **Step 3.9 (third-party skills) is excluded from the v1.0 release criteria.** Vendored skills stay inactive; each is activated only after individual review and approval when actually needed.
+R-Rel4: **Required Phase 3 verification for v1.0:**
+  - 3.4 gates 1–2
+  - 3.5 approve/refuse on the real path
+  - 3.6 CPU toy experiment and manifest
+  - 3.7 math verification
+  - 3.8 cross-model review (in Phase 4)
+  - 3.10 adapter on a scratch clone
+R-Rel5: **Phase 4 scope:**
+  - all blocking fixtures and mandatory checks;
+  - the single- vs multi-agent comparison limited to small representative tasks, with identical inputs and budget and no presumption of multi-agent superiority;
+  - Isaac Lab GPU validation limited to a minimal smoke test (headless step + checkpoint reload), separately approved and run by the human.
+R-Rel6: **Release criteria:** Go/no-go is requested only when all of these hold:
+  - required Phase 3 gates passed;
+  - all blocking fixtures pass;
+  - Phase 4 complete;
+  - no open BLOCKING/MAJOR issue;
+  - limitations and trust boundary stated;
+  - `evals/RESULTS.md` written;
+  - reproducible install and operating procedures exist.
+
+  The human gives final approval. Unverified items are recorded as unverified, never as PASS.
+R-Rel7: **After v1.0 (not started now):** implementation workflow, G1 C++ deployment framework, MuJoCo sim2sim, hardware deployment.
+

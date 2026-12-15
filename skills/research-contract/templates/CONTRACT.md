@@ -1,6 +1,7 @@
 # Research contract — <project> / <short title>
 
-Status: DRAFT (agents) → APPROVED (human; approval sha256: <filled by the run packet>)
+<!-- This file is hashed into the approval (contract_sha256). Do not record approval status here:
+     editing it after approval changes the digest. Approval lives only in the protected approval record. -->
 
 ## 1. Question and hypothesis
 - Question:

@@ -41,6 +41,7 @@ The human researcher approved the overall architecture direction and authorized 
 | D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
 | D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
 | D-019 | Accepted (lead, after Codex T009) | File-channel v1 scope: engineering tasks only; worker commits; blob-verified materialization; fail-closed staleness. |
+| D-022 | Accepted (human, 2026-12-15) | v1.0 feature freeze. Step 3.9 is out of the release criteria (skills stay inactive). Phase 4 is scoped to small comparison tasks and a minimal GPU smoke test. |
 | D-020 | Accepted (human, 2026-12-15) | Communication policy: Korean for all human-facing communication; English allowed between agents and in code, docs, contracts, and commits. |
 | D-021 | Accepted (human, 2026-12-15) | CLI status lines: native Codex `tui.status_line` items; a Claude Code `statusLine` script using only fields Claude Code provides. |
 | D-018 | Accepted (human, 2026-12-14) | Dependency decisions: analysis env stage 1 (resolve only); CPU-only PyTorch, preferring 2.7.0 parity; copy-mode skill install at 3.9. |
@@ -301,4 +302,13 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
   - Only those two lines changed. Backups are in `~/.research-harness/backups/statusline-20261215/`.
 - **Verified on screen** in both CLIs (SETUP.md, "CLI status lines").
 - **Resolved:** Codex `used-tokens` is cumulative session tokens (759K used vs a 475K window). The worker session was resumed by id to load the new status line.
+
+### D-022 v1.0 feature freeze and release scope (human, 2026-12-15)
+- No new features or infrastructure. Only fixes and verification needed to meet existing requirements (REQUIREMENTS R-Rel1–R-Rel7).
+- D-020, D-021, and the analysis environment are closed as complete.
+- **Step 3.9** is removed from the v1.0 release criteria. Vendored skills remain copied but inactive. Activation needs a per-skill review and human approval. It is reported as "not in scope", not as PASS.
+- **Phase 4:**
+  - comparison on small representative tasks with identical inputs and budget;
+  - GPU limited to an Isaac Lab 2.3.2 headless-step and checkpoint-reload smoke test, run by the human after separate approval.
+- **Unverified items stay labelled unverified** in `evals/RESULTS.md`.
 

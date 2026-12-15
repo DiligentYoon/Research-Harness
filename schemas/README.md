@@ -122,6 +122,14 @@ Rules:
 
 `launch_failed.json` (exec failed): `{"schema": "launch/1", "state": "exec-failed", "error"}`.
 
-The run packet itself is never modified. The experiment ledger and the manifest `outcome` record what happened.
+The run packet itself is never modified, including its `launch` and `outcome` fields: they stay null in the packet, which is bound by its digest. What happened is recorded separately.
+
+## plan/1 (experiment ledger line, `experiments/ledger.jsonl`; one per RUN, append-only)
+`{"schema": "plan/1", "run_id", "arm", "kind": "train"|"eval", "seed": int, "split": "train"|"val"|"test", "selected_on": null|"val", "run_sha256"}`.
+Identity never changes: a second line for the same RUN is refused. Status is derived from evidence by `exp_audit.py`, not written.
+
+## outcome/1 (`experiments/outcomes/<RUN>.json`; collected after the run)
+`{"schema": "outcome/1", "run_id", "run_sha256", "exit_code": int, "metric": str, "value": number|null, "artifacts": [{"path": relpath under the run dir, "sha256"}]}`.
+`value` is null unless the run succeeded. Every artifact must exist under the run dir with that digest.
 
 Examples: `schemas/examples/{valid,invalid}/`. Every invalid example states the rule it violates in its filename.
