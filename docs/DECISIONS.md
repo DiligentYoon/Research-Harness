@@ -442,7 +442,7 @@ The researcher rejected strict sealing of the submodule (rev 2, reviewed in `doc
 - `--dep` must be the dependency's declared import root: inside a verified checkout and providing importable names.
 - `--allow` is reserved for non-gitlink dependencies. The approval reviewer checks this (PROTECTED_OPS §1b). The entry cannot recognize another copy of the dependency under `--allow`; this is a stated limit, not an enforced property.
 - Tests cover the T030 control and a data-directory `--dep`.
-- Per the researcher's instruction not to repeat reviews, this last small change (a removal plus a two-line check) was not sent for another Codex round.
+- On the researcher's instruction, Codex reviewed exactly this final diff (T031, `docs/study/codex-T031-review.md`). Verdict: T030 MAJOR RESOLVED, no new BLOCKING/MAJOR, "Ready for human incremental source review: YES".
 
 **Researcher action needed (not done by agents):** the original repo has AISL-RL HEAD `19f6cf2` ≠ gitlink `f783517`. The checker refuses it, as tested read-only. Either check out `f783517` in AISL-RL, or commit the new gitlink in the main repo.
 
