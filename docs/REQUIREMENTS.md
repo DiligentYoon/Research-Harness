@@ -36,5 +36,18 @@ Phase 0 Bootstrap → Phase 1 Reference study (independent, then exchange) → P
 R-Doc1: Maintain README, AGENTS, CLAUDE, and docs/{REQUIREMENTS, REFERENCE_STUDY, COMPONENT_MATRIX, ARCHITECTURE, IMPLEMENTATION_PLAN, DECISIONS, PROGRESS}.md, plus SETUP.md (AppArmor dependency and sandbox verification).
 R-Doc2: Reference findings cite URL, file path, commit, and evidence. Claims are classed PROVEN, EXPERIMENTAL, or UNSUPPORTED.
 R-Doc3: Repository docs are in English. Reports to the researcher are in Korean.
+R-Doc6 (human, 2026-12-15): Persistent communication policy. All human-facing communication (discussion, progress, reports, approval requests, questions, warnings, summaries) is in Korean. Inter-agent messages, code, comments, technical docs, task contracts, and commit messages may be in English. Original terms, commands, logs, and error messages are preserved. It applies to new sessions and future workflows (AGENTS.md, CLAUDE.md, D-020).
+R-Ops1 (human, 2026-12-15): CLI status lines for Claude Code and Codex inside Herdr. Where supported, show:
+  - model and reasoning effort
+  - context use (%), context tokens and window size
+  - session tokens
+  - 5-hour and weekly limits
+  Constraints:
+  - Keep context occupancy, cumulative session tokens, and account limits distinct.
+  - Compact enough for narrow panes; prefer native features.
+  - Preserve the Herdr hooks and session tracking.
+  - No new dependencies, API calls, telemetry, or background polling.
+  - No installs, root, or sandbox changes.
+  - Proposal approved by the human before applying (D-021).
 R-Doc4: Record unresolved questions and compatibility issues.
 R-Doc5: Evaluate whether the file channel is a persistent component or a workaround.

@@ -6,3 +6,4 @@
 - Keep issued tasks and acceptance records in the lead store `~/.research-harness/<project>/`, never in a worker checkout.
 - Re-run worker checks only inside `codex sandbox -c sandbox_mode="workspace-write"` on a fresh clone (D-014). You have no OS sandbox, so never execute worker-submitted code directly.
 - Stop at L1 gates. Present decisions to the researcher in Korean.
+- Communication policy (AGENTS.md, D-020): every message to the human is in Korean, including status updates, questions, warnings, and approval requests. Technical identifiers, commands, and logs stay verbatim. Task briefs, code, docs, and commits stay in English.

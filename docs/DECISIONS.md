@@ -41,6 +41,8 @@ The human researcher approved the overall architecture direction and authorized 
 | D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
 | D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
 | D-019 | Accepted (lead, after Codex T009) | File-channel v1 scope: engineering tasks only; worker commits; blob-verified materialization; fail-closed staleness. |
+| D-020 | Accepted (human, 2026-12-15) | Communication policy: Korean for all human-facing communication; English allowed between agents and in code, docs, contracts, and commits. |
+| D-021 | Proposed (awaiting human approval) | CLI status lines: native Codex `tui.status_line` items; a Claude Code `statusLine` script using only fields Claude Code provides. |
 | D-018 | Accepted (human, 2026-12-14) | Dependency decisions: analysis env stage 1 (resolve only); CPU-only PyTorch, preferring 2.7.0 parity; copy-mode skill install at 3.9. |
 
 ---
@@ -261,3 +263,28 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
 - Evidence collection redacts env-var values, CLI secret arguments, tokens, and free text matching secret patterns before writing results or manifests. This extends ENPIRE's key-based `security.py`.
 - Videos and recordings are referenced by restricted path, not copied.
 - Test: F-PRIV-1.
+
+### D-020 Communication policy (human, 2026-12-15)
+- **Human-facing communication is in Korean:** discussion, progress updates, reports, approval requests, questions, warnings, and summaries.
+- **English is allowed** for inter-agent messages, task briefs and contracts, channel records, code and comments, technical documentation, and commit messages.
+- Original terminology, commands, paths, logs, and error messages are kept verbatim.
+- **Persistence:**
+  - AGENTS.md, read by Codex and by Claude Code via CLAUDE.md, states the policy for every session.
+  - CLAUDE.md repeats it for the lead.
+  - The lead's user-level memory records it, so it also applies outside this repository.
+  - Workers keep reporting to the lead in English; the lead relays to the human in Korean.
+
+### D-021 CLI status lines (proposed, 2026-12-15; not applied until the human approves)
+- **Inspected:** Claude Code 2.1.347, codex-cli 0.177.4, herdr 0.9.5.
+  - Herdr integrates through hooks only: the Claude `SessionStart` hook and Codex `hooks.json`. It does **not** manage either status line.
+  - The current Claude `statusLine` (user@host:cwd) was set by the lead on 2026-12-15 at the human's `/statusline` request.
+- **Codex:** native `[tui].status_line` items exist for model+reasoning, context use, window size, used tokens, the 5-hour limit, and the weekly limit (item ids read from the installed binary).
+- **Claude Code:** the native `statusLine` command receives these fields on stdin:
+  - `model`, `effort.level`
+  - `context_window.{used_percentage,total_input_tokens,context_window_size}`
+  - `cost.total_cost_usd`
+  - `rate_limits.{five_hour,seven_day}.used_percentage`
+
+  There is **no native cumulative session-token field**.
+- **Proposal and affected files:** see the lead's report of 2026-12-15. Record the outcome here after approval.
+

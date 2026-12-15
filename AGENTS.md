@@ -48,5 +48,11 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 - Strict JSON for machine records (D-015).
 - Isaac Lab stays at **v2.3.2**. Version-specific API knowledge lives only in a project's `adapters/isaaclab-2.3.2/`, never in shared skills.
 
+## Communication policy (D-020; applies to every agent, session, and workflow)
+- **Korean** for everything addressed to the human researcher: discussion, progress updates, reports, approval requests, questions, warnings, and summaries. This includes text a worker writes that is meant to be shown to the human verbatim.
+- **English** is allowed for inter-agent messages, task briefs and contracts, channel records, source code and comments, technical documentation, and commit messages.
+- Keep original technical terms, identifiers, commands, paths, logs, and error messages as they are, inside Korean prose where useful (e.g. `contract_check.py`, `NEEDS-INPUT`, a traceback).
+- A worker (e.g. Codex) reports to the lead in English. The lead relays to the human in Korean. If a worker is ever asked to address the human directly, it writes in Korean.
+
 ## Documentation
-Repository docs are in English. Reports to the human researcher are in Korean. Claims about references cite URL, path, and commit, and are classed PROVEN, EXPERIMENTAL, or UNSUPPORTED.
+Repository docs are in English. Human-facing reports follow the communication policy above. Claims about references cite URL, path, and commit, and are classed PROVEN, EXPERIMENTAL, or UNSUPPORTED.
