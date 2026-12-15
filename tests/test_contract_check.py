@@ -638,6 +638,7 @@ class Seal(unittest.TestCase):
 
     def test_final_verification_gate_stops_publish(self):
         # the LAST find (verification) reports an offending entry; normalization has already run
+        os.chmod(self.R / "src" / "pkg" / "a.py", 0o666)  # so reaching 0644 proves the chmod step ran
         i = self.body.rindex("/usr/bin/find")
         body = self.body[:i] + self.fake("find-reports", 'echo "$2"') + self.body[i + len("/usr/bin/find"):]
         r = self.seal(body)
