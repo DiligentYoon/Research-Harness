@@ -24,7 +24,7 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 ## Permission levels (D-017)
 - **L0 (autonomous):** study, docs, harness code, schemas, delegation, cross-model review, stdlib tests, approved CPU-only checks, local commits after secret checks.
 - **L1 (ask the human):** dependency installs, unapproved third-party scripts, research objective/metric/seed/budget changes, simulator or GPU launches, privileged installs, scope expansion, remote git operations.
-- **L0 exception (D-030):** headless CPU-only MuJoCo runs as implementation tests, with a stated time limit, a simulator-only DDS domain, the loopback interface only, no hardware backend and no robot network, inside the normal sandbox. MuJoCo GUI, GPU/Isaac Lab and anything hardware stay L1; robot control stays L2.
+- **L0 exception (D-030):** headless CPU-only MuJoCo runs as implementation tests, with an enforced time limit (e.g. `timeout <s>`), a simulator-only DDS domain, the loopback interface only, no hardware backend and no robot network, inside the normal sandbox. MuJoCo GUI, GPU/Isaac Lab and anything hardware stay L1; robot control stays L2.
 - **L2 (never):** agent `sudo`, sandbox or approval bypass, editing protected approval records, robot operation, leaking credentials or private data, unapproved experiments.
 
 ## Roles

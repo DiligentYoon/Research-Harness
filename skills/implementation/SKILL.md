@@ -13,7 +13,7 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 - Lead store: `~/.research-harness/<project>/`. No remote creation or push without approval.
 
 ## Spec file
-`impl/<UNIT>/IMPL.md` from `templates/IMPL.md`: one file per project or independent unit (G1 Deployment: one file for DEP-000…DEP-010). A Routine task needs no file: its commit message ends with `Acceptance: <checks> PASS`.
+`impl/<UNIT>/IMPL.md` from `templates/IMPL.md`: one file per project or independent unit (G1 Deployment: one file for DEP-000…DEP-010). A Routine task needs no file **only if** it is standalone, has no dependents, and is not part of a W2 sub-task; its commit message then records the checks run and their result as `Acceptance: <checks> PASS`. Otherwise it gets a task row like any other.
 
 ## Procedure
 1. **Requirements.** Inputs, human-fixed decisions, out of scope.
@@ -22,9 +22,12 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 4. **Decompose.** Task table rows: ID, scope, tier, depends-on, **acceptance criteria and verification method, fixed before coding**. Changing them afterwards is recorded with a reason; changing a human-fixed criterion is `NEEDS-INPUT`.
 5. **Implement.** TDD where testable (Standard/Critical). One code writer per checkout.
 6. **Verify & review.** Record command, exit code, and commit for each check. A check not run is `NOT RUN`, never PASS. When a test is the main evidence, show it fails on a seeded defect (mutant) or without the change.
-7. **Accept & integrate.** Per tier below. Set the row's status: `ACCEPTED <commit>`, `FAILED`, or `BLOCKED`.
+7. **Accept & integrate.** Per tier below. Set the row's status: `ACCEPTED <commit>`, `FAILED`, or `BLOCKED`. A Critical row is `ACCEPTED` only when channel acceptance (if delegated) **and** the review `approve` both hold for the same commit.
 
-**Dependency rule:** a task starts only when every task in its depends-on column is `ACCEPTED`. A failed task is fixed and re-verified (lead: same ID; delegated: new task ID with `parent`, file-channel rule) before any dependent starts.
+**Dependency rule:** a task starts only when every task in its depends-on column is `ACCEPTED`. A failed task is fixed and re-verified before any dependent starts:
+- lead work: same row ID, new commit;
+- delegated, rejected by `channel_accept.py`: new task ID with `parent` = the rejected one (supersession);
+- delegated, channel-accepted but the review rejects: the row is `FAILED`; the fix is a new task ID with `parent: null` that cites the earlier ID in `goal` (a channel-accepted task cannot be superseded), followed by a fresh review of the new commit.
 
 ## Tiers
 | Tier | Typical | Who | Acceptance |
@@ -33,10 +36,12 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 | Standard | module with a clear spec | lead, or Codex via `file-channel` | declared checks pass; delegated → `channel_accept.py accept` exit 0 |
 | Critical | algorithm math, core interface, concurrency, real-time loop, hardware command path, safety limit, obs/action mapping vs training | author + **different-family** reviewer | Standard acceptance **and** `cross-model-review` `approve` bound to the same commit/tree; dependent math steps VERIFIED (`math-verification`) |
 
+**Research-critical surfaces** (frozen surface, metric, evaluator, run, claim) are never Routine or Standard: route them at intake by the `file-channel` research-critical rule (manual acceptance with contract and frozen-file checks and a current cross-family review).
+
 The lead sets the tier. Raising it is free; lowering a Critical item needs a written reason in IMPL.md. TDD and independent review are not required for Routine tasks.
 
 ## Execution limits (D-017 as amended by D-030)
-- L0: C++/Python builds, unit tests, ONNX CPU inference, and **headless CPU MuJoCo** runs with a stated time limit, a simulator-only DDS domain, loopback interface only, no hardware backend, no robot network, inside the normal sandbox.
+- L0: C++/Python builds, unit tests, ONNX CPU inference, and **headless CPU MuJoCo** runs with an **enforced** time limit (`timeout <s>` around the command, or a hard limit inside the test that terminates it), a simulator-only DDS domain, loopback interface only, no hardware backend, no robot network, inside the normal sandbox. Delegated, such checks are ordinary `runs_in: "codex-sandbox"` mandatory checks.
 - L1 (ask): dependency downloads/installs, MuJoCo GUI, GPU/Isaac Lab runs, anything hardware-related.
 - L2 (never): acquiring robot control or sending commands to a robot. The human does that.
 

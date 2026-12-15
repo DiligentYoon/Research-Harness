@@ -54,7 +54,7 @@ Untested:
 
 Hence the rules:
 - **Agents never operate hardware** (S7, unconditional).
-- In v1, every simulator, GPU, or budgeted launch is **human-operated** (D-012).
+- In v1, every simulator, GPU, or budgeted launch is **human-operated** (D-012). Exception (D-030): headless CPU MuJoCo implementation tests under the AGENTS.md L0 conditions.
 - Anything that must resist both agents lives in **root-owned** locations written only by the human via `sudo` (D-006).
 
 ## 3. Roles
@@ -136,7 +136,7 @@ A worker-initiated request goes in `requests/<RID>.md`, and the worker's turn en
    - run under `codex sandbox -c sandbox_mode="workspace-write"` with cwd = that clone. Only the clone is writable; the lead store, `$HOME`, and the network are not (PROVEN probe);
    - no secrets in the environment and no launch authority.
 
-   Missing, skipped, or failing checks block acceptance; reported exit codes alone are not evidence. Checks that need a simulator or GPU are not run by agents: the human runs them, and the lead independently validates the human-run evidence (log hashes, run manifest).
+   Missing, skipped, or failing checks block acceptance; reported exit codes alone are not evidence. Checks that need a simulator or GPU are not run by agents (except D-030 headless CPU MuJoCo tests, which are ordinary `codex-sandbox` checks): the human runs them, and the lead independently validates the human-run evidence (log hashes, run manifest).
 4. Evidence files exist under approved roots and match their hashes. No truncation.
 5. For research-critical work, an explicit **positive** cross-family review result bound to the same snapshot digest. A negative or stale review blocks acceptance even when the checks pass [B1].
 6. The lead writes `acceptance/<TASK>.md` binding:
