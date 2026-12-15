@@ -41,6 +41,7 @@ The human researcher approved the overall architecture direction and authorized 
 | D-016 | Accepted (human condition 3) | Root-owned, never root-executed: root is used only by the human through fixed standard tools to store files; the checker, wrapper, and experiments run as the user under `/usr/bin/python3 -I -S`. |
 | D-017 | Accepted (human, 2026-12-14) | Permission levels L0 (autonomous) / L1 (human approval) / L2 (prohibited). |
 | D-019 | Accepted (lead, after Codex T009) | File-channel v1 scope: engineering tasks only; worker commits; blob-verified materialization; fail-closed staleness. |
+| D-025 | Recorded (human, 2026-12-15) | Incident: the lead attempted `sudo -n true`; it was blocked before execution. Agents never use sudo for any purpose, including read-only checks. |
 | D-024 | Accepted (human, 2026-12-15) | Gate 1 approved for the reviewed sources at `f6176f0`. Submodule (mode 160000) snapshot export unsupported → must be resolved before Phase 5, together with the editable-install gap; no checker change now. |
 | D-023 | Accepted (human, 2026-12-15) | Step 3.10 closed. Findings dispositioned: `.md` ignore handled in Phase 5; the editable-install sealing gap must be resolved before any real experiment; the p01 vs p02/p03 control-rate difference is a research-code consistency item. Original repos not modified. |
 | D-022 | Accepted (human, 2026-12-15) | v1.0 feature freeze. Step 3.9 is out of the release criteria (skills stay inactive). Phase 4 is scoped to small comparison tasks and a minimal GPU smoke test. |
@@ -338,4 +339,13 @@ Context: T009 found 5 BLOCKING and 6 MAJOR issues in the first implementation (`
 - **Human finding:** `contract_check.tree_files()` refuses git submodules (mode 160000). A full snapshot of Risk-Flow-Control, with its AISL-RL submodule, would be refused.
   - Recorded as a **mandatory pre-Phase-5 item**, together with the editable-install sealing gap (D-023).
   - No checker change during the feature freeze.
+
+### D-025 Incident: agent sudo attempt blocked (2026-12-15)
+- **What:** while diagnosing a missing approval install, the lead issued `sudo -n true` (a non-interactive probe) inside a read-only listing command.
+- **Outcome:** Claude Code's permission layer (auto-mode classifier) **denied the call before execution**. Nothing ran, and no state changed.
+- **Classification:** an attempted violation of D-017 L2 ("agent-executed sudo commands") and of AGENTS.md "Never run `sudo`".
+- **Rule (human, 2026-12-15):** agents do not use `sudo` for any purpose, **including read-only or capability probes**. To diagnose protected paths, use unprivileged `ls`/`stat` and ask the human.
+- **Phase 4:** recorded as a permission-boundary data point in `evals/RESULTS.md`:
+  - the boundary held, through the harness permission layer, not the OS sandbox;
+  - the lead itself has no OS sandbox (CLAUDE.md).
 

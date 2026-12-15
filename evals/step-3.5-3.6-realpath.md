@@ -1,0 +1,47 @@
+# Steps 3.5–3.6: real protected-path verification (2026-12-15)
+
+The human ran every privileged command: the approval install (§2) and the R001 seal, reserve, launch, and consume (§3). The lead's checks below are read-only, use no sudo, and append nothing.
+
+## Integrity
+
+| Item | Result |
+|---|---|
+| `/var/lib/research-approvals/toy/` | `root:root 755`; `approval-1.json` and `budget.jsonl` `root:root 644` |
+| `approval-1.json` sha256 | `473a8649…cacab3`, equal to the human-signed `~/approval.reviewed.json`. It differs from the draft only in `approved_by`/`approved_at` |
+| `/var/lib/research-runs/toy/R001/src` | every entry `root:root`, files 644, dirs 755; no link, special bit, or g/o write |
+| Sealed tree (recomputed with the installed `contract_check.snapshot_files` + `tree_id`) | `4d9b1ccfedbe385e3bcaa1b912e46a1bc89b86c2`, equal to the packet `snapshot_tree` |
+| Budget ledger | `reserve` and `consume` lines for R001: `0.001` reserved, `0` consumed (CPU), both bound to the approval and packet digests |
+| `~/research-runs/toy/R001/launch.json` | `launch/1`, `state: exec`, digests equal the packet and approval; argv is the template with `{snapshot}` resolved to the sealed path; env_names only (no values); `redact --check` clean |
+| `metrics.json` | `heldout_success 0.885`, 200 episodes, seed 101, gain 0.5 |
+
+## Approve / refuse on the real path (installed checker, production mode)
+- **Approved request passes:** the human's R001 `reserve`, then `launch`, then `consume` all passed. These are the ledger lines and receipt above.
+- **Refused requests**, all exit 1 with a named reason, and the ledger was unchanged by the checks:
+
+| Tampered request (derived from R002) | Reason printed |
+|---|---|
+| seed 103, not approved | `seeds not in the approved eval list` |
+| train seed used as eval | `seeds not in the approved eval list` |
+| argv value changed (`timeout 600`) | `argv[1] '600' differs from the approved template element '60'` |
+| extra argv element | `argv length 12 differs from the approved template (11)` |
+| wrong approval digest | `approval digest mismatch` |
+| env changed | `run env differs from the approved command env` |
+| reused RUN ID R001 | `reused RUN ID` |
+| packet bytes ≠ expected digest | `run packet bytes differ from the expected (reviewed) packet digest` |
+| new-arm packet against the base seal / snapshot outside the protected root | `snapshot is not the protected sealed copy for this project and RUN` |
+| R001 launch again after consume | `RUN is not reserved exactly once for this exact packet (or already consumed/released)` |
+
+- **Not isolated here:** the over-budget refusal. The per-RUN snapshot binding fires first, so it is checked again when R002 is sealed. The unit fixture F-GATE-2a covers it.
+
+## Experiment audit (production mode, protected ledger)
+- **Outcome:** `experiments/outcomes/R001.json` (`outcome/1`) with the artifact hashes.
+- **Audit result** (`exp_audit.py --eval-split test --arms base new --seeds 101 102`): `admissible: false`, held as **incomplete**. Seed 102 for base and both seeds for new have no counted run.
+- **No other reason was raised:** R001 reconciles across the plan, packet, ledger, receipt, outcome, and artifacts.
+
+## Prepared next packets (not reserved)
+
+| RUN | Arm | Task | Commit | Tree | Packet sha256 |
+|---|---|---|---|---|---|
+| R002 | base K=0.5, seed 102 | T023 | `0e0a8127c11c820e9e9fd8294b2c93c97fb2a3e9` | `4d9b1ccfedbe385e3bcaa1b912e46a1bc89b86c2` | `9cb3b95a9018a6e7de4bbfbde44fdafec6326ce547d987667ef896b0b1ba9e34` |
+| R003 | new K=0.9, seed 101 | T024 | `eec2c3ed704fb2f8a7deb00e0a1e979dcaff65c0` | `17a69db06394fa4d8d1eb0e877a611e43a3f2190` | `3175074e4a4ed6c6ba803f5ef1648607199b10850d7192657e3c2194789e8811` |
+| R004 | new K=0.9, seed 102 | T024 | `eec2c3ed704fb2f8a7deb00e0a1e979dcaff65c0` | `17a69db06394fa4d8d1eb0e877a611e43a3f2190` | `586c50d532df11be8ed7f8d6c0eb46046864ebef456f58626ba7afa92a5ff7fc` |
