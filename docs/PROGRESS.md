@@ -189,3 +189,7 @@ Findings during implementation:
 - **Lessons recorded in the skill:**
   - the lead never commits to a checkout while a delegated task is open;
   - Codex's `git add`/`commit` need human approval in its pane, because `.git` is read-only in the sandbox.
+
+## 2026-12-16: G1-Deployment DEP-000 accepted (first use of the Implementation Workflow)
+- Repo `~/Repos/G1-Deployment` (local only) @ `a0c3abe`; spec and progress in its `impl/G1/IMPL.md`. Codex session `g1w` works in that repo; lead store `~/.research-harness/g1-deployment/`.
+- No harness change. Next: DEP-001, which needs the human's approval of the architecture.
