@@ -167,10 +167,18 @@ class SealedEntry(unittest.TestCase):
         other = self.td / "other" / "src"
         (other / "lib").mkdir(parents=True)
         (other / "lib" / "__init__.py").write_text("WHERE = 'other'\n")
+        (self.dep.parent / "assets" / "meshes.py").unlink()  # a data directory: provides no import name
+        (self.dep.parent / "assets" / "g1.urdf").write_text("<robot/>\n")
         r = self.run_entry(["--src", "src", "--dep", str(self.dep.parent / "assets"), "--allow", str(other),
                             "--check", "lib"])
         self.assertEqual(r.returncode, 3, r.stderr)
-        self.assertRegex(r.stderr, r"lib (resolves outside|not found under) its approved root .*/dep\b")
+        self.assertIn("provides no importable top-level name", r.stderr)
+
+    def test_inert_files_elsewhere_in_the_checkout_do_not_matter(self):
+        (self.dep.parent / "docs").mkdir()
+        (self.dep.parent / "docs" / "json.py").write_text("# example\n")  # T030 control: must not refuse
+        r = self.run_entry(self.base_opts())
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_namespace_across_two_approved_roots_is_refused_cleanly(self):
         for root in (self.td / "a", self.td / "b"):

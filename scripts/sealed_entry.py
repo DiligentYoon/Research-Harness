@@ -186,6 +186,8 @@ def prepare(argv, environ=os.environ):
         hit = [c for c in checked_deps if inside(d, os.path.realpath(c["checkout"]))]
         if not hit:
             raise Refuse(f"--dep {d} is not inside a dependency checkout verified for this run")
+        if not top_names(d):  # a --dep is the dependency's declared import root, not any directory in it
+            raise Refuse(f"--dep {d} provides no importable top-level name (give the dependency's import root)")
         deps_by_root[d] = hit[0]
     for c in checked_deps:  # a verified dependency is imported only through a --dep bound to its checkout
         if not any(inside(d, os.path.realpath(c["checkout"])) for d in deps):
@@ -204,13 +206,6 @@ def prepare(argv, environ=os.environ):
             if n in bound and bound[n] != root:
                 raise Refuse(f"import name {n} provided by two roots: {bound[n]}, {root}")
             bound[n] = root
-    for c in checked_deps:  # names a verified checkout provides (its root and src-style subdirs) stay bound to it,
-        croot = os.path.realpath(c["checkout"])  # so no other copy of the dependency can supply them
-        subs = [croot] + [os.path.join(croot, e) for e in sorted(os.listdir(croot))
-                          if not e.startswith(".") and os.path.isdir(os.path.join(croot, e))]
-        for sub in subs:
-            for n in top_names(sub):
-                bound.setdefault(n, croot)
     pre = sorted(n for n in bound if n in sys.modules)
     if pre:
         raise Refuse(f"research modules already imported before the entry ran: {pre}")

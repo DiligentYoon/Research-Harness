@@ -58,6 +58,9 @@ echo "$REVIEWED_SE  /usr/local/lib/research-harness/sealed_entry.py" | sha256sum
 ```
 For a project with a gitlink dependency, the approved command runs the research script through the installed entry (D-027), for example:
 `["<env python>", "-I", "/usr/local/lib/research-harness/sealed_entry.py", "--src", "src", "--dep", "<repo>/AISL-RL/src", "--allow", "<IsaacLab>", "--check", "isaaclab", "--check", "tasks", "--check", "lib", "--cwd-link", "src", "--", "src/tasks/<stage>/scripts/train.py", ...]`.
+When reviewing such an approval, check two rules. The entry enforces only part of them: it binds `--dep` to the verified checkout and requires `--dep` to provide import names. It cannot recognize another copy of the dependency under `--allow`.
+- `--dep` is the gitlink dependency's own import root inside the repo (e.g. `<repo>/AISL-RL/src`).
+- `--allow` lists only non-gitlink dependencies (Isaac Lab), never another copy of the gitlink dependency.
 Before export, reserve and launch, the dependency checkout must be at the main repo's gitlink and clean. Aligning it is the researcher's job; the tools never pull, update or commit.
 
 ## 2. Per project: approval versions and the ledger (step 3.5)

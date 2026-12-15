@@ -438,6 +438,12 @@ The researcher rejected strict sealing of the submodule (rev 2, reviewed in `doc
 - The top-level names a verified checkout provides (its root and its immediate subdirectories, e.g. `src/lib`) are bound to that checkout. A second copy of the dependency given through `--allow` cannot supply them, even when `--dep` names only a subdirectory.
 - A namespace spanning several approved roots is refused cleanly (exit 3) instead of crashing.
 
+**T030** (`docs/study/codex-T030-review.md`): the namespace fix is RESOLVED. The checkout-wide name scan caused a new MAJOR (an inert `<checkout>/docs/json.py` refused a valid launch), so it was removed. Final rule:
+- `--dep` must be the dependency's declared import root: inside a verified checkout and providing importable names.
+- `--allow` is reserved for non-gitlink dependencies. The approval reviewer checks this (PROTECTED_OPS §1b). The entry cannot recognize another copy of the dependency under `--allow`; this is a stated limit, not an enforced property.
+- Tests cover the T030 control and a data-directory `--dep`.
+- Per the researcher's instruction not to repeat reviews, this last small change (a removal plus a two-line check) was not sent for another Codex round.
+
 **Researcher action needed (not done by agents):** the original repo has AISL-RL HEAD `19f6cf2` ≠ gitlink `f783517`. The checker refuses it, as tested read-only. Either check out `f783517` in AISL-RL, or commit the new gitlink in the main repo.
 
 ### D-028 Phase 5 items 3–5 for Risk-Flow-Control (prepared in the scratch clone; applying to the original repo awaits human approval)
