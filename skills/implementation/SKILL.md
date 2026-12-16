@@ -8,7 +8,7 @@ description: Use when implementing software in a bound target repository, either
 Procedure only. Code, build files, configs, and tests live in the **target repo**, never in the harness. Gates in AGENTS.md (D-017) always win over this skill.
 
 ## Target repo
-- **Standalone:** the project's own repo (e.g. `~/Repos/G1-Deployment`). Its `AGENTS.md` names build/test commands, reference pins, and the hardware boundary.
+- **Standalone:** the project's own repo (e.g. `~/Repos/AISL-MuJoCo`). Its `AGENTS.md` names build/test commands, reference pins, and the hardware boundary.
 - **Research sub-task:** the research repo itself. No new repo.
 - Lead store: `~/.research-harness/<project>/`. No remote creation or push without approval.
 

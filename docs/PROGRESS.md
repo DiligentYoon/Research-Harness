@@ -193,3 +193,7 @@ Findings during implementation:
 ## 2026-12-16: G1-Deployment DEP-000 accepted (first use of the Implementation Workflow)
 - Repo `~/Repos/G1-Deployment` (local only) @ `a0c3abe`; spec and progress in its `impl/G1/IMPL.md`. Codex session `g1w` works in that repo; lead store `~/.research-harness/g1-deployment/`.
 - No harness change. Next: DEP-001, which needs the human's approval of the architecture.
+
+## 2026-12-16: G1 project: DEP-001…DEP-009 accepted, binding moved to AISL-MuJoCo (D-032)
+- Status and evidence: `~/Repos/G1-Deployment/impl/G1/IMPL.md` (§5, §6, §8). Simulation baseline: AISL-MuJoCo `8a0299d` (`v0.1.0-sim2sim`), merged into its `main` as `385b5b5`.
+- Next: DEP-010 in a new repository, after a separate instruction; handover in `~/Repos/G1-Deployment/impl/G1/dep010/HANDOVER.md`.
