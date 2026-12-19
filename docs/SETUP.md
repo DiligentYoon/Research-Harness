@@ -1,6 +1,6 @@
 # Setup and Environment Verification
 
-Host verified on 2026-12-14. Repeat the verification on every new machine.
+Host verified on 2026-12-14. Repeat the verification on every new machine. Project frameworks (simulators, training libraries) are not harness prerequisites; each project pins and verifies its own.
 
 ## Verified environment
 
@@ -11,7 +11,6 @@ Host verified on 2026-12-14. Repeat the verification on every new machine.
 | Claude Code | 2.1.346 | `claude --version` |
 | Codex CLI | 0.177.4 (sandbox: workspace-write, approvals: on-request; UI footer shows model "GPT-6.3-Astra") | `codex --version` |
 | bubblewrap | 0.9.0 (`/usr/bin/bwrap`) | `bwrap --version` |
-| Isaac Lab (research env, **do not upgrade**) | v2.3.2 (`~/Repos/IsaacLab`) | `git -C ~/Repos/IsaacLab describe --tags` |
 
 The Herdr integrations for Claude Code and Codex are installed (`~/.codex/hooks.json`, `~/.codex/herdr-agent-state.sh`), so Herdr can track both agents' lifecycle state.
 
@@ -69,7 +68,7 @@ Inside the Codex sandbox (workspace-write, no escalation):
 | `herdr agent list` | 1 | `PermissionDenied` (**Herdr socket unreachable from sandbox**) |
 | `herdr agent prompt lead '...'` | 1 | `PermissionDenied` |
 
-Consequence: Codex cannot call Herdr. Lead-to-Codex delegation uses Herdr (`agent prompt --wait`). Codex-to-lead results and requests use the workspace file channel (`.harness/channel/`, see `docs/ARCHITECTURE.md`). The T000 round trip was verified: the task-file sha256 matched and request R000 was delivered.
+Consequence: Codex cannot call Herdr. Lead-to-Codex delegation uses Herdr (`agent prompt --wait`). Codex-to-lead results and requests use the workspace file channel (`.harness/channel/`, see `docs/ARCHITECTURE.md`). A bootstrap round trip was verified on 2026-12-14: the task-file sha256 matched and a worker request was delivered.
 
 ## Writable roots, sockets, and devices (T004, 2026-12-14)
 
@@ -120,13 +119,13 @@ Trust boundary summary (see ARCHITECTURE §2):
 1. `herdr status` reports `endpoint_compatible: yes`.
 2. `bwrap --unshare-net --ro-bind / / true` exits 0.
 3. In a Codex pane: `ls` succeeds, and writing outside the workspace fails.
-4. Channel round trip: run task T000 (`.harness/channel/tasks/T000.md`) and compare the sha256.
+4. Channel round trip: issue a trivial task with `scripts/channel_accept.py issue`, let the worker answer it, and accept it (skill `file-channel`).
 
 ## CLI status lines (D-021; applied 2026-12-15 with human approval)
 **Backup** of the previous configs, with SHA-256 in `SHA256SUMS`: `~/.research-harness/backups/statusline-20261215/` holds `claude-settings.json` and `codex-config.toml`. To restore, copy them back.
 
 **Claude Code** (2.1.347):
-- **Change:** `~/.claude/settings.json` changes only `statusLine.command` → `/home/aisl_hong/.claude/statusline.sh`. The `SessionStart` Herdr hook, model, and theme are unchanged.
+- **Change:** `~/.claude/settings.json` changes only `statusLine.command` → `$HOME/.claude/statusline.sh`. The `SessionStart` Herdr hook, model, and theme are unchanged.
 - **Script:** `~/.claude/statusline.sh`, with a copy in `templates/claude-statusline.sh`. It makes one `/usr/bin/jq` call on the JSON Claude Code passes in. No network, polling, or `refreshInterval`.
 - **Output:** `Opus 5.5·medium │ ctx 346k/1M 34% │ ac 87% │ used 5h 29% 7d 12%` (verified in the live lead pane).
   - `ctx A/B P%`: tokens now in the context (`total_input_tokens`) over the **full** window (`context_window_size`); P = A×100/B, the same denominator for count and percentage.
@@ -144,13 +143,13 @@ Trust boundary summary (see ARCHITECTURE §2):
   - Codex labels its limits as **remaining** ("left"), the opposite of Claude Code's `used`. Both labels are explicit on screen.
   - In a 79-column pane the line wraps to two rows.
   - `used-tokens` is **cumulative session tokens**. After resuming the long-running worker session it showed `Context 43% used · 475K window · 759K used`, and 759K exceeds the window.
-- **Applying to a running session:** Codex reads `config.toml` only at start. On 2026-12-15 the idle worker was exited (Ctrl+C) and restarted in the same pane with its history kept: `herdr agent start codex --kind codex --pane w3:p2 -- resume <SESSION_ID>`. Codex prints the id on exit; use the explicit id, not `--last`, because `--last` may pick a newer side session. Sandbox defaults come from `config.toml`, so they are unchanged.
+- **Applying to a running session:** Codex reads `config.toml` only at start. On 2026-12-15 the idle worker was exited (Ctrl+C) and restarted in the same pane with its history kept: `herdr agent start codex --kind codex --pane <pane> -- resume <SESSION_ID>`. Codex prints the id on exit; use the explicit id, not `--last`, because `--last` may pick a newer side session. Sandbox defaults come from `config.toml`, so they are unchanged.
 - **Claude Code** picks up `statusLine` changes without a restart (verified live). If a restart is ever needed, `claude --resume <id>` (or `/resume`) keeps the conversation.
 
 ## Analysis environment `harness-analysis` (D-018; installed 2026-12-15 with human approval)
-- **Prefix:** `~/.research-harness/envs/harness-analysis` (Python 3.12.16, CPU-only PyTorch 2.7.0). Package cache: `~/.research-harness/pkgs`. Base, the `isaaclab` env, and the base package caches were verified unchanged.
-- **Run tools** with `env -i HOME=$HOME PATH=/usr/bin:/bin ~/.research-harness/envs/harness-analysis/bin/python -I <script>`. Never activate it inside the Isaac Lab shell.
-- **Verification:** `envs/check_harness_analysis.py`. Results are in DEPENDENCY_INVENTORY §9.
+- **Prefix:** `~/.research-harness/envs/harness-analysis` (Python 3.12.16, CPU-only PyTorch 2.7.0). Package cache: `~/.research-harness/pkgs`. Base and the existing project envs and package caches were verified unchanged.
+- **Run tools** with `env -i HOME=$HOME PATH=/usr/bin:/bin ~/.research-harness/envs/harness-analysis/bin/python -I <script>`. Never activate it inside a project environment's shell.
+- **Verification:** `envs/check_harness_analysis.py` (all checks pass). The exact resolved package set with hashes and licenses is `envs/harness-analysis.resolution.json`.
 
 ## Protected tools: gate 2 install (2026-12-15; human-run; verified by the lead)
 - **The human ran** `docs/PROTECTED_OPS.md` §1 with the gate-1 digests (D-024).
@@ -162,3 +161,10 @@ Trust boundary summary (see ARCHITECTURE §2):
   - `find … \( -type l -o -perm /7022 -o ! -user root \)` over the three roots found nothing: no links, no special bits, no group/other write, no non-root owner.
 - **Never executed as root.** Both tools run only as the ordinary user (they refuse euid 0).
 
+## Protected tools: current install (D-027 upgrade, human-run)
+Installed under `/usr/local/lib/research-harness/` (root-owned, mode 644) and byte-identical to `scripts/`:
+- `contract_check.py` sha256 `4f0e961418a4dea283ce2d1718bb69961f06ef0f3b6d78a8fcab5171966edb47`
+- `research_launch.py` sha256 `fb62778c5b51fc2614a994fb02989a6869de0e4ac7bf4e039a1070e326592f2b`
+- `sealed_entry.py` sha256 `32a815d1197cec4ec4f393e3707ea93e40c053ed2055eeb25aad3631ba1f31fe`
+
+Check before relying on them: `sha256sum /usr/local/lib/research-harness/*.py scripts/{contract_check,research_launch,sealed_entry}.py`.

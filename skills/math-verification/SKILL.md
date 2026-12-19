@@ -18,7 +18,7 @@ A derivation is a ledger, not prose. Every step has its assumptions and **one** 
    - **Numerical oracle:** e.g. a discrete Lyapunov solve (`scipy.linalg.solve_discrete_lyapunov`, with its transpose convention checked) plus the residual `‖AᵀPA − P + Q‖` and the spectral radius `ρ(A) < 1`; finite differences vs autograd, in float64, at random points **away from** contact switches or `abs`/`clip` kinks, with stated tolerances.
    - **Property test:** invariants over random inputs (shapes, symmetry, positive-definiteness, conservation).
    - **UNVERIFIED:** state why. This is visible in the ledger and blocks claims.
-4. Run checks only in the **analysis env** (`~/.research-harness/envs/harness-analysis`), CPU only, never in the Isaac Lab env (D-018). Until that env is installed, checks needing SymPy, SciPy, or torch stay `PENDING-ENV`.
+4. Run checks only in the **analysis env** (`~/.research-harness/envs/harness-analysis`), CPU only, never in a project environment (D-018). Until that env is installed, checks needing SymPy, SciPy, or torch stay `PENDING-ENV`.
 5. Record exact outputs (residuals, tolerances, seeds) in the ledger. Don't paraphrase.
 
 ## Rules

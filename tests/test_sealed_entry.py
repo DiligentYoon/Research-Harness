@@ -168,7 +168,7 @@ class SealedEntry(unittest.TestCase):
         (other / "lib").mkdir(parents=True)
         (other / "lib" / "__init__.py").write_text("WHERE = 'other'\n")
         (self.dep.parent / "assets" / "meshes.py").unlink()  # a data directory: provides no import name
-        (self.dep.parent / "assets" / "g1.urdf").write_text("<robot/>\n")
+        (self.dep.parent / "assets" / "robot.urdf").write_text("<robot/>\n")
         r = self.run_entry(["--src", "src", "--dep", str(self.dep.parent / "assets"), "--allow", str(other),
                             "--check", "lib"])
         self.assertEqual(r.returncode, 3, r.stderr)

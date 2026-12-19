@@ -15,7 +15,7 @@ Conventions — State coordinates are the standard basis of a dimensionless real
 Run from the repository root with the analysis interpreter.
 
 ```bash
-/home/aisl_hong/.research-harness/envs/harness-analysis/bin/python -I -B skills/math-verification/examples/run_examples.py
+~/.research-harness/envs/harness-analysis/bin/python -I -B skills/math-verification/examples/run_examples.py
 ```
 
 Verbatim output

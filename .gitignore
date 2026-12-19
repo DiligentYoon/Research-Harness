@@ -1,2 +1,3 @@
 refs/
 __pycache__/
+.harness/

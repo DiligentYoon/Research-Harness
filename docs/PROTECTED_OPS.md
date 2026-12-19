@@ -3,11 +3,7 @@
 Every command here is typed by the **human researcher**. Agents never run `sudo` (D-017 L2).
 `sudo` is used only to **store** files, with fixed standard tools (`/usr/bin/install`, `/usr/bin/mkdir`, `/usr/bin/cp`, `/usr/bin/chown`, `/usr/bin/chmod`, `/usr/bin/tee`, `/usr/bin/find` with `-exec /usr/bin/chmod`). **Nothing from this repository ever executes as root.** Both Python tools refuse to run when `euid == 0`: `research_launch.py` before importing any local module, and `contract_check.py` at entry to `main`.
 
-Status: **awaiting human source review (step 3.4, gate 1).** Do not perform §1 until you have reviewed and approved these files:
-- `scripts/contract_check.py`
-- `scripts/research_launch.py`
-- `tests/test_contract_check.py`
-- this file
+Status: installed by the human (§1 on 2026-12-15, §1b for D-027). Any change to `scripts/contract_check.py`, `scripts/research_launch.py` or `scripts/sealed_entry.py` needs a new human source review and a reinstall before it counts; until then the installed copies stay authoritative.
 
 Conventions for every block:
 - Run blocks in `bash`. Each block starts with `set -euo pipefail`, so any failure stops it.
@@ -18,9 +14,9 @@ Conventions for every block:
 From a clean checkout of the reviewed commit:
 ```bash
 set -euo pipefail
-cd ~/Repos/Research_harness
+cd "<harness checkout>"
 test -z "$(git status --porcelain)"                                   # clean checkout
-# the digests YOU recorded during review (docs/review/GATE1_REVIEW.md §1), typed or pasted, not read from this checkout:
+# the digests YOU recorded during your review of these exact files, typed or pasted, not read from this checkout:
 REVIEWED_CC=""   # paste: sha256 of contract_check.py
 REVIEWED_RL=""   # paste: sha256 of research_launch.py
 [[ "$REVIEWED_CC" =~ ^[0-9a-f]{64}$ && "$REVIEWED_RL" =~ ^[0-9a-f]{64}$ ]]   # stops here if not filled in
@@ -42,7 +38,7 @@ After the incremental gate-1 review of `contract_check.py`, `research_launch.py`
 `/usr/bin/python3 -I -S -B scripts/contract_check.py verify-ledger --budget /var/lib/research-approvals/<project>/budget.jsonl` must print `"ok": true`. Then:
 ```bash
 set -euo pipefail
-cd ~/Repos/Research_harness
+cd "<harness checkout>"
 test -z "$(git status --porcelain)"
 REVIEWED_CC=""   # paste: sha256 of contract_check.py (new review)
 REVIEWED_RL=""   # paste: sha256 of research_launch.py (new review)
@@ -57,10 +53,10 @@ echo "$REVIEWED_RL  /usr/local/lib/research-harness/research_launch.py" | sha256
 echo "$REVIEWED_SE  /usr/local/lib/research-harness/sealed_entry.py" | sha256sum -c -
 ```
 For a project with a gitlink dependency, the approved command runs the research script through the installed entry (D-027), for example:
-`["<env python>", "-I", "/usr/local/lib/research-harness/sealed_entry.py", "--src", "src", "--dep", "<repo>/AISL-RL/src", "--allow", "<IsaacLab>", "--check", "isaaclab", "--check", "tasks", "--check", "lib", "--cwd-link", "src", "--", "src/tasks/<stage>/scripts/train.py", ...]`.
+`["<env python>", "-I", "/usr/local/lib/research-harness/sealed_entry.py", "--src", "src", "--dep", "<repo>/<dependency>/src", "--allow", "<framework checkout>", "--check", "<framework package>", "--check", "<project package>", "--cwd-link", "src", "--", "src/<path>/train.py", ...]`.
 When reviewing such an approval, check two rules. The entry enforces only part of them: it binds `--dep` to the verified checkout and requires `--dep` to provide import names. It cannot recognize another copy of the dependency under `--allow`.
-- `--dep` is the gitlink dependency's own import root inside the repo (e.g. `<repo>/AISL-RL/src`).
-- `--allow` lists only non-gitlink dependencies (Isaac Lab), never another copy of the gitlink dependency.
+- `--dep` is the gitlink dependency's own import root inside the repo (e.g. `<repo>/<dependency>/src`).
+- `--allow` lists only non-gitlink dependencies (e.g. an editable framework checkout), never another copy of the gitlink dependency.
 Before export, reserve and launch, the dependency checkout must be at the main repo's gitlink and clean. Aligning it is the researcher's job; the tools never pull, update or commit.
 
 ## 2. Per project: approval versions and the ledger (step 3.5)
@@ -96,7 +92,7 @@ Run these four blocks in order; stop on any error.
 
 ```bash
 set -euo pipefail
-P=toy; RUN=R001; V=approval-1.json; REPO="$HOME/Repos/AISL-RL"   # the research repo of this project
+P=toy; RUN=R001; V=approval-1.json; REPO="<absolute path of the research repo>"   # the research repo of this project
 [[ "$P" =~ ^[a-z0-9][a-z0-9_-]*$ && "$RUN" =~ ^R[0-9]{3,}$ ]]
 T=/usr/local/lib/research-harness; PY="/usr/bin/python3 -I -S -B"; A=/var/lib/research-approvals/$P
 PACKET="$REPO/experiments/runs/$RUN.json"
@@ -182,7 +178,7 @@ If an append fails or its outcome is uncertain, do not retry blindly. Inspect th
 - That a reserved RUN launches only once project-wide. The claim directory is exclusive only within one runs root (default `~/research-runs`); use the default.
 - That nobody launches outside the wrapper. This is operator discipline and an accepted residual risk. The launch claim directory is user-writable.
 - That the environment *labels* are true. The interpreter's real versions are not probed.
-- That code imported from **outside** the snapshot is sealed. Editable installs (e.g. Isaac Lab `pip install -e`) resolve to the live checkout. The Isaac Lab adapter (step 3.10) must address this before Isaac Lab runs rely on sealing.
+- That code imported from **outside** the snapshot is sealed. Editable installs (`pip install -e`) resolve to the live checkout. A project must address this (D-027: trusted, recorded dependencies) before its runs rely on sealing.
 - Actual GPU-time limits. Budgets cap *declared* time. A wall-clock limit belongs in the approved command (e.g. `/usr/bin/timeout` as `argv[0]`).
 - Any isolation of the running experiment. It runs with the user's privileges and network.
 - Secret-free argv. `launch.json` records the resolved argv. Approved templates must not carry secrets (pass them through files the run reads, not arguments).

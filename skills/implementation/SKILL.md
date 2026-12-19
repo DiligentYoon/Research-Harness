@@ -8,12 +8,12 @@ description: Use when implementing software in a bound target repository, either
 Procedure only. Code, build files, configs, and tests live in the **target repo**, never in the harness. Gates in AGENTS.md (D-017) always win over this skill.
 
 ## Target repo
-- **Standalone:** the project's own repo (e.g. `~/Repos/AISL-MuJoCo`). Its `AGENTS.md` names build/test commands, reference pins, and the hardware boundary.
+- **Standalone:** the project's own repo. Its `AGENTS.md` names build/test commands, reference pins, and the hardware boundary; its `ARCHITECTURE.md` and `REVIEW.md`, when present, give interfaces and review rules. The harness never copies these facts.
 - **Research sub-task:** the research repo itself. No new repo.
 - Lead store: `~/.research-harness/<project>/`. No remote creation or push without approval.
 
 ## Spec file
-`impl/<UNIT>/IMPL.md` from `templates/IMPL.md`: one file per project or independent unit (G1 Deployment: one file for DEP-000…DEP-010). A Routine task needs no file **only if** it is standalone, has no dependents, and is not part of a W2 sub-task; its commit message then records the checks run and their result as `Acceptance: <checks> PASS`. Otherwise it gets a task row like any other.
+`impl/<UNIT>/IMPL.md` from `templates/IMPL.md`: one file per project or independent unit (several task rows in one file). A Routine task needs no file **only if** it is standalone, has no dependents, and is not part of a W2 sub-task; its commit message then records the checks run and their result as `Acceptance: <checks> PASS`. Otherwise it gets a task row like any other.
 
 ## Procedure
 1. **Requirements.** Inputs, human-fixed decisions, out of scope.
@@ -41,9 +41,9 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 The lead sets the tier. Raising it is free; lowering a Critical item needs a written reason in IMPL.md. TDD and independent review are not required for Routine tasks.
 
 ## Execution limits (D-017 as amended by D-030, D-031)
-- L0: C++/Python builds, unit tests, ONNX CPU inference, and **headless CPU MuJoCo** runs with an **enforced** time limit (`timeout -k 5 <s>` around the command, so a process that ignores TERM is killed 5 s later, or a hard limit inside the test that kills it), a simulator-only DDS domain, loopback interface only, no hardware backend, no robot network, inside the normal sandbox. Delegated, such checks are ordinary `runs_in: "codex-sandbox"` mandatory checks.
-- L0 GPU verification (D-031): the AGENTS.md list and limits (900 s per run, 1 h per task, one job, ≤ 16 envs, headless, unique output dir, no blind reruns, researcher GPU jobs untouched, concurrency only when allowed). Run by the lead if the Codex sandbox cannot; results are implementation evidence only.
-- L1 (ask): dependency downloads/installs, MuJoCo GUI, GPU runs beyond D-031, anything hardware-related.
+- L0: builds, unit tests, CPU model inference, and **headless CPU simulator** runs with an **enforced** time limit (`timeout -k 5 <s>` around the command, so a process that ignores TERM is killed 5 s later, or a hard limit inside the test that kills it), a simulator-only network domain, loopback interface only, no hardware backend, no robot network, inside the normal sandbox. Delegated, such checks are ordinary `runs_in: "codex-sandbox"` mandatory checks.
+- L0 GPU verification (D-031): the AGENTS.md list and limits (900 s per run, 1 h per task, one job, ≤ 16 parallel environments, headless, unique output dir, no blind reruns, researcher GPU jobs untouched, concurrency only when allowed). Run by the lead if the Codex sandbox cannot; results are implementation evidence only.
+- L1 (ask): dependency downloads/installs, simulator GUIs, GPU runs beyond D-031, anything hardware-related.
 - L2 (never): acquiring robot control or sending commands to a robot. The human does that.
 
 ## Hand-back to research (W2 step 3)

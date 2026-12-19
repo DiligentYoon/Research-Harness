@@ -22,7 +22,7 @@
 ## 3. Surfaces
 - Frozen files (evaluator, reward, termination, reset, safety, configs, imported helpers):
 - Editable prefixes:
-- Environment (exact): Isaac Lab tag, Isaac Sim, torch, CUDA, driver, GPU:
+- Environment (exact): framework and simulator versions, torch, CUDA, driver, GPU:
 
 ## 4. Budget and stopping
 - Runs: N; GPU-hours: H; wall-clock limit per run:

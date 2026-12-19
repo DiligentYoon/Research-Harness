@@ -1,23 +1,22 @@
 # Research Harness
 
-A reusable, human-directed multi-agent harness for robotics, control engineering, and reinforcement-learning research. Claude Code (lead orchestrator) and Codex (independent researcher, implementer, reviewer) run as Herdr-managed agents.
+A reusable, human-directed multi-agent harness for research, software, and hardware-related implementation work. Claude Code (lead) and Codex (independent implementer and reviewer) run as Herdr-managed agents.
 
-**Status:**
-- Design direction approved by the human (2026-12-14) with conditions; see `docs/DECISIONS.md`, "Human approval record".
-- Phase 3.0 (dependency inventory) is authorized. Every installation, privileged change, and experiment launch has its own human gate.
+The harness is **generic procedure**: orchestration, a persistent file channel, sandboxed acceptance, structured cross-family review, research method, and a human-operated protected launch path. It holds no project knowledge. Each target repository keeps its own context (`AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md`, `REVIEW.md`, tests, adapters), and the harness reads whatever of it exists.
 
-- Start with `docs/ARCHITECTURE.md`, then `docs/COMPONENT_MATRIX.md` and `docs/DECISIONS.md`.
-- Environment prerequisites and sandbox verification: `docs/SETUP.md` (requires the AppArmor `bwrap-userns-restrict` profile on Ubuntu 24.04).
-- Reference evidence: `docs/REFERENCE_STUDY.md` (independent studies in `docs/study/`).
-- Plan: `docs/IMPLEMENTATION_PLAN.md`. Status log: `docs/PROGRESS.md`.
+- Start with `docs/ARCHITECTURE.md`, then `docs/USAGE.md` and `docs/DECISIONS.md`.
+- Host prerequisites and sandbox verification: `docs/SETUP.md` (requires the AppArmor `bwrap-userns-restrict` profile on Ubuntu 24.04).
+- Human-only privileged steps: `docs/PROTECTED_OPS.md`.
+- Placeholder files for a target repository: `templates/project-overlay/`.
 
-Design in one paragraph:
+Design in brief:
 - Herdr is the only orchestrator.
-- A persistent, workspace-local file channel carries tasks, results, and acceptance records, because Codex's sandbox cannot reach the Herdr socket.
-- Superpowers (allowlist) supplies engineering method.
-- Four thin harness skills supply research method: research-contract, experiment-loop, math-verification, cross-model-review.
-- Human-approved contract payloads and the checker are root-owned (agents cannot modify them).
-- In v1 every simulator or GPU launch is human-operated.
-- Domain APIs (e.g. Isaac Lab 2.3.2) live only in per-project adapters.
+- A workspace-local file channel carries tasks and results, because Codex's sandbox cannot reach the Herdr socket. Acceptance records live in a lead store outside every worker checkout.
+- Superpowers (allowlist) supplies engineering method. Thin harness skills supply the rest: implementation, cross-model-review, file-channel, research-contract, experiment-loop, math-verification.
+- Human-approved contract payloads and the checker are root-owned and never root-executed.
+- Every research simulator or GPU launch is human-operated; bounded implementation checks are the only exceptions.
+- Hardware is never operated by an agent.
+
+Tests: `/usr/bin/python3 -I -S -B -m unittest discover -s tests -t .` (stdlib only; integration tests use the `codex sandbox` when the Codex CLI is present).
 
 `refs/` (git-ignored) holds untrusted reference clones and is never executed.

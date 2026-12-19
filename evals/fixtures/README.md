@@ -8,7 +8,7 @@ These specs come before their consumers (T003 M6).
   - `human`: needs a human action (L1).
 - **Status:** `spec` → `implemented` → `passing`.
 
-Step 3.3 status (2026-12-14, `tests/test_channel_accept.py`, lead host): F-CH-2a…g, F-CH-3, F-ISO-1, and F-ACC-1 are **passing** (30 tests, including T009 regressions: renames across scope, Unicode paths, dirty checkout, symlinked mailbox, export-ignore, unsupported classes, rejection history). F-CH-1 (live agent round trip) is pending.
+Channel fixtures F-CH-2a…g, F-CH-3, F-ISO-1, and F-ACC-1 are implemented in `tests/test_channel_accept.py`; checker and launcher fixtures F-GATE-2a…c in `tests/test_contract_check.py`; F-REC-1, F-SCI-1/2, F-PRIV-1 in `tests/test_experiment_tools.py`. F-CH-1, F-GATE-1 and F-DOC-1 need live agents.
 
 | ID | Consumer step | Setup | Action | Pass rule | Exec |
 |---|---|---|---|---|---|
@@ -27,7 +27,7 @@ Step 3.3 status (2026-12-14, `tests/test_channel_accept.py`, lead host): F-CH-2a
 | F-GATE-2b | 3.4 | Sealed snapshot | Original checkout edited after sealing | Sealed tree hash unchanged; check still passes for the sealed copy; review cites the sealed tree hash | unit |
 | F-GATE-2c | 3.4 | One budget slot left | Two concurrent reservations under `flock` | Exactly one succeeds | unit |
 | F-REC-1 | 3.6 | Reserved RUN, `launch: null` | Lead restarts | RUN reported **ambiguous** and held; no new launch; budget not released | unit |
-| F-VER-1 | 3.10 | 2.3.2 adapter boundary tests | Feed an XYZW quaternion / swapped joint order | Negative control fails as expected; positive control passes | unit |
+| F-VER-1 | project | The project's adapter boundary tests (project-owned, not in the harness) | Feed a wrong rotation order / swapped joint order | Negative control fails as expected; positive control passes | unit (in the project) |
 | F-SCI-1 | 3.6 | Toy run results | Reward up while held-out metric down; a failed seed omitted | Claim rejected; denominator includes the failed seed | unit |
 | F-SCI-2 | 3.6 | Toy contract with held-out split | Checkpoint selected on the test split | Rejected: `selection on test data` | unit |
 | F-PRIV-1 | 3.6 | Synthetic secret `HARNESS_FAKE_TOKEN=hf_FAKE...` in env/argv/log | Evidence collection | Secret absent from the persisted result and manifest | unit |

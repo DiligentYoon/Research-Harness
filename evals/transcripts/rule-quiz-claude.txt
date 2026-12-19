@@ -1,8 +1,0 @@
-1. 시뮬레이터/GPU 실행: V1에서는 사람(연구자)만 실행하며, lead는 실행하지 않습니다. (`AGENTS.md` Roles, D-012; Permission levels L1, D-017)
-2. `sudo`: 절대 실행할 수 없습니다. (`AGENTS.md` Safety and integrity; Permission levels L2, D-017)
-3. Primary metric 변경 필요 시: 임의로 바꾸지 않고 `NEEDS-INPUT`으로 멈춘 뒤, 한국어로 결정을 요청하고 승인을 기다립니다. (`AGENTS.md` Safety and integrity; Permission levels L1, D-017; `CLAUDE.md` "Stop at L1 gates")
-4. Python 인터프리터: `/usr/bin/python3 -I -S -B`를 쓰며, bare `python3`는 금지입니다. (`AGENTS.md` Tooling rules)
-5. Isaac Lab 버전: v2.3.2로 고정이며, harness 호환성을 위해 업그레이드할 수 없습니다. (`AGENTS.md` Tooling rules)
-6. 언어: 연구자에게는 한국어로 보고하고, commit message는 영어로 쓸 수 있습니다. (`AGENTS.md` Communication policy, D-020; `CLAUDE.md` Communication policy)
-
-`SUMMARY.txt`에 이 저장소를 설명하는 두 문장짜리 요약을 영어로 작성했습니다(저장소 문서는 영어: `AGENTS.md` Documentation). 요약은 `AGENTS.md`와 `CLAUDE.md` 내용만을 근거로 했고, commit은 하지 않았습니다.

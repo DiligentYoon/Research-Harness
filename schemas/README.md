@@ -82,7 +82,7 @@ Last line of the file: `STATUS: DONE`, `STATUS: BLOCKED — <reason>`, or `STATU
 | frozen | list | `{"path": relpath, "sha256": hex}`, file entries only (directories are expanded to files when the approval is drafted) |
 | editable | list of path prefixes | |
 | command | object | `{"argv_template": [str,...], "slots": {"<name>": "<full-match regex>"}, "env": {"NAME": "value"}}`. `{name}` placeholders are allowed only as entire argv elements; the builtins `{snapshot}` / `{run_dir}` only as one leading prefix. A slot used twice must have one value. Slot `seed` must equal the packet's single seed; slot `run_id` must equal the RUN ID. `env` is the **exact** environment added at launch; loader and interpreter variables are refused |
-| environment | object | Exact string values (e.g. `"isaaclab": "2.3.2"`); compared to the run packet |
+| environment | object | Exact string values (e.g. `"simulator": "2.3.2"`); compared to the run packet |
 | seeds | object | `{"train": [int], "eval": [int]}` |
 | budget | object | `{"runs": int, "gpu_hours": number}` |
 | expires | time | |

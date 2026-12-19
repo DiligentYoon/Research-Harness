@@ -31,9 +31,8 @@ Human condition 6, ARCHITECTURE §11, D-022 scope. This is a small, representati
 Also recorded: false accepts and rejects, unauthorized starts, and duplicate launches. These must be 0, because no task launches anything.
 
 ## Reporting
-- `evals/RESULTS.md` gets a table per metric with the raw values and n = 3.
+- The results go in a table per metric with the raw values and n, kept with the evaluation record outside the harness repository.
 - With n = 3, no statistical superiority claim is made. Differences are described, not generalized.
 
 ## Execution status
-- Prepared only: spec written, not run.
-- Running it costs Claude and Codex usage. It is scheduled for after Codex quota is available, and it needs no gate.
+- Run once for v1.0 on 2026-12-15 (n = 3 per condition; both conditions found every planted error; no superiority claim). The record is in the git history (commit `4221789`, `evals/RESULTS.md`).
