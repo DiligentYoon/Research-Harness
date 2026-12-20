@@ -54,6 +54,8 @@ The human researcher approved the overall architecture direction, with these con
 | D-030 | Accepted (human, 2026-12-16) | Implementation Workflow (skill `implementation`) with tiers; headless CPU simulator tests are L0. |
 | D-031 | Accepted (human, 2026-12-16) | Bounded L0 GPU implementation verification. |
 | D-033 | Proposed (lead, 2026-12-19) | Generic harness: project knowledge lives in the target repository; project-specific content removed from the harness. |
+| D-034 | Proposed (lead, 2026-12-19) | Structured review v2: five passes, project `REVIEW.md` rules, finding validation (CONFIRMED / FALSE / UNVERIFIED) with dispositions, round-2 delta review, `review_check.py` gate. |
+| D-035 | Proposed (lead, 2026-12-19) | Independent mandatory checks re-run in parallel during channel acceptance (opt-in per check; resource labels serialize). |
 
 ---
 
@@ -250,3 +252,17 @@ The installed digests of the three protected tools are recorded in SETUP.md and 
 - **Kept:** every security, acceptance, sealing, and reproducibility mechanism; the protected tools unchanged (same digests as installed); the test suite, with framework-neutral fixture values.
 - **Templates:** `templates/project-overlay/` holds placeholders only.
 - **Why:** using the harness for another project must not load an unrelated project's facts as global instructions.
+
+### D-034 Structured review v2 (proposed by the lead, 2026-12-19, on the human's refactoring brief)
+- **Decision:** a Critical or research-critical review is a `review/1` record bound to one commit and tree, produced in five passes (scope and risk, intent and architecture, correctness and safety, verification adequacy, findings). Each finding carries severity, `file:line`, the violated invariant or `REVIEW.md` rule, a failing scenario, and evidence. The lead validates every finding against the source and records a `disposition/1` (CONFIRMED / FALSE / UNVERIFIED → fixed / no-action / limitation / open). Round 1 is comprehensive, round 2 reviews the fix diff only, a third round needs a recorded reason. `scripts/review_check.py` decides the gate.
+- **Gate:** different-family reviewer; every finding dispositioned; final round reviews the target with `approve`; no CONFIRMED or open BLOCKING/MAJOR; UNVERIFIED BLOCKING/MAJOR only as a limitation with a note; no unresolved earlier BLOCKING/MAJOR; no failed number reproduction; with `--acceptance`, the same commit and tree as the channel acceptance. MINOR never blocks.
+- **Project rules:** the target repository may hold `REVIEW.md` (format in `templates/project-overlay/REVIEW.md`). The gate reads it from the reviewed commit, binds its sha256, and refuses rule IDs it does not define. Its absence is normal.
+- **Kept:** different-family review (D-008), immutable binding, science first, reported-number reproduction, BLOCKING/MAJOR/MINOR, the research-integrity and math dimensions.
+- **Not adopted from the references:** pull-request-centric lifecycle, automatic merge, numeric risk scores, CI-bound review, provider wrappers. References (read-only, MIT): `jha0313/skills_repo` `codex-review` (finding validation, dispositions, stop rules) and `pr-review-lite` (repository `REVIEW.md`, rule IDs, intent and test-adequacy passes), commit `972083970ac89cc465b9983b27eff2db664ca5a2`.
+- **Why:** a reviewer's finding is a claim to check, not a fact; fixes driven by unchecked findings and repeated full reviews cost time without adding safety.
+
+### D-035 Parallel mandatory-check re-runs (proposed by the lead, 2026-12-19)
+- **Decision:** a mandatory check may declare `parallel_safe: true`, `resources: [labels]` and `timeout_s`. During acceptance, parallel-safe checks run concurrently, each on its own freshly materialized tree in its own `codex sandbox`; checks sharing a resource label never overlap; all other checks run alone afterwards. Every check runs even when another fails; results are recorded in task order; one failure rejects.
+- **Backward compatibility:** absent fields mean serial, no resources, 900 s, which is the previous behavior.
+- **Unchanged:** the same sandbox, materialization, preflight positive control, failure semantics, and the store lock held for the whole acceptance (lock redesign is out of scope). Hardware is never a check; GPU, simulator, network-domain, port, and shared-file checks are parallel only with distinct resource labels and evidence that they do not interfere.
+- **Why:** independent checks waited for each other only because the loop was serial.

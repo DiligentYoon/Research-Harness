@@ -88,6 +88,8 @@ Rules:
 | Contract approval (payload + digest) | `/var/lib/research-approvals/<project>/<digest>.json` (root-owned, strict JSON) | Human via `sudo` |
 | Trusted checker, launcher, sealed entry | `/usr/local/lib/research-harness/` (root-owned, pinned sha256) | Human via `sudo install` |
 | Issued task copy, acceptance, rejections | `~/.research-harness/<project>/{issued,acceptance,rejections}/` (outside any worker checkout) | Lead (`channel_accept.py`) |
+| Review gate decisions | `~/.research-harness/<project>/reviews/` (create-only) | Lead (`review_check.py`) |
+| Review rules of a project | `<target repository>/REVIEW.md` at the reviewed commit | Project |
 | Task delivery / results / requests | `<worker checkout>/.harness/channel/{tasks,results,requests}/` | Lead / worker / worker |
 | Run facts (intent, reservation, launch, outcome) | `<project>/experiments/runs/<RUN>.json` (RUN ≠ TASK) | Lead prepares; `research-launch` records the launch |
 | Interpretation | `<project>/research/decisions.md` | Lead drafts, human confirms |
@@ -103,7 +105,7 @@ Research_harness/
   skills/    implementation · cross-model-review · file-channel ·
              research-contract · experiment-loop · math-verification ·
              vendor/ (pinned third-party skills, INVENTORY.jsonl)
-  scripts/   channel_accept.py (lead acceptance) · exp_audit.py · redact.py ·
+  scripts/   channel_accept.py (lead acceptance) · review_check.py (review gate) · exp_audit.py · redact.py ·
              draft_approval.py · protected: contract_check.py, research_launch.py, sealed_entry.py
   templates/ project-overlay/ (placeholder files for a target repository) · status line
   envs/      the CPU analysis environment for math checks (resolution + self-check)
@@ -126,7 +128,7 @@ The worker commits and writes `results/<ID>.md` (`result/1`): task sha256, submi
 0. The result ID equals an issued, open task, its task sha256 equals the issued digest, and its terminal line is `STATUS: DONE`. Superseded or already accepted tasks are refused.
 1. The mailbox task equals the issued copy.
 2. The full change set base → submitted lies inside the allowed roots and outside the exclusions; the checkout and index equal the submitted commit.
-3. **Every mandatory check is re-run** on the submitted tree, materialized from verified git blobs into a fresh directory per check, under `codex sandbox` (only that directory writable; no network; no lead store, no `$HOME`). Missing, skipped, or failing checks block acceptance; reported exit codes alone are not evidence. Checks needing a simulator or GPU are human-run (except the L0 exceptions), and the lead validates the human-run evidence.
+3. **Every mandatory check is re-run** on the submitted tree, materialized from verified git blobs into a fresh directory per check, under `codex sandbox` (only that directory writable; no network; no lead store, no `$HOME`). Checks marked `parallel_safe` run concurrently, except that checks sharing a `resources` label never overlap; the others run alone (D-035). Missing, skipped, or failing checks block acceptance; reported exit codes alone are not evidence. Checks needing a simulator or GPU are human-run (except the L0 exceptions), and the lead validates the human-run evidence.
 4. Evidence files exist in the submitted tree and match their hashes.
 5. The lead writes `acceptance/<ID>.json` binding task digest, result digest, target commit and tree, evidence hashes, and the re-run exit codes. **Only a matching positive record closes a task**; any later change to a bound digest makes it stale (`channel_accept.py stale`).
 
@@ -182,8 +184,20 @@ Standalone project or research sub-task, in the bound target repository. Routine
 ### W3 Mathematical verification (skill `math-verification`)
 A derivation ledger lists per step the statement, assumptions (domain, frames, units, dimensions, sample time) and the check: exact symbolic, numerical oracle, property test, or **UNVERIFIED**, which is visible and blocks claims.
 
-### W4 Cross-model review (skill `cross-model-review`)
-A different-family reviewer checks a bound snapshot: spec and science first, then code. Any change to the reviewed inputs invalidates the review.
+### W4 Cross-model review (skill `cross-model-review`, D-034)
+A different-family reviewer checks one bound candidate in five passes: scope and risk, intent and architecture, correctness and safety, verification adequacy, findings. Project invariants come from the target repository's `REVIEW.md` when it has one. The lead validates every finding (CONFIRMED / FALSE / UNVERIFIED) and records its disposition; only confirmed findings are fixed. Round 2 reviews the fix diff only; a third round needs a reason. Research-critical work adds the research-integrity dimension (one reported number reproduced) and, where a derivation is involved, math. `review_check.py` decides the gate. Any change to the reviewed inputs invalidates the review.
+
+### Final gate: verification and review in parallel
+```
+                 immutable candidate (commit + tree)
+                   /                         \
+   deterministic re-runs                independent review
+   (channel_accept.py, D-035)           (cross-model-review, D-034)
+                   \                         /
+          final gate: both bound to the same commit and tree
+          (review_check.py --acceptance acceptance/<ID>.json)
+```
+Neither waits for the other; the lead starts the review as soon as the candidate exists. Checks with an existing deterministic verifier (tests, builds, static checks, smoke tests) are processes, never agents.
 
 ## 10. Domain check catalog (optional per project, algorithm-free)
 
