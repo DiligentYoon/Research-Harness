@@ -452,7 +452,23 @@ def run_one_check(codex: str, scratch: Path, task_id: str, listing, blobs, c: di
 def run_checks(codex: str, scratch: Path, task_id: str, listing, blobs, checks: list) -> dict:
     """Exit code per check id. Parallel-safe checks run concurrently, except that checks sharing a
     resource label are serialized against each other; every other check runs alone afterwards.
-    Every check runs even when another fails (the record lists all exit codes)."""
+    Every check runs even when another check exits non-zero (the record lists all exit codes); an
+    infrastructure error (I/O, thread start) stops the re-runs and rejects.
+    The trees live in a private parent that cannot be listed while checks run (mode 0300), so a
+    check cannot find a concurrent check's randomly named tree. The sandbox itself does not
+    isolate reads; parallel_safe asserts that a check reads only its own tree."""
+    parent = Path(tempfile.mkdtemp(prefix=f"{task_id}-", dir=scratch))
+    os.chmod(parent, 0o300)
+    try:
+        return _run_checks(codex, parent, task_id, listing, blobs, checks)
+    except RuntimeError as e:
+        raise Reject(f"re-run scheduling failed: {e}") from None
+    finally:
+        os.chmod(parent, 0o700)
+        shutil.rmtree(parent, ignore_errors=True)
+
+
+def _run_checks(codex: str, scratch: Path, task_id: str, listing, blobs, checks: list) -> dict:
     parallel = [c for c in checks if c.get("parallel_safe") is True]
     serial = [c for c in checks if c.get("parallel_safe") is not True]
     codes = {}

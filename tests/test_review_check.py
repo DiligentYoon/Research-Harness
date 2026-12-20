@@ -34,6 +34,8 @@ class Repo:
         self.change = self.commit("change")
         self.write("src/a.py", "x = 3\n")
         self.fix = self.commit("fix")
+        self.write("src/a.py", "x = 4\n")
+        self.fix2 = self.commit("fix 2")
         self.n = 0
 
     def write(self, rel, s):
@@ -82,7 +84,7 @@ class Gate(unittest.TestCase):
 
     def review(self, *, round_=1, target=None, diff_base=None, previous=None, findings=(), verdict="approve",
                prior=(), author="claude", reviewer="gpt", dims=("implementation",), rules=None, considered=(),
-               reproduction=None, extra=None):
+               reproduction=None, extra=None, bindings=None):
         target = target or self.r.change
         if rules is None:
             sha, _ = self.r.rules(target)
@@ -90,8 +92,8 @@ class Gate(unittest.TestCase):
         rec = {"schema": "review/1", "id": f"RV-{round_}", "round": round_, "previous": previous,
                "extra_round_reason": extra, "target_commit": target, "target_tree": self.r.tree(target),
                "diff_base": diff_base or self.r.base,
-               "bindings": {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None,
-                            "contract_sha256": None, "approval_sha256": None, "evidence": []},
+               "bindings": bindings or {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None,
+                                        "contract_sha256": None, "approval_sha256": None, "evidence": []},
                "author_family": author, "reviewer_family": reviewer, "reviewer_model": "model-x",
                "dimensions": list(dims),
                "scope": {"files_inspected": ["src/a.py"], "commands_run": ["git diff"], "not_inspected": []},
@@ -109,8 +111,8 @@ class Gate(unittest.TestCase):
 
     def gate(self, rounds, target=None, require=(), acceptance=None):
         try:
-            return rc.evaluate(self.r.repo, target or self.r.change, [(str(a), str(b)) for a, b in rounds],
-                               list(require), acceptance)
+            return rc.evaluate(self.r.repo, self.r.base, target or self.r.change,
+                               [(str(a), str(b)) for a, b in rounds], list(require), acceptance)
         except ca.Reject as e:
             return {"gate": "refused", "reasons": [str(e)]}
 
@@ -162,7 +164,7 @@ class WithoutReviewMd(Gate):
         r1 = self.round1(findings=[finding("F1", "BLOCKING")], verdict="reject",
                          entries=[entry("F1", "FALSE", "no-action")])
         self.assertRefused(self.gate([r1]), "verdict is reject")  # the reviewer still has to agree
-        r2 = self.delta(r1, target=self.r.change, prior=[{"id": "F1", "status": "withdrawn"}])
+        r2 = self.delta(r1, target=self.r.change, prior=[{"round": 1, "id": "F1", "status": "withdrawn"}])
         self.assertPass(self.gate([r1, r2]))
 
     def test_false_finding_cannot_be_marked_fixed(self):
@@ -182,7 +184,7 @@ class WithoutReviewMd(Gate):
     def test_fix_then_delta_round_passes(self):
         r1 = self.round1(findings=[finding("F1", "BLOCKING")], verdict="reject",
                          entries=[entry("F1", "CONFIRMED", "fixed")])
-        r2 = self.delta(r1, prior=[{"id": "F1", "status": "resolved"}])
+        r2 = self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "resolved"}])
         d = self.gate([r1, r2], target=self.r.fix)
         self.assertPass(d)
         self.assertEqual((d["rounds"], d["findings"]["confirmed"]), (2, 1))
@@ -190,26 +192,73 @@ class WithoutReviewMd(Gate):
     def test_delta_round_semantics(self):
         r1 = self.round1(findings=[finding("F1", "BLOCKING"), finding("F2", "MINOR")], verdict="reject",
                          entries=[entry("F1"), entry("F2", action="open")])
-        unresolved = self.delta(r1, prior=[{"id": "F1", "status": "unresolved"}])
+        unresolved = self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "unresolved"}])
         self.assertRefused(self.gate([r1, unresolved], target=self.r.fix), "F1 is unresolved")
-        full = self.delta(r1, prior=[{"id": "F1", "status": "resolved"}], diff_base=self.r.base)
+        full = self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "resolved"}], diff_base=self.r.base)
         self.assertRefused(self.gate([r1, full], target=self.r.fix), "diff_base must be round 1's target")
         no_prior = self.delta(r1, prior=[])
-        self.assertRefused(self.gate([r1, no_prior], target=self.r.fix), "prior_findings must list exactly")
-        rv = self.review(round_=2, target=self.r.fix, diff_base=self.r.change, prior=[{"id": "F1", "status": "resolved"}],
+        self.assertRefused(self.gate([r1, no_prior], target=self.r.fix), "still open from earlier rounds [r1:F1]")
+        rv = self.review(round_=2, target=self.r.fix, diff_base=self.r.change, prior=[{"round": 1, "id": "F1", "status": "resolved"}],
                          previous={"review_sha256": "0" * 64, "disposition_sha256": "0" * 64})
         self.assertRefused(self.gate([r1, (rv, self.disposition(rv))], target=self.r.fix), "previous does not bind")
-        self.assertRefused(self.gate([self.delta(r1, prior=[{"id": "F1", "status": "resolved"}])], target=self.r.fix),
+        self.assertRefused(self.gate([self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "resolved"}])], target=self.r.fix),
                            "record says round 2")
 
     def test_third_round_needs_a_reason(self):
         r1 = self.round1(findings=[finding("F1", "MAJOR")], verdict="reject", entries=[entry("F1")])
-        r2 = self.delta(r1, prior=[{"id": "F1", "status": "unresolved"}], verdict="reject",
+        r2 = self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "unresolved"}], verdict="reject",
                         findings=[finding("F1", "MAJOR")], entries=[entry("F1")])
-        r3 = self.delta(r2, round_=3, prior=[{"id": "F1", "status": "resolved"}])
-        self.assertRefused(self.gate([r1, r2, r3], target=self.r.fix), "need extra_round_reason")
-        r3 = self.delta(r2, round_=3, prior=[{"id": "F1", "status": "resolved"}], extra="human asked for one more")
-        self.assertPass(self.gate([r1, r2, r3], target=self.r.fix))
+        both = [{"round": 1, "id": "F1", "status": "resolved"}, {"round": 2, "id": "F1", "status": "resolved"}]
+        r3 = self.delta(r2, round_=3, target=self.r.fix2, prior=both)
+        self.assertRefused(self.gate([r1, r2, r3], target=self.r.fix2), "need extra_round_reason")
+        r3 = self.delta(r2, round_=3, target=self.r.fix2, prior=both, extra="human asked for one more")
+        self.assertPass(self.gate([r1, r2, r3], target=self.r.fix2))
+
+    def test_open_finding_is_carried_until_closed(self):
+        r1 = self.round1(findings=[finding("F1", "BLOCKING")], verdict="reject", entries=[entry("F1")])
+        r2 = self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "unresolved"}], verdict="reject")
+        dropped = self.delta(r2, round_=3, target=self.r.fix2, prior=[], extra="second fix")
+        self.assertRefused(self.gate([r1, r2, dropped], target=self.r.fix2), "still open from earlier rounds [r1:F1]")
+        closed = self.delta(r2, round_=3, target=self.r.fix2, prior=[{"round": 1, "id": "F1", "status": "resolved"}],
+                            extra="second fix")
+        self.assertPass(self.gate([r1, r2, closed], target=self.r.fix2))
+
+    def test_prior_status_must_agree_with_the_disposition(self):
+        r1 = self.round1(findings=[finding("F1", "BLOCKING")], verdict="reject", entries=[entry("F1")])
+        same = self.delta(r1, target=self.r.change, prior=[{"round": 1, "id": "F1", "status": "resolved"}])
+        self.assertRefused(self.gate([r1, same]), "resolved only by a fix")
+        gone = self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "withdrawn"}])
+        self.assertRefused(self.gate([r1, gone], target=self.r.fix), "cannot be withdrawn")
+        r1o = self.round1(findings=[finding("F1", "BLOCKING")], verdict="reject", entries=[entry("F1", action="open")])
+        notfixed = self.delta(r1o, prior=[{"round": 1, "id": "F1", "status": "resolved"}])
+        self.assertRefused(self.gate([r1o, notfixed], target=self.r.fix), "resolved only by a fix")
+
+    def test_round_one_must_cover_the_change_base(self):
+        self.assertRefused(self.gate([self.round1(diff_base=self.r.change)]), "must be the change base")
+
+    def test_family_labels_are_exact(self):
+        for bad in ("claude ", "Claude", ""):
+            rv = self.review(author=bad)
+            self.assertRefused(self.gate([(rv, self.disposition(rv))]), "lowercase family label")
+
+    def test_bound_digests_must_still_hold(self):
+        none = {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None, "contract_sha256": None,
+                "approval_sha256": None}
+        good = dict(none, evidence=[{"path": "src/a.py", "sha256": ca.sha256(b"x = 2\n")}])
+        self.assertPass(self.gate([self.round1(bindings=good)]))
+        stale = dict(none, evidence=[{"path": "src/a.py", "sha256": "0" * 64}])
+        self.assertRefused(self.gate([self.round1(bindings=stale)]), "bound evidence src/a.py")
+        missing = dict(none, evidence=[{"path": "src/none.py", "sha256": "0" * 64}])
+        self.assertRefused(self.gate([self.round1(bindings=missing)]), "bound evidence src/none.py")
+        acc = {"target_commit": self.r.change, "target_tree": self.r.tree(self.r.change), "task_sha256": "1" * 64,
+               "result_sha256": "2" * 64, "contract_sha256": None, "approval_sha256": None}
+        bound = dict(none, evidence=[], task_sha256="1" * 64, result_sha256="2" * 64, acceptance_sha256="3" * 64)
+        self.assertRefused(self.gate([self.round1(bindings=bound)]), "cannot be checked without --acceptance")
+        self.assertPass(self.gate([self.round1(bindings=bound)], acceptance=(acc, "3" * 64)))
+        self.assertRefused(self.gate([self.round1(bindings=bound)], acceptance=(acc, "4" * 64)),
+                           "bound acceptance_sha256 no longer matches")
+        self.assertRefused(self.gate([self.round1(bindings=bound)], acceptance=(dict(acc, task_sha256="5" * 64), "3" * 64)),
+                           "bound task_sha256 no longer matches")
 
     def test_unverified_serious_finding(self):
         r = self.round1(findings=[finding("F1", "BLOCKING")], entries=[entry("F1", "UNVERIFIED", "open")])
@@ -246,9 +295,9 @@ class WithoutReviewMd(Gate):
 
     def test_acceptance_must_name_the_same_commit(self):
         acc = {"target_commit": self.r.fix, "target_tree": self.r.tree(self.r.fix)}
-        self.assertRefused(self.gate([self.round1()], acceptance=acc), "different commit or tree")
+        self.assertRefused(self.gate([self.round1()], acceptance=(acc, "a" * 64)), "different commit or tree")
         acc = {"target_commit": self.r.change, "target_tree": self.r.tree(self.r.change)}
-        self.assertPass(self.gate([self.round1()], acceptance=acc))
+        self.assertPass(self.gate([self.round1()], acceptance=(acc, "a" * 64)))
 
     def test_malformed_records_are_refused(self):
         rv = self.review()
@@ -265,11 +314,11 @@ class WithoutReviewMd(Gate):
     def test_cli_exit_codes_and_store_record(self):
         rv, dp = self.round1()
         store = Path(self._td.name) / "store"
-        args = ["check", "--repo", str(self.r.repo), "--target-commit", self.r.change, "--round", str(rv), str(dp),
-                "--store", str(store), "--subject", "T200"]
+        args = ["check", "--repo", str(self.r.repo), "--change-base", self.r.base, "--target-commit", self.r.change,
+                "--round", str(rv), str(dp), "--store", str(store), "--subject", "T200"]
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(rc.main(args), 0)
-            self.assertEqual(rc.main(args[:4] + [self.r.fix] + args[5:]), 1)
+            self.assertEqual(rc.main(args[:6] + [self.r.fix] + args[7:]), 1)
         recs = sorted((store / "reviews").glob("T200.r1.*.json"))
         self.assertEqual([json.loads(p.read_text())["gate"] for p in recs].count("pass"), 1)
         self.assertEqual(len(recs), 2)
@@ -297,6 +346,19 @@ class WithReviewMd(Gate):
         _, ids = self.r.rules(self.r.change)
         self.assertEqual(ids, {"R-01", "R-02"})
         self.assertEqual(rc.RULE_LINE.findall("- **R-07** · path · rule\n### R-08 Name\nsee R-09\n"), ["R-07", "R-08"])
+
+    def test_fenced_examples_define_no_rule(self):
+        self.r.write("REVIEW.md", RULES + "\nFormat:\n```\n## R-77 — example\n```\n")
+        c = self.r.commit("rules with an example")
+        _, ids = self.r.rules(c)
+        self.assertEqual(ids, {"R-01", "R-02"})
+
+    def test_submodules_elsewhere_do_not_break_the_gate(self):
+        sh(self.r.repo, "update-index", "--add", "--cacheinfo", f"160000,{self.r.base},vendor/lib")
+        sh(self.r.repo, "commit", "-q", "-m", "pin a submodule")
+        c = sh(self.r.repo, "rev-parse", "HEAD")
+        sha, ids = self.r.rules(c)
+        self.assertEqual((sha is not None, ids), (True, {"R-01", "R-02"}))
 
 
 if __name__ == "__main__":

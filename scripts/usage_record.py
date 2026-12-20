@@ -13,7 +13,7 @@ Sources (only usage the interface itself reports; nothing is estimated from text
                      model response (deduplicated by response id)
   claude-transcript  ~/.claude/projects/<project>/<session>.jsonl: assistant entries with
                      message.usage (deduplicated by message id, last entry wins)
-  claude-print-json  the JSON printed by `claude -p --output-format json`
+  claude-print-json  the JSON printed by `claude -p --output-format json` (one invocation; no window)
   none               a stage without a model (tests, builds, re-runs): "LLM usage: none"
 
 --since/--until (ISO-8601 with offset) bound the entries by their own timestamps: since <= t < until.
@@ -110,7 +110,9 @@ def claude_usage(u: dict, what: str):
     write = count(u, "cache_creation_input_tokens", what)
     out = count(u, "output_tokens", what)
     details = u.get("output_tokens_details")
-    thinking = count(details, "thinking_tokens", what) if isinstance(details, dict) else None
+    if details is not None and not isinstance(details, dict):
+        raise Malformed(f"{what}: output_tokens_details is not an object")
+    thinking = count(details, "thinking_tokens", what) if details is not None else None
     parts = (raw_in, read, write)
     total_in = None if None in parts else sum(parts)
     norm = {"input_tokens": total_in, "cached_input_tokens": read, "cache_write_input_tokens": write,
@@ -289,6 +291,9 @@ def main(argv=None) -> int:
             raise Malformed("stage like implementation or review-round-1; actor like lead or codex")
         if (ns.source == "none") != (ns.file is None):
             raise Malformed("--file is required for a model source and not allowed with --source none")
+        if ns.source == "claude-print-json" and (ns.since or ns.until):
+            raise Malformed("claude -p JSON has no per-response timestamps; record one invocation without "
+                            "--since/--until")
         return cmd_record(ns)
     except (Malformed, ca.Reject, ValueError) as e:
         print(json.dumps({"error": str(e)}), file=sys.stderr)

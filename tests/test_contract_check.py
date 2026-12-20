@@ -81,7 +81,7 @@ class Gate(unittest.TestCase):
                                           "--run_name", "{run_id}"],
                         "slots": {"seed": "[0-9]{1,6}", "run_id": "R[0-9]{3,}"},
                         "env": {"CUDA_VISIBLE_DEVICES": ""}},
-            "environment": {"simulator": "2.3.2", "torch": "2.7.0+cu128"},
+            "environment": {"simulator": "1.0.0", "torch": "2.0.0"},
             "seeds": {"train": [1, 2, 3], "eval": [101]}, "budget": {"runs": 2, "gpu_hours": 1.0},
             "expires": EXPIRES, "approved_by": "human", "approved_at": "2026-12-14T23:00:00+09:00"}
         self.write_approval()
@@ -111,7 +111,7 @@ class Gate(unittest.TestCase):
                "approval_sha256": self.a_sha, "snapshot_commit": self.commit,
                "snapshot_tree": sh(self.repo, "rev-parse", f"{self.commit}^{{tree}}"),
                "argv": argv_for(), "env": {"CUDA_VISIBLE_DEVICES": ""},
-               "environment": {"simulator": "2.3.2", "torch": "2.7.0+cu128"},
+               "environment": {"simulator": "1.0.0", "torch": "2.0.0"},
                "seeds": [1], "reservation": {"runs": 1, "gpu_hours": 0.5}, "launch": None, "outcome": None}
         run.update(over)
         self.run_p.write_text(json.dumps(run, indent=2))
@@ -263,7 +263,7 @@ class FGate2a(Gate):
             self.rejects("frozen path")
 
     def test_environment_and_env_mismatch(self):
-        self.write_run(environment={"simulator": "3.0.0", "torch": "2.7.0+cu128"})
+        self.write_run(environment={"simulator": "3.0.0", "torch": "2.0.0"})
         self.rejects("environment mismatch")
         self.write_run(env={"CUDA_VISIBLE_DEVICES": "0"})
         self.rejects("run env differs from the approved command env")

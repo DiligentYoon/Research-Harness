@@ -145,11 +145,24 @@ class Usage(unittest.TestCase):
             self.assertTrue(r["reason"].startswith("malformed usage"), r["reason"])
             self.assertTrue(all(r[k] is None for k in ur.FIELDS), bad)
 
+    def test_malformed_claude_usage_yields_no_metric(self):
+        for i, bad in enumerate(["many", 7, ["x"]]):
+            p = self.log(claude_line("m1", "2026-12-19T01:00:00Z", output_tokens_details=bad), name=f"c{i}.jsonl")
+            _, r = self.record("claude-transcript", p)
+            self.assertFalse(r["usage_available"], bad)
+            self.assertTrue(all(r[k] is None for k in ur.FIELDS))
+        p = self.log(claude_line("m1", "2026-12-19T01:00:00Z", output_tokens_details={"thinking_tokens": "3"}),
+                     name="c9.jsonl")
+        self.assertFalse(self.record("claude-transcript", p)[1]["usage_available"])
+
     def test_usage_errors_exit_2(self):
         self.assertEqual(self.record("codex-rollout")[0], 2)  # no --file
         self.assertEqual(self.record("none", self.td / "x")[0], 2)  # --file with none
         self.assertEqual(self.record("none", stage="Review Round")[0], 2)
         self.assertEqual(self.record("none", since="2026-12-19T01:00:00")[0], 2)  # no offset
+        out = self.td / "o.json"
+        out.write_text("{}")
+        self.assertEqual(self.record("claude-print-json", out, since="2026-12-19T01:00:00Z")[0], 2)  # no window
 
     def test_summary_per_stage_with_outcome_links(self):
         impl = self.log(codex_line("r1", "2026-12-19T01:00:00Z", total_tokens=300), name="impl.jsonl")

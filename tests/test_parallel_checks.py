@@ -112,6 +112,32 @@ class ParallelChecks(Base):
             self.assertFalse(any(k == ".git" or k.startswith(".git/") for k in files), "no git metadata")
             self.assertFalse(os.path.exists(d), "tree must be removed after the check")
 
+    def test_a_check_cannot_list_concurrent_trees(self):
+        barrier = threading.Barrier(2, timeout=10)
+        seen = {}
+
+        def behave(cid, rec):
+            barrier.wait()  # both trees exist now
+            work = [c[1] for c in rec.calls if c[0] == cid][0]
+            try:
+                seen[cid] = os.listdir(os.path.dirname(work))
+            except PermissionError:
+                seen[cid] = "denied"
+            return 0
+        code, _, _ = self.run_accept([chk("a", parallel=True), chk("b", parallel=True)], behave)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, {"a": "denied", "b": "denied"})
+        self.assertEqual(list((self.e.store / "reruns").iterdir()), [], "private parent removed afterwards")
+
+    def test_thread_start_failure_is_a_recorded_rejection(self):
+        class NoThreads:
+            def __init__(self, *a, **k):
+                raise RuntimeError("can't start new thread")
+        with mock.patch.object(ca, "ThreadPoolExecutor", NoThreads):
+            code, why, _ = self.run_accept([chk("a", parallel=True), chk("b", parallel=True)])
+        self.assertEqual(code, 1)
+        self.assertIn("re-run scheduling failed", why)
+
     def test_checks_sharing_a_resource_never_overlap(self):
         def hold(cid, rec):
             # Wait briefly for a second holder; with correct locking none can arrive.

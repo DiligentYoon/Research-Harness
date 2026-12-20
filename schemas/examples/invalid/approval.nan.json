@@ -35,8 +35,8 @@
     }
   },
   "environment": {
-    "simulator": "2.3.2",
-    "torch": "2.7.0+cu128"
+    "simulator": "1.0.0",
+    "torch": "2.0.0"
   },
   "seeds": {
     "train": [

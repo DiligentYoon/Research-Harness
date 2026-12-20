@@ -12,7 +12,7 @@ The harness is **generic procedure**: orchestration, a persistent file channel, 
 Design in brief:
 - Herdr is the only orchestrator.
 - A workspace-local file channel carries tasks and results, because Codex's sandbox cannot reach the Herdr socket. Acceptance records live in a lead store outside every worker checkout.
-- Acceptance has two independent parts on the same immutable commit: deterministic re-runs of every mandatory check in the Codex sandbox (independent checks in parallel), and a structured review by a different model family. Review findings are claims the lead validates (CONFIRMED / FALSE / UNVERIFIED) before anything is fixed.
+- Delegated work is accepted only after deterministic re-runs of every mandatory check in the Codex sandbox (independent checks in parallel). Critical and research-critical work also needs a structured review by a different model family on the same immutable commit; the two run independently. Review findings are claims the lead validates (CONFIRMED / FALSE / UNVERIFIED) before anything is fixed.
 - Token usage is recorded per stage from what each agent interface reports; it is observed, not yet optimized.
 - Superpowers (allowlist) supplies engineering method. Thin harness skills supply the rest: implementation, cross-model-review, file-channel, research-contract, experiment-loop, math-verification.
 - Human-approved contract payloads and the checker are root-owned and never root-executed.

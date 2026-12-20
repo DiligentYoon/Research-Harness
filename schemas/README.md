@@ -79,9 +79,10 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | round | int ≥ 1 | Rounds are consecutive |
 | previous | null or `{review_sha256, disposition_sha256}` | Null in round 1; later rounds bind the previous round's two files |
 | extra_round_reason | string or null | Required from round 3 |
-| target_commit, target_tree, diff_base | 40-hex | Round 1: diff base = the change's base. Later: the previous round's target (delta review) |
-| bindings | object | `task_sha256`, `result_sha256`, `acceptance_sha256`, `contract_sha256`, `approval_sha256` (hex or null), `evidence` `[{path, sha256}]` |
-| author_family, reviewer_family, reviewer_model | strings | Model as reported by the reviewer's session |
+| target_commit, target_tree, diff_base | 40-hex | Round 1: diff base = the change base the lead names (`--change-base`). Later: the previous round's target (delta review) |
+| bindings | object | `task_sha256`, `result_sha256`, `acceptance_sha256`, `contract_sha256`, `approval_sha256` (hex or null), `evidence` `[{path, sha256}]`. In the final round, evidence is re-hashed from the target tree and every non-null digest is compared with `--acceptance`; a digest that cannot be compared refuses the gate |
+| author_family, reviewer_family | strings `[a-z0-9][a-z0-9._-]*` | Family labels (`claude`, `gpt`, ...; `unknown` if not known) |
+| reviewer_model | string | Model as reported by the reviewer's session |
 | dimensions | list | Distinct values of `implementation` (required), `research-integrity`, `math` |
 | scope | object | `files_inspected` (non-empty), `commands_run`, `not_inspected` |
 | intent | object | `intended_change`, `must_preserve` |
@@ -89,7 +90,7 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | risk_surfaces | list | Distinct values of `interface`, `state`, `concurrency`, `timing`, `resource-lifetime`, `persistence`, `security`, `safety`, `hardware-command-path`, `research-integrity` |
 | findings | list | `{"id": "F<n>", "severity": "BLOCKING" \| "MAJOR" \| "MINOR", "location", "rule": "R-<nn>" \| null, "invariant", "scenario", "evidence"}` |
 | coverage | list | `{"criterion", "verifier": str \| null}`; null = not covered |
-| prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of the previous round, `{"id", "status": "resolved" \| "unresolved" \| "withdrawn"}` |
+| prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of any earlier round not yet closed, `{"round", "id", "status": "resolved" \| "unresolved" \| "withdrawn"}`. `resolved` needs a `fixed` disposition and a changed commit; `withdrawn` is refused for a CONFIRMED finding; `unresolved` carries it to the next round |
 | reproduction | null or object | `{"quantity", "reported", "reproduced", "match": bool}` |
 | verdict | `"approve"` \| `"reject"` | |
 
@@ -137,7 +138,7 @@ A field missing from any entry in the window is null. A malformed entry makes th
 | frozen | list | `{"path": relpath, "sha256": hex}`, file entries only (directories are expanded to files when the approval is drafted) |
 | editable | list of path prefixes | |
 | command | object | `{"argv_template": [str,...], "slots": {"<name>": "<full-match regex>"}, "env": {"NAME": "value"}}`. `{name}` placeholders are allowed only as entire argv elements; the builtins `{snapshot}` / `{run_dir}` only as one leading prefix. A slot used twice must have one value. Slot `seed` must equal the packet's single seed; slot `run_id` must equal the RUN ID. `env` is the **exact** environment added at launch; loader and interpreter variables are refused |
-| environment | object | Exact string values (e.g. `"simulator": "2.3.2"`); compared to the run packet |
+| environment | object | Exact string values (e.g. `"simulator": "1.0.0"`); compared to the run packet |
 | seeds | object | `{"train": [int], "eval": [int]}` |
 | budget | object | `{"runs": int, "gpu_hours": number}` |
 | expires | time | |

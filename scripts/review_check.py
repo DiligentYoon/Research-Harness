@@ -4,21 +4,25 @@
 Run only as the ordinary user:  /usr/bin/python3 -I -S -B scripts/review_check.py check ...
 Standard library only (D-015). Reads records and git objects; executes nothing from the repository.
 
-  check --repo DIR --target-commit SHA --round REVIEW.md DISPOSITION.md [--round ...]
+  check --repo DIR --change-base SHA --target-commit SHA --round REVIEW.md DISPOSITION.md [--round ...]
         [--require research-integrity] [--require math] [--acceptance ACC.json]
         [--store DIR --subject ID]
 
 Each round is a reviewer's `review/1` record and the lead's `disposition/1` record (Markdown files
 whose first block is a ```json fence; schemas/README.md). Rounds are given oldest first. Round 1
-is comprehensive (diff_base = the change's base); every later round is a delta review of the fix
-diff (diff_base = the previous round's target) and binds the previous round's records by digest.
+is comprehensive (diff_base = --change-base); every later round is a delta review of the fix diff
+(diff_base = the previous round's target), binds the previous round's records by digest, and
+states the status of every BLOCKING/MAJOR finding still open from any earlier round.
 
 The gate passes only if every record is valid and bound, the review is cross-family, the project's
 REVIEW.md (if the final target has one) was applied, every finding has a disposition, and the final
 round has: verdict approve; no CONFIRMED BLOCKING/MAJOR finding; no open BLOCKING/MAJOR finding;
 an UNVERIFIED BLOCKING/MAJOR finding only as a recorded limitation with its reason; no earlier
 BLOCKING/MAJOR finding left unresolved; no failed number reproduction. MINOR findings never block.
-With --acceptance, the channel acceptance record must name the same commit and tree.
+The final round's bindings must still hold: evidence digests are re-hashed from the target tree,
+and task, result, acceptance, contract and approval digests are compared with --acceptance (a bound
+digest that cannot be compared refuses the gate). With --acceptance, the channel acceptance record
+must also name the same commit and tree.
 With --store/--subject, a passing or refusing decision is written create-only to
 <store>/reviews/<subject>.r<round>.<time>.json.
 Exit status: 0 gate passes / 1 gate refused / 2 usage error.
@@ -43,6 +47,8 @@ REVIEW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 FINDING_ID = re.compile(r"F[0-9]+")
 RULE_ID = re.compile(r"R-[0-9]{2,}")
 RULE_LINE = re.compile(r"^\s*(?:#{2,4}\s+|[-*]\s+\*\*)(R-[0-9]{2,})\b", re.M)
+FENCED = re.compile(r"^\s*(```|~~~).*?^\s*\1[^\n]*$", re.M | re.S)
+FAMILY = re.compile(r"[a-z0-9][a-z0-9._-]*")
 SEVERITIES = ("BLOCKING", "MAJOR", "MINOR")
 SERIOUS = ("BLOCKING", "MAJOR")
 DIMENSIONS = ("implementation", "research-integrity", "math")
@@ -56,7 +62,6 @@ REVIEW_KEYS = {"schema", "id", "round", "previous", "extra_round_reason", "targe
                "scope", "intent", "project_rules", "risk_surfaces", "findings", "coverage",
                "prior_findings", "reproduction", "verdict"}
 DISPOSITION_KEYS = {"schema", "review_id", "review_sha256", "findings", "decided_at"}
-UNKNOWN_FAMILIES = ("", "unknown")
 
 
 def text(x, what) -> str:
@@ -105,8 +110,10 @@ def validate_review(r) -> None:
         ca.fields(e, {"path", "sha256"}, "review evidence entry")
         ca.check_relpath(e["path"], "review evidence path")
         hexval(e["sha256"], HEX64, "review evidence sha256")
-    for k in ("author_family", "reviewer_family", "reviewer_model"):
-        text(r[k], f"review {k}")
+    for k in ("author_family", "reviewer_family"):
+        if not isinstance(r[k], str) or not FAMILY.fullmatch(r[k]):
+            raise Reject(f"review {k} must be a lowercase family label (claude, gpt, ...; unknown if not known)")
+    text(r["reviewer_model"], "review reviewer_model")
     dims = str_list(r["dimensions"], "review dimensions", allow_empty=False)
     if len(set(dims)) != len(dims) or not set(dims) <= set(DIMENSIONS) or "implementation" not in dims:
         raise Reject(f"review dimensions must be distinct values of {DIMENSIONS} and include implementation")
@@ -154,9 +161,10 @@ def validate_review(r) -> None:
     if not isinstance(r["prior_findings"], list):
         raise Reject("review prior_findings must be a list")
     for p in r["prior_findings"]:
-        ca.fields(p, {"id", "status"}, "review prior finding")
-        if not isinstance(p["id"], str) or not FINDING_ID.fullmatch(p["id"]) or p["status"] not in PRIOR_STATUS:
-            raise Reject(f"review prior finding invalid (status one of {PRIOR_STATUS})")
+        ca.fields(p, {"round", "id", "status"}, "review prior finding")
+        if not ca.is_int(p["round"]) or not 1 <= p["round"] < r["round"] or not isinstance(p["id"], str) \
+                or not FINDING_ID.fullmatch(p["id"]) or p["status"] not in PRIOR_STATUS:
+            raise Reject(f"review prior finding invalid (an earlier round, an F-id, status one of {PRIOR_STATUS})")
     if r["reproduction"] is not None:
         rp = r["reproduction"]
         ca.fields(rp, {"quantity", "reported", "reproduced", "match"}, "review reproduction")
@@ -228,16 +236,30 @@ def read_round(review_p: Path, disp_p: Path):
 
 # ------------------------------------------------------------------------ git
 def review_rules_at(repo: Path, commit: str):
-    """(sha256, rule IDs) of REVIEW.md in commit's tree, or (None, set()) if it has none."""
-    listing = ca.tree_listing(repo, commit)
-    if "REVIEW.md" not in listing:
+    """(sha256, rule IDs) of REVIEW.md at the top of commit's tree, or (None, set()) if it has none.
+    Rule IDs count only where declared (a heading or a bold bullet), never inside fenced examples."""
+    blob = file_at(repo, commit, "REVIEW.md")
+    if blob is None:
         return None, set()
-    blob = ca.read_blobs(repo, [listing["REVIEW.md"][1]])[listing["REVIEW.md"][1]]
     try:
         body = blob.decode("utf-8")
     except UnicodeDecodeError:
         raise Reject("REVIEW.md is not UTF-8") from None
-    return ca.sha256(blob), set(RULE_LINE.findall(body))
+    return ca.sha256(blob), set(RULE_LINE.findall(FENCED.sub("", body)))
+
+
+def file_at(repo: Path, commit: str, path: str):
+    """Bytes of one regular file in commit's tree, None if absent. Only that entry is inspected,
+    so submodules or symlinks elsewhere in the tree do not matter."""
+    out = ca.git(repo, "ls-tree", "-z", "--full-tree", commit, "--", path).split(b"\0")
+    entries = [e for e in out if e]
+    if not entries:
+        return None
+    meta, name = entries[0].split(b"\t", 1)
+    mode, typ, oid = meta.decode("ascii").split(" ")
+    if name.decode("utf-8", "replace") != path or typ != "blob" or mode not in ("100644", "100755"):
+        raise Reject(f"{path} at {commit[:12]} is not a regular file")
+    return ca.read_blobs(repo, [oid])[oid]
 
 
 def is_ancestor(repo: Path, a: str, b: str) -> bool:
@@ -247,10 +269,11 @@ def is_ancestor(repo: Path, a: str, b: str) -> bool:
 
 
 # ----------------------------------------------------------------------- gate
-def evaluate(repo: Path, target_commit: str, rounds: list, require: list, acceptance) -> dict:
-    """Raises Reject for malformed or unbound input; returns the decision otherwise."""
-    if not HEX40.fullmatch(target_commit):
-        raise Reject("target commit must be 40-hex")
+def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, require: list, acceptance) -> dict:
+    """Raises Reject for malformed or unbound input; returns the decision otherwise.
+    acceptance is None or (record, sha256 of its bytes)."""
+    if not HEX40.fullmatch(target_commit) or not HEX40.fullmatch(change_base):
+        raise Reject("target commit and change base must be 40-hex")
     repo = ca.real_dir(repo, "repo")
     ca.git(repo, "rev-parse", "--verify", "--quiet", f"{target_commit}^{{commit}}")
     target_tree = ca.git(repo, "rev-parse", f"{target_commit}^{{tree}}").decode().strip()
@@ -259,6 +282,7 @@ def evaluate(repo: Path, target_commit: str, rounds: list, require: list, accept
     parsed = [read_round(Path(r), Path(d)) for r, d in rounds]
     reasons = []
     first = parsed[0][0]
+    open_serious = {}  # (round, id) -> severity of every BLOCKING/MAJOR finding not yet closed
     for i, (rv, rsha, entries, dsha) in enumerate(parsed):
         n = i + 1
         if rv["round"] != n:
@@ -273,19 +297,34 @@ def evaluate(repo: Path, target_commit: str, rounds: list, require: list, accept
         if n == 1:
             if rv["previous"] is not None or rv["prior_findings"]:
                 raise Reject("round 1 is comprehensive: previous must be null and prior_findings empty")
-            if not is_ancestor(repo, rv["diff_base"], rv["target_commit"]):
-                raise Reject("round 1: diff_base is not an ancestor of its target")
+            if rv["diff_base"] != change_base:
+                raise Reject("round 1 is comprehensive: its diff_base must be the change base")
         else:
             prev, prev_sha, _, prev_dsha = parsed[i - 1]
             if rv["previous"] != {"review_sha256": prev_sha, "disposition_sha256": prev_dsha}:
                 raise Reject(f"round {n}: previous does not bind round {n - 1}'s review and disposition")
             if rv["diff_base"] != prev["target_commit"]:
                 raise Reject(f"round {n}: a delta review's diff_base must be round {n - 1}'s target")
-            want = sorted(f["id"] for f in prev["findings"] if f["severity"] in SERIOUS)
-            got = sorted(p["id"] for p in rv["prior_findings"])
-            if got != want:
-                raise Reject(f"round {n}: prior_findings must list exactly round {n - 1}'s BLOCKING/MAJOR "
-                             f"findings {want}")
+            got = [(p["round"], p["id"]) for p in rv["prior_findings"]]
+            if sorted(got) != sorted(open_serious) or len(set(got)) != len(got):
+                want = ", ".join(f"r{r}:{f}" for r, f in sorted(open_serious))
+                raise Reject(f"round {n}: prior_findings must list exactly the BLOCKING/MAJOR findings still "
+                             f"open from earlier rounds [{want}]")
+            for p in rv["prior_findings"]:
+                orig_rv, _, orig_entries, _ = parsed[p["round"] - 1]
+                e = orig_entries[p["id"]]
+                if p["status"] == "resolved" and (e["action"] != "fixed"
+                                                  or rv["target_commit"] == orig_rv["target_commit"]):
+                    raise Reject(f"round {n}: r{p['round']}:{p['id']} is resolved only by a fix: its disposition "
+                                 "must be fixed and the reviewed commit must have changed")
+                if p["status"] == "withdrawn" and e["validation"] == "CONFIRMED":
+                    raise Reject(f"round {n}: r{p['round']}:{p['id']} was CONFIRMED by the lead; it cannot be "
+                                 "withdrawn, only resolved by a fix")
+                if p["status"] != "unresolved":
+                    del open_serious[(p["round"], p["id"])]
+        for f in rv["findings"]:
+            if f["severity"] in SERIOUS:
+                open_serious[(n, f["id"])] = f["severity"]
         if n >= 3 and rv["extra_round_reason"] is None:
             raise Reject(f"round {n}: rounds after the second need extra_round_reason")
         rules_sha, rule_ids = review_rules_at(repo, rv["target_commit"])
@@ -304,10 +343,8 @@ def evaluate(repo: Path, target_commit: str, rounds: list, require: list, accept
             if not pr["considered"]:
                 reasons.append(f"round {n}: REVIEW.md exists but no project rule was recorded as considered")
     last, last_sha, last_entries, last_dsha = parsed[-1]
-    relation = ("different-family" if last["author_family"].lower() not in UNKNOWN_FAMILIES
-                and last["reviewer_family"].lower() not in UNKNOWN_FAMILIES
-                and last["author_family"].lower() != last["reviewer_family"].lower() else
-                "same-family" if last["author_family"].lower() == last["reviewer_family"].lower() else "unknown")
+    fams = (last["author_family"], last["reviewer_family"])
+    relation = ("unknown" if "unknown" in fams else "same-family" if fams[0] == fams[1] else "different-family")
     if relation != "different-family":
         reasons.append(f"review relation is {relation}; a different-family reviewer is required (D-008)")
     if last["target_commit"] != target_commit or last["target_tree"] != target_tree:
@@ -335,9 +372,10 @@ def evaluate(repo: Path, target_commit: str, rounds: list, require: list, accept
             reasons.append(f"{fid}: {e['validation']} {sev[fid]} finding left open")
     for p in last["prior_findings"]:
         if p["status"] == "unresolved":
-            reasons.append(f"earlier finding {p['id']} is unresolved in the final round")
+            reasons.append(f"earlier finding r{p['round']}:{p['id']} is unresolved in the final round")
+    reasons += binding_problems(repo, target_commit, last["bindings"], acceptance)
     if acceptance is not None:
-        if acceptance.get("target_commit") != target_commit or acceptance.get("target_tree") != target_tree:
+        if acceptance[0].get("target_commit") != target_commit or acceptance[0].get("target_tree") != target_tree:
             reasons.append("the channel acceptance names a different commit or tree than the review")
     counts = {v: sum(1 for _, _, ents, _ in parsed for e in ents.values() if e["validation"] == v)
               for v in VALIDATIONS}
@@ -352,12 +390,32 @@ def evaluate(repo: Path, target_commit: str, rounds: list, require: list, accept
             "decided_at": ca.now()}
 
 
+def binding_problems(repo: Path, target_commit: str, b: dict, acceptance) -> list:
+    """Every non-null digest the final round bound must still match what it names."""
+    out = []
+    acc, acc_sha = acceptance if acceptance is not None else (None, None)
+    for k in ("task_sha256", "result_sha256", "contract_sha256", "approval_sha256", "acceptance_sha256"):
+        if b[k] is None:
+            continue
+        current = acc_sha if k == "acceptance_sha256" else (acc.get(k) if acc is not None else None)
+        if acc is None:
+            out.append(f"bound {k} cannot be checked without --acceptance")
+        elif current != b[k]:
+            out.append(f"bound {k} no longer matches the acceptance record (stale review)")
+    for e in b["evidence"]:
+        data = file_at(repo, target_commit, e["path"])
+        if data is None or ca.sha256(data) != e["sha256"]:
+            out.append(f"bound evidence {e['path']} is missing from the target or its digest changed")
+    return out
+
+
 def load_acceptance(p: str):
-    acc = ca.strict_json(ca.read_nofollow(Path(os.path.abspath(p)), "acceptance").decode("utf-8"))
+    raw = ca.read_nofollow(Path(os.path.abspath(p)), "acceptance")
+    acc = ca.strict_json(raw.decode("utf-8"))
     ca.fields(acc, ca.ACC_KEYS, "acceptance")
     if acc["schema"] != "acceptance/1" or acc["verdict"] != "accepted":
         raise Reject("acceptance record is not a positive acceptance/1")
-    return acc
+    return acc, ca.sha256(raw)
 
 
 def main(argv=None) -> int:
@@ -368,6 +426,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--repo", required=True)
+    c.add_argument("--change-base", required=True)
     c.add_argument("--target-commit", required=True)
     c.add_argument("--round", nargs=2, action="append", required=True, metavar=("REVIEW", "DISPOSITION"))
     c.add_argument("--require", action="append", default=[], choices=["research-integrity", "math"])
@@ -380,7 +439,7 @@ def main(argv=None) -> int:
         return 2
     try:
         acc = load_acceptance(ns.acceptance) if ns.acceptance else None
-        decision = evaluate(Path(ns.repo), ns.target_commit, ns.round, ns.require, acc)
+        decision = evaluate(Path(ns.repo), ns.change_base, ns.target_commit, ns.round, ns.require, acc)
     except (Reject, OSError) as e:
         decision = {"schema": "review-gate/1", "gate": "refused",
                     "reasons": [str(e) if isinstance(e, Reject) else f"I/O error: {e.strerror}"],

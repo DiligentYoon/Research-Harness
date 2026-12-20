@@ -28,4 +28,4 @@
 }
 ```
 
-Notes for the lead (free text). `project_rules` binds REVIEW.md as `{"path": "REVIEW.md", "sha256": "<hex>", "considered": ["R-01", ...]}` when the target has one. Round ≥ 2: `previous` = `{"review_sha256", "disposition_sha256"}`, `diff_base` = the previous target, `prior_findings` = every earlier BLOCKING/MAJOR finding with `resolved|unresolved|withdrawn`. `reproduction` = `{"quantity", "reported", "reproduced", "match"}`.
+Notes for the lead (free text). `project_rules` binds REVIEW.md as `{"path": "REVIEW.md", "sha256": "<hex>", "considered": ["R-01", ...]}` when the target has one. Round ≥ 2: `previous` = `{"review_sha256", "disposition_sha256"}`, `diff_base` = the previous target, `prior_findings` = every BLOCKING/MAJOR finding still open from any earlier round as `{"round", "id", "status": "resolved|unresolved|withdrawn"}`. `reproduction` = `{"quantity", "reported", "reproduced", "match"}`.
