@@ -12,12 +12,16 @@ v1 scope (D-019): engineering tasks only. `research` must be null and every mand
 must run in `codex-sandbox`; other task classes are refused at issue. The worker must commit;
 the checkout must equal the submitted commit (mailbox excepted). Each check runs on a fresh
 tree materialized from verified git blobs (no clone, no .git, no export filters).
+Checks marked "parallel_safe": true run concurrently (D-035), each in its own fresh tree and
+sandbox; checks sharing a "resources" label never overlap; all other checks run alone, one at a time.
 Exit status: 0 accepted / issued / not stale; 1 rejected / stale; 2 usage or input error.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import threading
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import json
@@ -37,6 +41,11 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 TASK_ID = re.compile(r"T[0-9]{3,}")
 CHECK_ID = re.compile(r"[a-z0-9][a-z0-9_.-]*")
+CHECK_REQUIRED = {"id", "argv", "runs_in"}
+CHECK_OPTIONAL = {"parallel_safe", "resources", "timeout_s"}  # D-035; absent = serial, no resources, 900 s
+DEFAULT_TIMEOUT_S = 900
+MAX_TIMEOUT_S = 3600
+MAX_PARALLEL = 8
 PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 STATUS = re.compile(r"STATUS: (DONE|BLOCKED — .+|NEEDS-INPUT — .+)")
 FENCE = re.compile(rb"\A```json\n(.*?)\n```", re.S)
@@ -208,7 +217,8 @@ def validate_task(t) -> None:
         raise Reject("task: mandatory_checks must be a non-empty list")
     ids = set()
     for c in t["mandatory_checks"]:
-        fields(c, {"id", "argv", "runs_in"}, "mandatory check")
+        if not isinstance(c, dict) or not CHECK_REQUIRED <= set(c) or not set(c) <= CHECK_REQUIRED | CHECK_OPTIONAL:
+            raise Reject("mandatory check: fields mismatch")
         if not isinstance(c["id"], str) or not CHECK_ID.fullmatch(c["id"]) or c["id"] in ids:
             raise Reject("task: check id invalid or duplicate")
         ids.add(c["id"])
@@ -217,6 +227,15 @@ def validate_task(t) -> None:
             raise Reject(f"task: check {c['id']} argv invalid")
         if c["runs_in"] not in ("codex-sandbox", "human"):
             raise Reject(f"task: check {c['id']} runs_in invalid")
+        if "parallel_safe" in c and not isinstance(c["parallel_safe"], bool):
+            raise Reject(f"task: check {c['id']} parallel_safe must be true or false")
+        if "resources" in c:
+            r = c["resources"]
+            if not isinstance(r, list) or len(set(map(str, r))) != len(r) or \
+                    not all(isinstance(x, str) and CHECK_ID.fullmatch(x) for x in r):
+                raise Reject(f"task: check {c['id']} resources must be a list of distinct labels")
+        if "timeout_s" in c and not (is_int(c["timeout_s"]) and 1 <= c["timeout_s"] <= MAX_TIMEOUT_S):
+            raise Reject(f"task: check {c['id']} timeout_s must be an integer in 1..{MAX_TIMEOUT_S}")
 
 
 def supported_v1(t) -> None:
@@ -420,6 +439,46 @@ def sandbox_preflight(codex: str, scratch: Path) -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def run_one_check(codex: str, scratch: Path, task_id: str, listing, blobs, c: dict) -> int:
+    """One mandatory check on its own freshly materialized tree; the tree is removed afterwards."""
+    work = Path(tempfile.mkdtemp(prefix=f"{task_id}-{c['id']}-", dir=scratch))
+    try:
+        materialize(listing, blobs, work)
+        return sandbox_run(codex, work, c["argv"], c.get("timeout_s", DEFAULT_TIMEOUT_S))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def run_checks(codex: str, scratch: Path, task_id: str, listing, blobs, checks: list) -> dict:
+    """Exit code per check id. Parallel-safe checks run concurrently, except that checks sharing a
+    resource label are serialized against each other; every other check runs alone afterwards.
+    Every check runs even when another fails (the record lists all exit codes)."""
+    parallel = [c for c in checks if c.get("parallel_safe") is True]
+    serial = [c for c in checks if c.get("parallel_safe") is not True]
+    codes = {}
+    if parallel:
+        locks = {r: threading.Lock() for c in parallel for r in c.get("resources", [])}
+
+        def guarded(c):
+            held = [locks[r] for r in sorted(c.get("resources", []))]  # fixed order: no deadlock
+            for lk in held:
+                lk.acquire()
+            try:
+                return run_one_check(codex, scratch, task_id, listing, blobs, c)
+            finally:
+                for lk in reversed(held):
+                    lk.release()
+
+        workers = max(1, min(len(parallel), os.cpu_count() or 1, MAX_PARALLEL))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [(c["id"], pool.submit(guarded, c)) for c in parallel]
+            for cid, f in futures:
+                codes[cid] = f.result()  # re-raises an I/O error from the worker thread
+    for c in serial:
+        codes[c["id"]] = run_one_check(codex, scratch, task_id, listing, blobs, c)
+    return codes
+
+
 # ----------------------------------------------------------------- operations
 def now() -> str:
     return _dt.datetime.now().astimezone().isoformat(timespec="seconds")
@@ -568,14 +627,10 @@ def evaluate(st: Store, mailbox: Path, checkout: Path, task_id: str, codex: str)
         evidence.append(e)
 
     sandbox_preflight(codex, st.reruns)
+    codes = run_checks(codex, st.reruns, task_id, t_list, blobs, task["mandatory_checks"])
     reruns, failures = [], []
-    for c in task["mandatory_checks"]:
-        work = Path(tempfile.mkdtemp(prefix=f"{task_id}-{c['id']}-", dir=st.reruns))
-        try:
-            materialize(t_list, blobs, work)
-            code = sandbox_run(codex, work, c["argv"])
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
+    for c in task["mandatory_checks"]:  # task order, whatever order they finished in
+        code = codes[c["id"]]
         reruns.append({"id": c["id"], "exit_code": code, "context": "codex-sandbox-workspace-write"})
         if code != 0:
             failures.append(f"mandatory check failed on re-run: {c['id']} (exit {code})")
