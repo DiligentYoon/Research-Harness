@@ -44,9 +44,15 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 
 ## Implementation work (skill `implementation`, D-030)
 - Code lives in the bound target repo, never in the harness.
-- Tiers: Routine (lead alone), Standard (lead or Codex via file channel), Critical (author + different-family `cross-model-review`). Acceptance criteria are fixed before coding; a check not run is `NOT RUN`.
+- Tiers: Routine (lead alone), Standard (lead or Codex via file channel), Critical (author + different-family `cross-model-review`; accepted only when channel acceptance and `review_check.py` pass for the same commit and tree). Acceptance criteria are fixed before coding; a check not run is `NOT RUN`.
 - A task starts only after every task it depends on is accepted.
 - Implementation acceptance is not evidence for a research claim.
+
+## Review (skill `cross-model-review`, D-034)
+- Review one bound commit and tree in five passes; apply the target repository's `REVIEW.md` rules when it has one, citing `[R-NN]`.
+- A finding is a claim to validate. The lead checks each against the source (CONFIRMED / FALSE / UNVERIFIED) and records the disposition; only CONFIRMED findings are fixed.
+- Round 2 is a delta review of the fix. No automatic third round.
+- Review and the deterministic re-runs are independent and may run at the same time.
 
 ## Research work
 - Skills: `research-contract`, `experiment-loop`, `math-verification`, `cross-model-review`.

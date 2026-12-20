@@ -3,35 +3,58 @@ name: cross-model-review
 description: Use when an accepted change, a derivation, an experiment result, or a research claim needs independent review by an agent of a different model family before it is relied upon.
 ---
 
-# Cross-model review (W4)
+# Cross-model review (W4, D-034)
 
-The author never reviews their own work. Prefer a reviewer from a **different model family**. Record the relation either way.
+The author never reviews their own work. The reviewer is from a **different model family**; the review gate refuses any other relation. A review is a structured record bound to one immutable candidate (commit and tree). Its findings are **claims to validate**, not facts: the lead checks each one against the source before anything is fixed.
 
-## Request (author or lead)
-Fill `templates/review-request.md`, binding exact digests:
-- task, result, and acceptance digests;
-- target commit and tree;
-- contract and approval digests (research);
-- evidence paths with sha256.
+Review and deterministic verification (channel acceptance re-runs, D-035) both bind the same candidate and do not depend on each other; they can run at the same time. The final gate needs both.
 
-Send it as a file-channel task. The reviewer's `allowed_writes` covers only the review file.
+## 1. Request (lead)
+Fill `templates/review-request.md` and send it as a file-channel task whose `allowed_writes` covers only the review file. It names:
+- the target commit and tree, and the diff base (round 1: the change's base);
+- the bound digests: task, result, acceptance, contract and approval (research), evidence paths with sha256;
+- the intended change, the behavior that must not change, and the acceptance criteria;
+- the dimensions: `implementation`, plus `research-integrity` and/or `math` when they apply (§4);
+- the project's `REVIEW.md` if the target tree has one. The harness defines only its format (`templates/project-overlay/REVIEW.md`); the rules belong to the project. No `REVIEW.md` is normal.
 
-## Review order
-1. **Spec and science first:**
-   - Does the change or claim match the contract?
-   - Are the frozen evaluator, baseline, splits, and seeds untouched?
-   - Are failures counted in the denominators?
-   - Is there selection on test data?
-2. **Reproduce one number:** recompute one reported value from raw logs or the sealed snapshot. A mismatch is BLOCKING.
-3. **Math:** every step a claim depends on is VERIFIED in the derivation ledger.
-4. **Code:** correctness, edge cases, tests that would fail without the change, and silent changes to objectives.
+## 2. Five passes (reviewer)
+1. **Scope and risk.** Read the diff first: changed files, changed interfaces, affected components. Name the risk surfaces that apply: `interface`, `state`, `concurrency`, `timing`, `resource-lifetime`, `persistence`, `security`, `safety`, `hardware-command-path`, `research-integrity`. Pick the applicable `REVIEW.md` rules. The tier (Routine, Standard, Critical) comes from the lead; there is no numeric risk score.
+2. **Intent and architecture.** Before any line-level judgement, state what the change is meant to do, what must stay unchanged, which dataflow, interface, ownership or state transition it touches. A review that misreads the intent is not a review.
+3. **Correctness and safety.** Generic dimensions; project invariants come from `REVIEW.md`, never from the harness:
+   - correctness: state transitions, boundaries, invalid input, error handling, resource lifetime;
+   - interfaces: compatibility, units, dimensions and shapes, serialization, ownership;
+   - concurrency and timing: races, deadlocks, ordering, blocking, deadlines;
+   - safety: unsafe fallback, bounds and saturation, initialization, shutdown, stale or invalid state, failure propagation;
+   - architecture: dependency direction, duplicated responsibility, hidden global state, coupling.
+4. **Verification adequacy.** Map each acceptance criterion to the check that covers it, or `NOT COVERED`. The question is whether that check would fail on a real defect, not whether it was run (the lead re-runs checks).
+5. **Findings.** Each finding has an ID (`F1`, `F2`, ...), a severity, `file:line`, the violated invariant or rule (`[R-03]` when a `REVIEW.md` rule applies), a concrete failing scenario, and the evidence or a way to reproduce it. BLOCKING and MAJOR need a failing scenario; taste and formatting are never above MINOR. No findings is a valid result.
 
-## Result
-Fill `templates/review-result.md`. Findings are BLOCKING, MAJOR, or MINOR, each with file:line and a concrete failing scenario. The verdict is `approve` or `reject`.
+Write the result as `templates/review-result.md`: a `review/1` record (schemas/README.md) followed by free text. It records what the reviewer actually inspected, the commands run, and what it could not inspect.
 
-The result records:
-- the reviewer's model as **reported by its session**, and its family;
-- the author family;
-- the relation: `different-family`, `same-family`, or `unknown`.
+## 3. Finding validation (lead)
+For every finding, check the source or reproduce it, then write a `disposition/1` record (`templates/finding-disposition.md`) bound to the review file's sha256:
+- **CONFIRMED**: seen in the source or reproduced. Action `fixed` or `open` (a MINOR may be a `limitation`).
+- **FALSE**: counter-evidence shows it is wrong. Action `no-action`; the counter-evidence goes to the reviewer in the next round.
+- **UNVERIFIED**: cannot be decided with the current environment or evidence. Action `open`, or `limitation` with a note saying why it cannot be verified and why the risk is acceptable.
 
-Any change to a bound digest invalidates the review. Re-request it.
+Only CONFIRMED findings are fixed. "The reviewer said so" is never a reason to change code.
+
+## 4. Research integrity and math
+- `research-integrity`: objective or hypothesis drift, evaluator or metric changes, baseline comparability, seeds, run exclusion, train/validation/test leakage, failure denominators, claim-to-evidence traceability. Reproduce one reported number from raw logs or the sealed snapshot; a mismatch blocks.
+- `math`: every step a claim depends on is VERIFIED in the derivation ledger (`math-verification`).
+
+## 5. Rounds
+- **Round 1** is comprehensive.
+- After CONFIRMED BLOCKING/MAJOR findings are fixed, **round 2** is a delta review: its diff base is round 1's target; its inputs are the previous findings, their dispositions, the fix diff, the surrounding context, and the relevant rules. It states for each earlier BLOCKING/MAJOR finding whether it is `resolved`, `unresolved` or `withdrawn`, and it does not re-review the whole repository.
+- Stop when a round has no new CONFIRMED BLOCKING/MAJOR finding. MINOR findings do not block.
+- A third round is never automatic; its record must give `extra_round_reason`.
+
+## 6. Gate
+```
+/usr/bin/python3 -I -S -B scripts/review_check.py check --repo <checkout> --target-commit <sha> \
+  --round <review.md> <disposition.md> [--round ...] [--require research-integrity] [--require math] \
+  [--acceptance <acceptance.json>] [--store ~/.research-harness/<project> --subject <ID>]
+```
+It passes only if: the records are valid and chained by digest; the reviewer is of a different family; the project's `REVIEW.md` (if any) is bound and its cited rules exist; every finding has a disposition; and the final round reviews the target with verdict `approve`, no CONFIRMED or open BLOCKING/MAJOR finding, no unresolved earlier BLOCKING/MAJOR finding, and no failed reproduction. With `--acceptance`, the channel acceptance must name the same commit and tree. With `--store`, the decision is kept create-only in `reviews/`.
+
+Any change to a bound digest invalidates the review: request a new round.

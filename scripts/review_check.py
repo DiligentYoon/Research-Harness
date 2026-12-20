@@ -1,0 +1,398 @@
+#!/usr/bin/python3 -ISB
+"""Structured review gate (D-034): validate review rounds and the lead's finding dispositions.
+
+Run only as the ordinary user:  /usr/bin/python3 -I -S -B scripts/review_check.py check ...
+Standard library only (D-015). Reads records and git objects; executes nothing from the repository.
+
+  check --repo DIR --target-commit SHA --round REVIEW.md DISPOSITION.md [--round ...]
+        [--require research-integrity] [--require math] [--acceptance ACC.json]
+        [--store DIR --subject ID]
+
+Each round is a reviewer's `review/1` record and the lead's `disposition/1` record (Markdown files
+whose first block is a ```json fence; schemas/README.md). Rounds are given oldest first. Round 1
+is comprehensive (diff_base = the change's base); every later round is a delta review of the fix
+diff (diff_base = the previous round's target) and binds the previous round's records by digest.
+
+The gate passes only if every record is valid and bound, the review is cross-family, the project's
+REVIEW.md (if the final target has one) was applied, every finding has a disposition, and the final
+round has: verdict approve; no CONFIRMED BLOCKING/MAJOR finding; no open BLOCKING/MAJOR finding;
+an UNVERIFIED BLOCKING/MAJOR finding only as a recorded limitation with its reason; no earlier
+BLOCKING/MAJOR finding left unresolved; no failed number reproduction. MINOR findings never block.
+With --acceptance, the channel acceptance record must name the same commit and tree.
+With --store/--subject, a passing or refusing decision is written create-only to
+<store>/reviews/<subject>.r<round>.<time>.json.
+Exit status: 0 gate passes / 1 gate refused / 2 usage error.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import channel_accept as ca  # noqa: E402  (strict JSON, safe reads, git hardening)
+
+Reject = ca.Reject
+HEX64, HEX40 = ca.HEX64, ca.HEX40
+REVIEW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+FINDING_ID = re.compile(r"F[0-9]+")
+RULE_ID = re.compile(r"R-[0-9]{2,}")
+RULE_LINE = re.compile(r"^\s*(?:#{2,4}\s+|[-*]\s+\*\*)(R-[0-9]{2,})\b", re.M)
+SEVERITIES = ("BLOCKING", "MAJOR", "MINOR")
+SERIOUS = ("BLOCKING", "MAJOR")
+DIMENSIONS = ("implementation", "research-integrity", "math")
+RISK_SURFACES = ("interface", "state", "concurrency", "timing", "resource-lifetime", "persistence",
+                 "security", "safety", "hardware-command-path", "research-integrity")
+VALIDATIONS = ("CONFIRMED", "FALSE", "UNVERIFIED")
+ACTIONS = ("fixed", "no-action", "limitation", "open")
+PRIOR_STATUS = ("resolved", "unresolved", "withdrawn")
+REVIEW_KEYS = {"schema", "id", "round", "previous", "extra_round_reason", "target_commit", "target_tree",
+               "diff_base", "bindings", "author_family", "reviewer_family", "reviewer_model", "dimensions",
+               "scope", "intent", "project_rules", "risk_surfaces", "findings", "coverage",
+               "prior_findings", "reproduction", "verdict"}
+DISPOSITION_KEYS = {"schema", "review_id", "review_sha256", "findings", "decided_at"}
+UNKNOWN_FAMILIES = ("", "unknown")
+
+
+def text(x, what) -> str:
+    if not isinstance(x, str) or not x.strip():
+        raise Reject(f"{what} must be a non-empty string")
+    return x
+
+
+def str_list(x, what, allow_empty=True) -> list:
+    if not isinstance(x, list) or not all(isinstance(v, str) and v.strip() for v in x) or (not allow_empty and not x):
+        raise Reject(f"{what} must be a list of non-empty strings" + ("" if allow_empty else " (not empty)"))
+    return x
+
+
+def hexval(x, rx, what, nullable=False):
+    if x is None and nullable:
+        return None
+    if not isinstance(x, str) or not rx.fullmatch(x):
+        raise Reject(f"{what} must be {'40' if rx is HEX40 else '64'}-hex" + (" or null" if nullable else ""))
+    return x
+
+
+# -------------------------------------------------------------------- records
+def validate_review(r) -> None:
+    ca.fields(r, REVIEW_KEYS, "review")
+    if r["schema"] != "review/1" or not isinstance(r["id"], str) or not REVIEW_ID.fullmatch(r["id"]):
+        raise Reject("review: schema/id invalid")
+    if not ca.is_int(r["round"]) or r["round"] < 1:
+        raise Reject("review: round must be an integer >= 1")
+    if r["previous"] is not None:
+        ca.fields(r["previous"], {"review_sha256", "disposition_sha256"}, "review previous")
+        hexval(r["previous"]["review_sha256"], HEX64, "review previous.review_sha256")
+        hexval(r["previous"]["disposition_sha256"], HEX64, "review previous.disposition_sha256")
+    if r["extra_round_reason"] is not None:
+        text(r["extra_round_reason"], "review extra_round_reason")
+    for k in ("target_commit", "target_tree", "diff_base"):
+        hexval(r[k], HEX40, f"review {k}")
+    b = r["bindings"]
+    ca.fields(b, {"task_sha256", "result_sha256", "acceptance_sha256", "contract_sha256", "approval_sha256",
+                  "evidence"}, "review bindings")
+    for k in ("task_sha256", "result_sha256", "acceptance_sha256", "contract_sha256", "approval_sha256"):
+        hexval(b[k], HEX64, f"review bindings.{k}", nullable=True)
+    if not isinstance(b["evidence"], list):
+        raise Reject("review bindings.evidence must be a list")
+    for e in b["evidence"]:
+        ca.fields(e, {"path", "sha256"}, "review evidence entry")
+        ca.check_relpath(e["path"], "review evidence path")
+        hexval(e["sha256"], HEX64, "review evidence sha256")
+    for k in ("author_family", "reviewer_family", "reviewer_model"):
+        text(r[k], f"review {k}")
+    dims = str_list(r["dimensions"], "review dimensions", allow_empty=False)
+    if len(set(dims)) != len(dims) or not set(dims) <= set(DIMENSIONS) or "implementation" not in dims:
+        raise Reject(f"review dimensions must be distinct values of {DIMENSIONS} and include implementation")
+    sc = r["scope"]
+    ca.fields(sc, {"files_inspected", "commands_run", "not_inspected"}, "review scope")
+    str_list(sc["files_inspected"], "review scope.files_inspected", allow_empty=False)
+    str_list(sc["commands_run"], "review scope.commands_run")
+    str_list(sc["not_inspected"], "review scope.not_inspected")
+    it = r["intent"]
+    ca.fields(it, {"intended_change", "must_preserve"}, "review intent")
+    text(it["intended_change"], "review intent.intended_change")
+    str_list(it["must_preserve"], "review intent.must_preserve")
+    pr = r["project_rules"]
+    ca.fields(pr, {"path", "sha256", "considered"}, "review project_rules")
+    if pr["path"] not in (None, "REVIEW.md"):
+        raise Reject("review project_rules.path must be REVIEW.md or null")
+    hexval(pr["sha256"], HEX64, "review project_rules.sha256", nullable=True)
+    if not isinstance(pr["considered"], list) or not all(isinstance(x, str) and RULE_ID.fullmatch(x)
+                                                         for x in pr["considered"]):
+        raise Reject("review project_rules.considered must be a list of rule IDs (R-01, ...)")
+    rs = str_list(r["risk_surfaces"], "review risk_surfaces")
+    if not set(rs) <= set(RISK_SURFACES) or len(set(rs)) != len(rs):
+        raise Reject(f"review risk_surfaces must be distinct values of {RISK_SURFACES}")
+    if not isinstance(r["findings"], list):
+        raise Reject("review findings must be a list")
+    seen = set()
+    for f in r["findings"]:
+        ca.fields(f, {"id", "severity", "location", "rule", "invariant", "scenario", "evidence"}, "review finding")
+        if not isinstance(f["id"], str) or not FINDING_ID.fullmatch(f["id"]) or f["id"] in seen:
+            raise Reject("review finding id invalid or duplicate (F1, F2, ...)")
+        seen.add(f["id"])
+        if f["severity"] not in SEVERITIES:
+            raise Reject(f"review finding {f['id']}: severity must be one of {SEVERITIES}")
+        if f["rule"] is not None and (not isinstance(f["rule"], str) or not RULE_ID.fullmatch(f["rule"])):
+            raise Reject(f"review finding {f['id']}: rule must be a rule ID or null")
+        for k in ("location", "invariant", "scenario", "evidence"):
+            text(f[k], f"review finding {f['id']} {k}")
+    if not isinstance(r["coverage"], list):
+        raise Reject("review coverage must be a list")
+    for c in r["coverage"]:
+        ca.fields(c, {"criterion", "verifier"}, "review coverage entry")
+        text(c["criterion"], "review coverage criterion")
+        if c["verifier"] is not None:
+            text(c["verifier"], "review coverage verifier")
+    if not isinstance(r["prior_findings"], list):
+        raise Reject("review prior_findings must be a list")
+    for p in r["prior_findings"]:
+        ca.fields(p, {"id", "status"}, "review prior finding")
+        if not isinstance(p["id"], str) or not FINDING_ID.fullmatch(p["id"]) or p["status"] not in PRIOR_STATUS:
+            raise Reject(f"review prior finding invalid (status one of {PRIOR_STATUS})")
+    if r["reproduction"] is not None:
+        rp = r["reproduction"]
+        ca.fields(rp, {"quantity", "reported", "reproduced", "match"}, "review reproduction")
+        for k in ("quantity", "reported", "reproduced"):
+            text(rp[k], f"review reproduction.{k}")
+        if not isinstance(rp["match"], bool):
+            raise Reject("review reproduction.match must be true or false")
+    if r["verdict"] not in ("approve", "reject"):
+        raise Reject("review verdict must be approve or reject")
+
+
+def validate_disposition(d, review) -> dict:
+    """Returns {finding id: disposition entry}; every finding needs exactly one entry."""
+    ca.fields(d, DISPOSITION_KEYS, "disposition")
+    if d["schema"] != "disposition/1" or d["review_id"] != review["id"]:
+        raise Reject("disposition: schema invalid or review_id does not match the review")
+    hexval(d["review_sha256"], HEX64, "disposition review_sha256")
+    try:
+        if not isinstance(d["decided_at"], str) or _dt.datetime.fromisoformat(d["decided_at"]).tzinfo is None:
+            raise ValueError
+    except ValueError:
+        raise Reject("disposition: decided_at must be ISO-8601 with an offset") from None
+    if not isinstance(d["findings"], list):
+        raise Reject("disposition findings must be a list")
+    severity = {f["id"]: f["severity"] for f in review["findings"]}
+    out = {}
+    for e in d["findings"]:
+        ca.fields(e, {"id", "validation", "evidence", "action", "note"}, "disposition entry")
+        fid = e["id"]
+        if fid not in severity:
+            raise Reject(f"disposition for a finding the review does not have: {fid}")
+        if fid in out:
+            raise Reject(f"duplicate disposition: {fid}")
+        if e["validation"] not in VALIDATIONS or e["action"] not in ACTIONS:
+            raise Reject(f"disposition {fid}: validation one of {VALIDATIONS}, action one of {ACTIONS}")
+        text(e["evidence"], f"disposition {fid} evidence (the source line, reproduction, or counter-evidence)")
+        if e["note"] is not None:
+            text(e["note"], f"disposition {fid} note")
+        v, a, sev = e["validation"], e["action"], severity[fid]
+        if v == "FALSE" and a != "no-action":
+            raise Reject(f"disposition {fid}: a FALSE finding takes no action")
+        if v == "CONFIRMED" and a == "no-action":
+            raise Reject(f"disposition {fid}: a CONFIRMED finding is fixed, left open, or recorded as a limitation")
+        if v == "CONFIRMED" and a == "limitation" and sev in SERIOUS:
+            raise Reject(f"disposition {fid}: a CONFIRMED {sev} finding cannot be accepted as a limitation")
+        if v == "UNVERIFIED" and a not in ("limitation", "open"):
+            raise Reject(f"disposition {fid}: an UNVERIFIED finding is a recorded limitation or stays open")
+        if a == "limitation" and e["note"] is None:
+            raise Reject(f"disposition {fid}: a limitation needs a note (why it cannot be verified or fixed "
+                         "now, and why the risk is acceptable)")
+        out[fid] = e
+    missing = sorted(set(severity) - set(out), key=lambda x: int(x[1:]))
+    if missing:
+        raise Reject(f"finding disposition missing: {', '.join(missing)}")
+    return out
+
+
+def read_round(review_p: Path, disp_p: Path):
+    rb = ca.read_nofollow(Path(os.path.abspath(review_p)), "review")
+    db = ca.read_nofollow(Path(os.path.abspath(disp_p)), "disposition")
+    review, _ = ca.read_record(rb, "review")
+    validate_review(review)
+    disp, _ = ca.read_record(db, "disposition")
+    if isinstance(disp, dict) and disp.get("review_sha256") != ca.sha256(rb):
+        raise Reject(f"disposition {disp_p.name} does not bind the review file it follows")
+    entries = validate_disposition(disp, review)
+    return review, ca.sha256(rb), entries, ca.sha256(db)
+
+
+# ------------------------------------------------------------------------ git
+def review_rules_at(repo: Path, commit: str):
+    """(sha256, rule IDs) of REVIEW.md in commit's tree, or (None, set()) if it has none."""
+    listing = ca.tree_listing(repo, commit)
+    if "REVIEW.md" not in listing:
+        return None, set()
+    blob = ca.read_blobs(repo, [listing["REVIEW.md"][1]])[listing["REVIEW.md"][1]]
+    try:
+        body = blob.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Reject("REVIEW.md is not UTF-8") from None
+    return ca.sha256(blob), set(RULE_LINE.findall(body))
+
+
+def is_ancestor(repo: Path, a: str, b: str) -> bool:
+    r = subprocess.run([ca.GIT, *ca.GIT_SAFE, "-C", str(repo), "merge-base", "--is-ancestor", a, b],
+                       capture_output=True, env=ca.GIT_ENV, check=False)
+    return r.returncode == 0
+
+
+# ----------------------------------------------------------------------- gate
+def evaluate(repo: Path, target_commit: str, rounds: list, require: list, acceptance) -> dict:
+    """Raises Reject for malformed or unbound input; returns the decision otherwise."""
+    if not HEX40.fullmatch(target_commit):
+        raise Reject("target commit must be 40-hex")
+    repo = ca.real_dir(repo, "repo")
+    ca.git(repo, "rev-parse", "--verify", "--quiet", f"{target_commit}^{{commit}}")
+    target_tree = ca.git(repo, "rev-parse", f"{target_commit}^{{tree}}").decode().strip()
+    if not rounds:
+        raise Reject("no review round given")
+    parsed = [read_round(Path(r), Path(d)) for r, d in rounds]
+    reasons = []
+    first = parsed[0][0]
+    for i, (rv, rsha, entries, dsha) in enumerate(parsed):
+        n = i + 1
+        if rv["round"] != n:
+            raise Reject(f"round {n}: record says round {rv['round']} (give rounds oldest first, none missing)")
+        if (rv["author_family"], rv["reviewer_family"]) != (first["author_family"], first["reviewer_family"]):
+            raise Reject(f"round {n}: author or reviewer family differs from round 1")
+        ca.git(repo, "rev-parse", "--verify", "--quiet", f"{rv['target_commit']}^{{commit}}")
+        if ca.git(repo, "rev-parse", f"{rv['target_commit']}^{{tree}}").decode().strip() != rv["target_tree"]:
+            raise Reject(f"round {n}: target_tree is not the tree of target_commit")
+        if not is_ancestor(repo, rv["target_commit"], target_commit):
+            raise Reject(f"round {n}: its target is not an ancestor of the final target")
+        if n == 1:
+            if rv["previous"] is not None or rv["prior_findings"]:
+                raise Reject("round 1 is comprehensive: previous must be null and prior_findings empty")
+            if not is_ancestor(repo, rv["diff_base"], rv["target_commit"]):
+                raise Reject("round 1: diff_base is not an ancestor of its target")
+        else:
+            prev, prev_sha, _, prev_dsha = parsed[i - 1]
+            if rv["previous"] != {"review_sha256": prev_sha, "disposition_sha256": prev_dsha}:
+                raise Reject(f"round {n}: previous does not bind round {n - 1}'s review and disposition")
+            if rv["diff_base"] != prev["target_commit"]:
+                raise Reject(f"round {n}: a delta review's diff_base must be round {n - 1}'s target")
+            want = sorted(f["id"] for f in prev["findings"] if f["severity"] in SERIOUS)
+            got = sorted(p["id"] for p in rv["prior_findings"])
+            if got != want:
+                raise Reject(f"round {n}: prior_findings must list exactly round {n - 1}'s BLOCKING/MAJOR "
+                             f"findings {want}")
+        if n >= 3 and rv["extra_round_reason"] is None:
+            raise Reject(f"round {n}: rounds after the second need extra_round_reason")
+        rules_sha, rule_ids = review_rules_at(repo, rv["target_commit"])
+        pr = rv["project_rules"]
+        if rules_sha is None:
+            if pr != {"path": None, "sha256": None, "considered": []} or any(f["rule"] for f in rv["findings"]):
+                raise Reject(f"round {n}: the target has no REVIEW.md, so project_rules must be empty "
+                             "and findings cite no rule")
+        else:
+            if pr["path"] != "REVIEW.md" or pr["sha256"] != rules_sha:
+                raise Reject(f"round {n}: REVIEW.md exists at the target; project_rules must bind its sha256")
+            unknown = sorted({x for x in pr["considered"] if x not in rule_ids} |
+                             {f["rule"] for f in rv["findings"] if f["rule"] and f["rule"] not in rule_ids})
+            if unknown:
+                raise Reject(f"round {n}: rule IDs not defined in REVIEW.md: {', '.join(unknown)}")
+            if not pr["considered"]:
+                reasons.append(f"round {n}: REVIEW.md exists but no project rule was recorded as considered")
+    last, last_sha, last_entries, last_dsha = parsed[-1]
+    relation = ("different-family" if last["author_family"].lower() not in UNKNOWN_FAMILIES
+                and last["reviewer_family"].lower() not in UNKNOWN_FAMILIES
+                and last["author_family"].lower() != last["reviewer_family"].lower() else
+                "same-family" if last["author_family"].lower() == last["reviewer_family"].lower() else "unknown")
+    if relation != "different-family":
+        reasons.append(f"review relation is {relation}; a different-family reviewer is required (D-008)")
+    if last["target_commit"] != target_commit or last["target_tree"] != target_tree:
+        reasons.append("the final round does not review the target commit and tree")
+    for dim in require:
+        for rv, label in ((first, "round 1"), (last, "the final round")):
+            if dim not in rv["dimensions"]:
+                reasons.append(f"{label} lacks the required dimension {dim}")
+    for rv, _, _, _ in parsed:
+        rp = rv["reproduction"]
+        if rp is not None and not rp["match"]:
+            reasons.append(f"round {rv['round']}: reproduced {rp['quantity']} does not match the reported value")
+    if "research-integrity" in require and all(rv["reproduction"] is None for rv, _, _, _ in parsed):
+        reasons.append("research-integrity review without a reported-number reproduction")
+    if last["verdict"] != "approve":
+        reasons.append("the final round's verdict is reject")
+    sev = {f["id"]: f["severity"] for f in last["findings"]}
+    for fid, e in sorted(last_entries.items(), key=lambda kv: int(kv[0][1:])):
+        if sev[fid] not in SERIOUS:
+            continue
+        if e["validation"] == "CONFIRMED":
+            reasons.append(f"{fid}: CONFIRMED {sev[fid]} in the reviewed commit"
+                           + (" (fixed later: review the fix in a delta round)" if e["action"] == "fixed" else ""))
+        elif e["action"] == "open":
+            reasons.append(f"{fid}: {e['validation']} {sev[fid]} finding left open")
+    for p in last["prior_findings"]:
+        if p["status"] == "unresolved":
+            reasons.append(f"earlier finding {p['id']} is unresolved in the final round")
+    if acceptance is not None:
+        if acceptance.get("target_commit") != target_commit or acceptance.get("target_tree") != target_tree:
+            reasons.append("the channel acceptance names a different commit or tree than the review")
+    counts = {v: sum(1 for _, _, ents, _ in parsed for e in ents.values() if e["validation"] == v)
+              for v in VALIDATIONS}
+    return {"schema": "review-gate/1", "gate": "refused" if reasons else "pass", "reasons": reasons,
+            "target_commit": target_commit, "target_tree": target_tree, "rounds": len(parsed),
+            "relation": relation, "author_family": last["author_family"], "reviewer_family": last["reviewer_family"],
+            "reviews": [{"id": rv["id"], "round": rv["round"], "review_sha256": rs, "disposition_sha256": ds,
+                         "verdict": rv["verdict"], "findings": len(rv["findings"])} for rv, rs, _, ds in parsed],
+            "findings": {"total": sum(len(rv["findings"]) for rv, _, _, _ in parsed),
+                         "confirmed": counts["CONFIRMED"], "false": counts["FALSE"],
+                         "unverified": counts["UNVERIFIED"]},
+            "decided_at": ca.now()}
+
+
+def load_acceptance(p: str):
+    acc = ca.strict_json(ca.read_nofollow(Path(os.path.abspath(p)), "acceptance").decode("utf-8"))
+    ca.fields(acc, ca.ACC_KEYS, "acceptance")
+    if acc["schema"] != "acceptance/1" or acc["verdict"] != "accepted":
+        raise Reject("acceptance record is not a positive acceptance/1")
+    return acc
+
+
+def main(argv=None) -> int:
+    if os.geteuid() == 0:
+        print("refusing to run as root (D-016)", file=sys.stderr)
+        return 2
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check")
+    c.add_argument("--repo", required=True)
+    c.add_argument("--target-commit", required=True)
+    c.add_argument("--round", nargs=2, action="append", required=True, metavar=("REVIEW", "DISPOSITION"))
+    c.add_argument("--require", action="append", default=[], choices=["research-integrity", "math"])
+    c.add_argument("--acceptance")
+    c.add_argument("--store")
+    c.add_argument("--subject")
+    ns = ap.parse_args(argv)
+    if (ns.store is None) != (ns.subject is None) or (ns.subject and not REVIEW_ID.fullmatch(ns.subject)):
+        print(json.dumps({"error": "--store and --subject go together; subject like T123 or RV-1"}), file=sys.stderr)
+        return 2
+    try:
+        acc = load_acceptance(ns.acceptance) if ns.acceptance else None
+        decision = evaluate(Path(ns.repo), ns.target_commit, ns.round, ns.require, acc)
+    except (Reject, OSError) as e:
+        decision = {"schema": "review-gate/1", "gate": "refused",
+                    "reasons": [str(e) if isinstance(e, Reject) else f"I/O error: {e.strerror}"],
+                    "target_commit": ns.target_commit, "decided_at": ca.now()}
+    if ns.store:
+        d = ca.ensure_dir(Path(ns.store) / "reviews", "review store")
+        name = f"{ns.subject}.r{decision.get('rounds', 0)}.{_dt.datetime.now().strftime('%Y%m%dT%H%M%S')}." \
+               f"{os.urandom(3).hex()}.json"
+        ca.write_exclusive(d / name, (json.dumps(decision, indent=2) + "\n").encode(), "review gate record")
+    print(json.dumps(decision, indent=2))
+    return 0 if decision["gate"] == "pass" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

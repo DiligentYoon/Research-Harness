@@ -4,6 +4,7 @@ Placeholder files a target repository may copy. The harness reads whatever of th
 
 ```
 AGENTS.section.md   appended to the project's AGENTS.md: commands, pins, environments, invariants, hardware boundary
+REVIEW.md           project review rules R-NN, read by cross-model-review from the reviewed commit (D-034)
 research/           CONTRACT.md, decisions.md (research work only; skill research-contract)
 experiments/        runs/, ledger.jsonl, outcomes/ (research work only; skill experiment-loop)
 ```

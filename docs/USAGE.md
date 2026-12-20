@@ -18,6 +18,7 @@ Prerequisites, once per machine: `docs/SETUP.md` (AppArmor bwrap profile, status
 The target repository owns its context. The harness only reads it.
 1. Copy what you need from `templates/project-overlay/` without overwriting anything:
    - append `AGENTS.section.md` to the repository's `AGENTS.md` and fill the placeholders (build and test commands, version pins, environments, hardware boundary);
+   - add `REVIEW.md` if the project has invariants a reviewer must check (rules `R-NN`);
    - add `research/` and `experiments/` only for research work.
 2. Keep framework-specific checks (version guards, convention and boundary tests) in the repository's own adapters and tests, never in the harness.
 3. If `.gitignore` hides Markdown, whitelist only the harness documents the project needs.
@@ -28,7 +29,7 @@ Talk to the lead in plain Korean.
 - **Simple work:** the lead does it directly.
 - **Work for Codex:** the lead writes a brief, issues it with `scripts/channel_accept.py issue`, and wakes Codex with `herdr agent prompt codex "Execute task <ID> ..."`. Codex writes `results/<ID>.md`. The lead accepts or rejects it with `channel_accept.py accept`; acceptance is kept in the lead store `~/.research-harness/<project>/` (skill `file-channel`).
 - **Implementation:** skill `implementation`. Work happens in the target repository with `impl/<UNIT>/IMPL.md` (template in the skill). A Routine task needs only a commit message when it is standalone, has no dependents, and is not part of a research sub-task; otherwise it gets an IMPL.md row that must be `ACCEPTED` before dependents start. Critical tasks get a cross-model review.
-- **Review:** skill `cross-model-review`. The author never reviews their own work.
+- **Review:** skill `cross-model-review`. The author never reviews their own work; Codex reviews Claude's work and the reverse. The lead checks every finding before fixing anything, and `scripts/review_check.py` decides whether the review passes.
 - **Math:** derivations with the `math-verification` skill and the `harness-analysis` env (SymPy, NumPy, SciPy, CPU PyTorch).
 - **Experiments:** the `experiment-loop` skill plans them. Every research iteration stops at the next research decision with `NEEDS-INPUT`.
 - **What agents never do** (permission levels L1/L2, `AGENTS.md`): sudo; simulator or GPU launches beyond the two L0 exceptions; installs; changing objectives, metrics, seeds, or budgets; pushing; touching researcher-managed dependencies. They ask instead.

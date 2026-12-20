@@ -22,7 +22,7 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 4. **Decompose.** Task table rows: ID, scope, tier, depends-on, **acceptance criteria and verification method, fixed before coding**. Changing them afterwards is recorded with a reason; changing a human-fixed criterion is `NEEDS-INPUT`.
 5. **Implement.** TDD where testable (Standard/Critical). One code writer per checkout: while a delegated task is open, the lead does not commit to that checkout (IMPL.md status included); record status after acceptance. Codex's sandbox keeps `.git` read-only, so its `git add`/`commit` ask for human approval in its pane.
 6. **Verify & review.** Record command, exit code, and commit for each check. A check not run is `NOT RUN`, never PASS. When a test is the main evidence, show it fails on a seeded defect (mutant) or without the change.
-7. **Accept & integrate.** Per tier below. Set the row's status: `ACCEPTED <commit>`, `FAILED`, or `BLOCKED`. A Critical row is `ACCEPTED` only when channel acceptance (if delegated) **and** the review `approve` both hold for the same commit.
+7. **Accept & integrate.** Per tier below. Set the row's status: `ACCEPTED <commit>`, `FAILED`, or `BLOCKED`. A Critical row is `ACCEPTED` only when channel acceptance (if delegated) **and** `review_check.py` (`cross-model-review` §6) both pass for the same commit and tree. The two are independent: start the review as soon as the candidate commit exists; it does not wait for the re-runs.
 
 **Dependency rule:** a task starts only when every task in its depends-on column is `ACCEPTED`. A failed task is fixed and re-verified before any dependent starts:
 - lead work: same row ID, new commit;
@@ -34,7 +34,7 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 |---|---|---|---|
 | Routine | build fix, rename, docs, small config | lead alone | declared checks pass, recorded |
 | Standard | module with a clear spec | lead, or Codex via `file-channel` | declared checks pass; delegated → `channel_accept.py accept` exit 0 |
-| Critical | algorithm math, core interface, concurrency, real-time loop, hardware command path, safety limit, obs/action mapping vs training | author + **different-family** reviewer | Standard acceptance **and** `cross-model-review` `approve` bound to the same commit/tree; dependent math steps VERIFIED (`math-verification`) |
+| Critical | algorithm math, core interface, concurrency, real-time loop, hardware command path, safety limit, data mapping a trained model depends on | author + **different-family** reviewer | Standard acceptance **and** a passing review gate (`review_check.py`, `--acceptance` when delegated) on the same commit/tree; every finding validated CONFIRMED / FALSE / UNVERIFIED; dependent math steps VERIFIED (`math-verification`) |
 
 **Research-critical surfaces** (frozen surface, metric, evaluator, run, claim) are never Routine or Standard: route them at intake by the `file-channel` research-critical rule (manual acceptance with contract and frozen-file checks and a current cross-family review).
 
@@ -47,4 +47,4 @@ The lead sets the tier. Raising it is free; lowering a Critical item needs a wri
 - L2 (never): acquiring robot control or sending commands to a robot. The human does that.
 
 ## Hand-back to research (W2 step 3)
-Fill IMPL.md §Hand-back: changed sources (commit, files) and the reason for each, checks with results (incl. `NOT RUN`), review verdict and relation, acceptance status, limitations. Implementation acceptance is **not** evidence for a research claim: performance and hypotheses are judged in W2 (contract, sealed runs). Research-critical surfaces follow the `file-channel` routing rule.
+Fill IMPL.md §Hand-back: changed sources (commit, files) and the reason for each, checks with results (incl. `NOT RUN`), review gate result and relation, finding dispositions, acceptance status, limitations. Implementation acceptance is **not** evidence for a research claim: performance and hypotheses are judged in W2 (contract, sealed runs). Research-critical surfaces follow the `file-channel` routing rule.
