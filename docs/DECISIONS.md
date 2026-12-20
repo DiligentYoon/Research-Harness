@@ -57,6 +57,7 @@ The human researcher approved the overall architecture direction, with these con
 | D-034 | Accepted (human, 2026-12-20) | Structured review v2: five passes, project `REVIEW.md` rules, finding validation (CONFIRMED / FALSE / UNVERIFIED) with dispositions, round-2 delta review, `review_check.py` gate. |
 | D-035 | Accepted (human, 2026-12-20) | Independent mandatory checks re-run in parallel during channel acceptance (opt-in per check; resource labels serialize). |
 | D-036 | Accepted (human, 2026-12-20) | Token usage observability only: record reported usage per stage; no optimization yet. |
+| D-037 | Proposed (lead, 2026-12-20); not adopted in Harness v1 | Independent reviewer sessions are ephemeral; durable review state is carried by explicit artifacts. Future candidate only. |
 
 ---
 
@@ -274,3 +275,11 @@ The installed digests of the three protected tools are recorded in SETUP.md and 
 - **Rules:** no estimation from characters, log length, or a tokenizer. A missing field is null; a malformed entry makes the record unavailable. An unavailable record never fails a workflow.
 - **Out of scope (later, with data):** context truncation or summarization, prompt shortening, adaptive context, model or effort switching, fewer agents, retrieval or ranking, token budgets.
 - **Why:** before any token optimization, measure where tokens go and whether review rounds and tiers are worth their cost.
+
+### D-037 Ephemeral reviewer sessions (proposed by the lead 2026-12-20; not adopted in Harness v1)
+- **Status:** not adopted in Harness v1. The architectural principle remains a future candidate, but the automation implementation did not pass closure review. Nothing in v1 requires a particular way of starting a reviewer; the v1 review guarantees are those of D-034 (different-family reviewer, review record, finding disposition, commit/tree/evidence binding, review gate).
+- **Recommendation (operational, not a gate):** for long reviewer workflows, starting each review round in a fresh reviewer session may reduce accumulated conversational context. Carry durable review state in the review and disposition records rather than in conversational history.
+- **Measurement (D0, complete):** the dominant token cost was long-lived conversational context (cache reads re-sent on every call of a long session), not harness Markdown documentation.
+- **Experiment (D3, complete):** one controlled paired comparison of a round-2 delta review showed a fresh reviewer session using 46.7% fewer reported tokens than continuing the round-1 session, with both runs detecting the same 2/2 planted defects and 0 observed false positives. Limitation: n = 1 pair; no general performance claim is made.
+- **Why not adopted:** a harness-owned reviewer runner (exact-candidate workspace, input digests, Unix signal and process-group supervision) went through several independent closure reviews and still had unresolved process-lifecycle MAJOR findings at the last one.
+- **If revisited:** prefer a simpler execution model or external process supervision over custom Unix signal and process-group handling inside the harness. The design iterations, review rounds and failure analysis are kept outside this baseline (lead store and the local experimental branch, last commit `8f98880`).
