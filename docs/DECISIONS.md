@@ -53,10 +53,10 @@ The human researcher approved the overall architecture direction, with these con
 | D-027 | Accepted (human, 2026-12-15) | Gitlink dependencies are trusted, user-managed, verified and recorded at launch; `sealed_entry.py` binds imports. |
 | D-030 | Accepted (human, 2026-12-16) | Implementation Workflow (skill `implementation`) with tiers; headless CPU simulator tests are L0. |
 | D-031 | Accepted (human, 2026-12-16) | Bounded L0 GPU implementation verification. |
-| D-033 | Proposed (lead, 2026-12-19) | Generic harness: project knowledge lives in the target repository; project-specific content removed from the harness. |
-| D-034 | Proposed (lead, 2026-12-19) | Structured review v2: five passes, project `REVIEW.md` rules, finding validation (CONFIRMED / FALSE / UNVERIFIED) with dispositions, round-2 delta review, `review_check.py` gate. |
-| D-035 | Proposed (lead, 2026-12-19) | Independent mandatory checks re-run in parallel during channel acceptance (opt-in per check; resource labels serialize). |
-| D-036 | Proposed (lead, 2026-12-19) | Token usage observability only: record reported usage per stage; no optimization yet. |
+| D-033 | Accepted (human, 2026-12-20) | Generic harness: project knowledge lives in the target repository; project-specific content removed from the harness. |
+| D-034 | Accepted (human, 2026-12-20) | Structured review v2: five passes, project `REVIEW.md` rules, finding validation (CONFIRMED / FALSE / UNVERIFIED) with dispositions, round-2 delta review, `review_check.py` gate. |
+| D-035 | Accepted (human, 2026-12-20) | Independent mandatory checks re-run in parallel during channel acceptance (opt-in per check; resource labels serialize). |
+| D-036 | Accepted (human, 2026-12-20) | Token usage observability only: record reported usage per stage; no optimization yet. |
 
 ---
 
@@ -247,14 +247,14 @@ The installed digests of the three protected tools are recorded in SETUP.md and 
 - **Change (amends D-012, D-017, D-030):** inside the Implementation Workflow, GPU tensor checks, simulation-environment initialization, headless GPU smoke tests, model export/inference, training-spec export, short policy rollouts, and bounded debug training are L0, under the limits in AGENTS.md. Beyond them: L1.
 - **Unchanged:** formal research experiments keep contract, approval, budget, sealing, and audit; L0 GPU results are not research evidence. sudo, sandbox bypass, robot network, and hardware stay forbidden.
 
-### D-033 Generic harness boundary (proposed by the lead, 2026-12-19, on the human's refactoring brief)
+### D-033 Generic harness boundary (proposed by the lead 2026-12-19; accepted by the human 2026-12-20 after the cross-family review gate passed)
 - **Decision:** the harness holds generic procedure only. Project-specific knowledge (frameworks and versions, robots, algorithms, environments, paths, invariants, review rules) belongs to the target repository, which the harness reads through `AGENTS.md`, `CLAUDE.md`, `ARCHITECTURE.md`, `REVIEW.md`, project tests, and adapters. None of these files is required.
 - **Removed from the harness:** a project GPU smoke test and its reports; a framework-specific adapter template; project bindings and history in decisions, progress, usage, and results; design-phase review records, channel records, transcripts, and release documents. They stay available in the git history.
 - **Kept:** every security, acceptance, sealing, and reproducibility mechanism; the protected tools unchanged (same digests as installed); the test suite, with framework-neutral fixture values.
 - **Templates:** `templates/project-overlay/` holds placeholders only.
 - **Why:** using the harness for another project must not load an unrelated project's facts as global instructions.
 
-### D-034 Structured review v2 (proposed by the lead, 2026-12-19, on the human's refactoring brief)
+### D-034 Structured review v2 (proposed by the lead 2026-12-19; accepted by the human 2026-12-20 after the cross-family review gate passed)
 - **Decision:** a Critical or research-critical review is a `review/1` record bound to one commit and tree, produced in five passes (scope and risk, intent and architecture, correctness and safety, verification adequacy, findings). Each finding carries severity, `file:line`, the violated invariant or `REVIEW.md` rule, a failing scenario, and evidence. The lead validates every finding against the source and records a `disposition/1` (CONFIRMED / FALSE / UNVERIFIED → fixed / no-action / limitation / open). Round 1 is comprehensive, round 2 reviews the fix diff only, a third round needs a recorded reason. `scripts/review_check.py` decides the gate.
 - **Gate:** different-family reviewer (exact lowercase family labels); round 1 covers the change from the base the lead names (`--change-base`); every finding dispositioned; round 1 starts at an existing proper ancestor of its target; every BLOCKING/MAJOR finding is carried from round to round until a later round marks it `resolved` (only on a tree that differs from the one it was found on) or `withdrawn` (only if the lead did not confirm it); the final round reviews the target with `approve`; no CONFIRMED or open BLOCKING/MAJOR; UNVERIFIED BLOCKING/MAJOR only as a limitation with a note; no failed number reproduction; every digest the final round bound still matches (evidence re-hashed from the target tree; task, result and acceptance against `--acceptance`, which must itself pass the channel's stale check; contract and approval against `--contract`/`--approval` or the acceptance; a supplied file must be bound, and research-integrity needs both bound; the acceptance and the supplied files are re-checked after evaluation); with `--acceptance`, the same commit and tree. MINOR never blocks.
 - **Project rules:** the target repository may hold `REVIEW.md` (format in `templates/project-overlay/REVIEW.md`). The gate reads that one file from the reviewed commit (submodules elsewhere do not matter), binds its sha256, and refuses rule IDs it does not declare. Rules are read only from one region between two marker comments, one `R-NN | scope | invariant | how to verify` line each; the rest of the file is prose and is never parsed, and a missing, repeated or reversed marker, a malformed line, a repeated ID or an empty region refuses. Its absence is normal.
@@ -262,14 +262,14 @@ The installed digests of the three protected tools are recorded in SETUP.md and 
 - **Not adopted from the references:** pull-request-centric lifecycle, automatic merge, numeric risk scores, CI-bound review, provider wrappers. References (read-only, MIT): `jha0313/skills_repo` `codex-review` (finding validation, dispositions, stop rules) and `pr-review-lite` (repository `REVIEW.md`, rule IDs, intent and test-adequacy passes), commit `972083970ac89cc465b9983b27eff2db664ca5a2`.
 - **Why:** a reviewer's finding is a claim to check, not a fact; fixes driven by unchecked findings and repeated full reviews cost time without adding safety.
 
-### D-035 Parallel mandatory-check re-runs (proposed by the lead, 2026-12-19)
+### D-035 Parallel mandatory-check re-runs (proposed by the lead 2026-12-19; accepted by the human 2026-12-20 after the cross-family review gate passed)
 - **Decision:** a mandatory check may declare `parallel_safe: true`, `resources: [labels]` and `timeout_s`. During acceptance, parallel-safe checks run concurrently, each on its own freshly materialized tree in its own `codex sandbox`; checks sharing a resource label never overlap; all other checks run alone afterwards. Every check runs even when another exits non-zero; results are recorded in task order; one failure rejects; an infrastructure error (I/O, thread start) cancels the checks not yet started, waits for the running ones, and rejects.
 - **Read isolation:** the sandbox restricts writes, not reads. The trees of one acceptance sit in a private parent that cannot be listed while checks run (mode 0300) and have random names, so a check cannot find a concurrent check's tree; `parallel_safe` asserts that the check reads only its own tree.
 - **Backward compatibility:** absent fields mean serial, no resources, 900 s, which is the previous behavior.
 - **Unchanged:** the same sandbox, materialization, preflight positive control, failure semantics, and the store lock held for the whole acceptance (lock redesign is out of scope). Hardware is never a check; GPU, simulator, network-domain, port, and shared-file checks are parallel only with distinct resource labels and evidence that they do not interfere.
 - **Why:** independent checks waited for each other only because the loop was serial.
 
-### D-036 Token usage observability (proposed by the lead, 2026-12-19)
+### D-036 Token usage observability (proposed by the lead 2026-12-19; accepted by the human 2026-12-20 after the cross-family review gate passed)
 - **Decision:** `scripts/usage_record.py` records, per subject and stage, the token usage the agent interface itself reported: Codex rollout `token_usage_record` entries (per response), Claude Code transcript `message.usage` (deduplicated by message id), or `claude -p --output-format json` usage. Model-free stages record `source: none`. `summary` totals by stage and links the subject's tier, acceptance, rejections, review-gate result and finding counts, and wall time.
 - **Rules:** no estimation from characters, log length, or a tokenizer. A missing field is null; a malformed entry makes the record unavailable. An unavailable record never fails a workflow.
 - **Out of scope (later, with data):** context truncation or summarization, prompt shortening, adaptive context, model or effort switching, fewer agents, retrieval or ranking, token budgets.
