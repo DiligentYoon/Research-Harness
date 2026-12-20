@@ -7,6 +7,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -19,7 +20,13 @@ from unittest import mock  # noqa: E402
 
 from test_channel_accept import TEST_ROOT, Base, sh  # noqa: E402
 
-RULES = "# Review Rules\n\n## R-01 — Limits stay frozen\nScope: `limits/`\n\n## R-02 — Units\nScope: `src/`\n"
+BEGIN, END = "<!-- HARNESS-REVIEW-RULES-BEGIN -->", "<!-- HARNESS-REVIEW-RULES-END -->"
+RULES = (f"# Review Rules\n\nProse for people.\n\n{BEGIN}\nR-01 | limits/ | limits stay frozen | diff limits/\n\n"
+         f"R-02 | src/ | SI units | read src/\n{END}\n")
+
+
+def rules_in(text):
+    return rc.rule_ids(text)
 
 
 class Repo:
@@ -487,24 +494,61 @@ class WithReviewMd(Gate):
                         considered=["R-01"])
         self.assertRefused(self.gate([r]), "not defined in REVIEW.md: R-09")
 
-    def test_rule_parser_reads_headings_and_bullets(self):
+    def test_rules_come_from_the_marker_region(self):
         _, ids = self.r.rules(self.r.change)
         self.assertEqual(ids, {"R-01", "R-02"})
-        self.assertEqual(rc.RULE_LINE.findall("- **R-07** · path · rule\n### R-08 Name\nsee R-09\n"), ["R-07", "R-08"])
+        crlf = RULES.replace("\n", "\r\n")
+        self.assertEqual(rules_in(crlf), {"R-01", "R-02"})
 
-    def test_fenced_examples_define_no_rule(self):
-        self.r.write("REVIEW.md", RULES + "\nFormat:\n```\n## R-77 — example\n```\n")
-        c = self.r.commit("rules with an example")
-        _, ids = self.r.rules(c)
-        self.assertEqual(ids, {"R-01", "R-02"})
+    def test_nothing_outside_the_region_is_a_rule(self):
+        outside = ("## R-70 — heading\n- **R-71** bullet\nsee R-72\n"
+                   "```\nR-73 | a | b | c\n## R-74 — fenced\n```\n"
+                   "    R-75 | indented | code | line\n    ## R-76 — indented\n"
+                   "1.  item\n\n    ```\n    ## R-77 — unclosed in a list item\n")
+        self.assertEqual(rules_in(outside + RULES), {"R-01", "R-02"})
+        self.assertEqual(rules_in(RULES + outside), {"R-01", "R-02"})
+        self.assertEqual(rules_in(RULES + "~~~\n## R-78 — unclosed to the end\n"), {"R-01", "R-02"})
 
-    def test_long_and_unclosed_fences_define_no_rule(self):
-        body = RULES + "\n````md\n```\n## R-78 — inner example\n```\n## R-79 — still inside\n````\n\n~~~\n## R-80 — open to the end\n"
-        self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(body)), ["R-01", "R-02"])
-        listed = RULES + "\n1.  Example:\n\n    ```\n    ## R-81 — in a list item\n    ```\n"
-        self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(listed)), ["R-01", "R-02"])
-        literal = "# Rules\n\n    print('```')\n    ```\n\n## R-03 — after indented code\n```\n## R-04 — example\n```\n"
-        self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(literal)), ["R-03"])
+    def test_thousands_of_fence_like_lines_are_ignored_quickly(self):
+        noise = "".join(f"{' ' * (i % 9)}{'`' * (3 + i % 4)} x\n## R-{90 + i % 9} — t\n" for i in range(20000))
+        t = time.monotonic()
+        self.assertEqual(rules_in(noise + RULES + noise), {"R-01", "R-02"})
+        self.assertLess(time.monotonic() - t, 5)
+        with self.assertRaisesRegex(rc.Reject, "a rule line is"):
+            rules_in(f"{BEGIN}\nR-01 | a | b | c\n" + noise + f"{END}\n")
+
+    def test_markers_must_be_single_exact_and_ordered(self):
+        body = "R-01 | a | b | c\n"
+        for text, why in ((body, "once each"),
+                          (f"{BEGIN}\n{body}", "once each"),
+                          (f"{body}{END}\n", "once each"),
+                          (f"{BEGIN}\n{body}{END}\n{BEGIN}\n{body}{END}\n", "once each"),
+                          (f"{BEGIN}\n{BEGIN}\n{body}{END}\n", "once each"),
+                          (f"  {BEGIN}\n{body}{END}\n", "once each"),
+                          (f"{BEGIN} rules\n{body}{END}\n", "once each"),
+                          (f"{BEGIN}\n{body}  {END}\n", "once each"),
+                          (f"{BEGIN}\n{body}{END}\nsee <!-- HARNESS-REVIEW-RULES-BEGIN-->\n", "once each"),
+                          (f"{END}\n{body}{BEGIN}\n", "END marker comes before BEGIN"),
+                          (f"{BEGIN}\n\n{END}\n", "declares no rule")):
+            with self.subTest(text=text), self.assertRaisesRegex(rc.Reject, why):
+                rules_in(text)
+
+    def test_malformed_rule_lines_refuse(self):
+        for line in ("R-01 | a | b", "R-01 | a | b | c | d", "R-01 | a |  | c", "R-1 | a | b | c",
+                     "## R-01 — heading", "- **R-01** bullet", "```", "    R-01 | a | b | c x |", "note"):
+            with self.subTest(line=line), self.assertRaisesRegex(rc.Reject, "a rule line is"):
+                rules_in(f"{BEGIN}\nR-02 | a | b | c\n{line}\n{END}\n")
+        self.assertEqual(rules_in(f"{BEGIN}\n  R-02 | a | b | c  \n{END}\n"), {"R-02"})
+
+    def test_duplicate_rule_ids_refuse(self):
+        with self.assertRaisesRegex(rc.Reject, "R-02 is declared twice"):
+            rules_in(f"{BEGIN}\nR-02 | a | b | c\nR-02 | d | e | f\n{END}\n")
+
+    def test_a_bad_region_refuses_the_gate(self):
+        self.r.write("REVIEW.md", "## R-01 — old style heading\n")
+        c = self.r.commit("rules without markers")
+        rv = self.review(target=c, rules={"path": "REVIEW.md", "sha256": "0" * 64, "considered": ["R-01"]})
+        self.assertRefused(self.gate([(rv, self.disposition(rv))], target=c), "must hold the lines")
 
     def test_submodules_elsewhere_do_not_break_the_gate(self):
         sh(self.r.repo, "update-index", "--add", "--cacheinfo", f"160000,{self.r.base},vendor/lib")

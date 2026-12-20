@@ -15,7 +15,7 @@ Fill `templates/review-request.md` and send it as a file-channel task whose `all
 - the bound digests: task, result, acceptance, contract and approval (research), evidence paths with sha256;
 - the intended change, the behavior that must not change, and the acceptance criteria;
 - the dimensions: `implementation`, plus `research-integrity` and/or `math` when they apply (§4);
-- the project's `REVIEW.md` if the target tree has one. The harness defines only its format (`templates/project-overlay/REVIEW.md`); the rules belong to the project. No `REVIEW.md` is normal.
+- the project's `REVIEW.md` if the target tree has one. The harness defines only its format (`templates/project-overlay/REVIEW.md`): rules are the `R-NN | scope | invariant | how to verify` lines between the `HARNESS-REVIEW-RULES` begin and end markers, and nothing outside that region is a rule. The rules belong to the project. No `REVIEW.md` is normal.
 
 ## 2. Five passes (reviewer)
 1. **Scope and risk.** Read the diff first: changed files, changed interfaces, affected components. Name the risk surfaces that apply: `interface`, `state`, `concurrency`, `timing`, `resource-lifetime`, `persistence`, `security`, `safety`, `hardware-command-path`, `research-integrity`. Pick the applicable `REVIEW.md` rules. The tier (Routine, Standard, Critical) comes from the lead; there is no numeric risk score.

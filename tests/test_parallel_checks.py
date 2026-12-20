@@ -148,39 +148,38 @@ class ParallelChecks(Base):
         self.assertEqual(len(rec.calls), 1, "queued checks must not start after an infrastructure error")
 
     def test_submit_failure_stops_checks_waiting_for_a_resource(self):
+        # ga and gb share the gpu label; either may win it. The third submit fails once both wrappers
+        # have started and the winner is inside its check, so the loser is waiting for the label
+        # (or has not reached it yet). Neither ordering may let the loser run after the failure.
         real = ca.ThreadPoolExecutor
-        ga_running, released = threading.Event(), threading.Event()
+        started = {"ga": threading.Event(), "gb": threading.Event()}
+        holding, released = threading.Event(), threading.Event()
+        holder = []
 
         class FailThirdSubmit(real):
-            def __init__(self, *a, **k):
-                super().__init__(*a, **k)
-                self.futures = []
+            submitted = 0
 
-            def submit(self, *a, **k):
-                if len(self.futures) == 2:
-                    # ga holds the gpu label and gb's wrapper has started, so gb waits for that label.
-                    self.assertTrue_running()
+            def submit(self, fn, c):
+                if self.submitted == 2:
+                    for e in (*started.values(), holding):
+                        if not e.wait(10):
+                            raise AssertionError("check threads never started")
                     raise RuntimeError("can't start new thread")
-                f = super().submit(*a, **k)
-                self.futures.append(f)
-                return f
+                self.submitted += 1
 
-            def assertTrue_running(self):
-                if not ga_running.wait(10):
-                    raise AssertionError("ga never started")
-                for _ in range(1000):
-                    if self.futures[1].running():
-                        return
-                    threading.Event().wait(0.01)
-                raise AssertionError("gb's wrapper never started")
+                def wrapper():
+                    started[c["id"]].set()
+                    return fn(c)
+                return super().submit(wrapper)
 
             def shutdown(self, wait=True, *, cancel_futures=False):
-                if cancel_futures:  # called after the failure flag is set
+                if cancel_futures:  # the runner sets its failure flag before this call
                     released.set()
                 super().shutdown(wait=wait, cancel_futures=cancel_futures)
 
         def hold(cid, rec):
-            ga_running.set()
+            holder.append(cid)
+            holding.set()
             released.wait(10)  # keep the gpu label until the failure has been flagged
             return 0
         with mock.patch.object(ca, "ThreadPoolExecutor", FailThirdSubmit), \
@@ -190,7 +189,8 @@ class ParallelChecks(Base):
                                               chk("c", parallel=True)], hold)
         self.assertEqual(code, 1)
         self.assertIn("re-run scheduling failed", why)
-        self.assertEqual([c[0] for c in rec.calls], ["ga"])
+        self.assertEqual(len(holder), 1)
+        self.assertEqual([c[0] for c in rec.calls], holder)
 
     def test_checks_sharing_a_resource_never_overlap(self):
         def hold(cid, rec):

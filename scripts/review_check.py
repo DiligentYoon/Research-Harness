@@ -49,8 +49,8 @@ HEX64, HEX40 = ca.HEX64, ca.HEX40
 REVIEW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 FINDING_ID = re.compile(r"F[0-9]+")
 RULE_ID = re.compile(r"R-[0-9]{2,}")
-RULE_LINE = re.compile(r"^\s*(?:#{2,4}\s+|[-*]\s+\*\*)(R-[0-9]{2,})\b", re.M)
-FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})")  # any indentation: a fence inside a list item counts too
+RULES_MARK = "HARNESS-REVIEW-RULES"
+RULES_BEGIN, RULES_END = f"<!-- {RULES_MARK}-BEGIN -->", f"<!-- {RULES_MARK}-END -->"
 FAMILY = re.compile(r"[a-z0-9][a-z0-9._-]*")
 SEVERITIES = ("BLOCKING", "MAJOR", "MINOR")
 SERIOUS = ("BLOCKING", "MAJOR")
@@ -239,8 +239,7 @@ def read_round(review_p: Path, disp_p: Path):
 
 # ------------------------------------------------------------------------ git
 def review_rules_at(repo: Path, commit: str):
-    """(sha256, rule IDs) of REVIEW.md at the top of commit's tree, or (None, set()) if it has none.
-    Rule IDs count only where declared (a heading or a bold bullet), never inside fenced examples."""
+    """(sha256, rule IDs) of REVIEW.md at the top of commit's tree, or (None, set()) if it has none."""
     blob = file_at(repo, commit, "REVIEW.md")
     if blob is None:
         return None, set()
@@ -248,33 +247,35 @@ def review_rules_at(repo: Path, commit: str):
         body = blob.decode("utf-8")
     except UnicodeDecodeError:
         raise Reject("REVIEW.md is not UTF-8") from None
-    return ca.sha256(blob), set(RULE_LINE.findall(unfenced(body)))
+    return ca.sha256(blob), rule_ids(body)
 
 
-def unfenced(body: str) -> str:
-    """body without fenced code blocks: a fence closes on the same character repeated at least as
-    often, at about the same indentation (within three spaces). A fence may be indented (inside a
-    list item). An unclosed fence runs to the end, unless it is indented four or more spaces: then
-    it was a literal marker in indented code. Errors lean
-    toward treating text as an example (a rule it misses makes the gate refuse, never pass)."""
-    out, fence, held, fence_indent = [], None, [], 0
-    for line in body.splitlines():
-        m = FENCE_OPEN.match(line)
-        if fence is None:
-            if m:
-                fence, held = m.group(1), [line]
-                fence_indent = len(line) - len(line.lstrip())
-            else:
-                out.append(line)
+def rule_ids(body: str) -> set:
+    """Rule IDs declared in REVIEW.md. Only the lines between the two marker lines are read; the rest
+    of the file is prose for people and is never parsed (headings, code and R-NN elsewhere are not
+    rules). Each marker is alone on its line, appears once, and BEGIN comes before END. Every
+    non-blank line between them is `R-NN | scope | invariant | how to verify`; anything else, an
+    empty region or a repeated ID refuses."""
+    lines = body.splitlines()
+    if body.count(RULES_MARK) != 2 or lines.count(RULES_BEGIN) != 1 or lines.count(RULES_END) != 1:
+        raise Reject(f"REVIEW.md must hold the lines {RULES_BEGIN} and {RULES_END} once each, alone on their "
+                     f"lines, and mention {RULES_MARK} nowhere else")
+    begin, end = lines.index(RULES_BEGIN), lines.index(RULES_END)
+    if end < begin:
+        raise Reject("REVIEW.md: the rules END marker comes before BEGIN")
+    ids = set()
+    for no, line in enumerate(lines[begin + 1:end], begin + 2):
+        if not line.strip():
             continue
-        held.append(line)
-        indent = len(line) - len(line.lstrip())
-        if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and abs(indent - fence_indent) <= 3 \
-                and not line.strip()[len(m.group(1)):].strip():
-            fence = None
-    if fence is not None and fence_indent >= 4:  # an unclosed marker in indented code is not a fence
-        out += [held[0]] + unfenced("\n".join(held[1:])).splitlines()
-    return "\n".join(out)
+        fields = [f.strip() for f in line.split("|")]
+        if len(fields) != 4 or not all(fields) or not RULE_ID.fullmatch(fields[0]):
+            raise Reject(f"REVIEW.md line {no}: a rule line is `R-NN | scope | invariant | how to verify`")
+        if fields[0] in ids:
+            raise Reject(f"REVIEW.md line {no}: rule {fields[0]} is declared twice")
+        ids.add(fields[0])
+    if not ids:
+        raise Reject("REVIEW.md: the rule region declares no rule")
+    return ids
 
 
 def file_at(repo: Path, commit: str, path: str):
