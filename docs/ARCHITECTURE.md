@@ -106,7 +106,8 @@ Research_harness/
   skills/    implementation · cross-model-review · file-channel ·
              research-contract · experiment-loop · math-verification ·
              vendor/ (pinned third-party skills, INVENTORY.jsonl)
-  scripts/   channel_accept.py (lead acceptance) · review_check.py (review gate) · usage_record.py ·
+  scripts/   channel_accept.py (lead acceptance) · review_run.py (one review round) · review_check.py (review gate) ·
+             usage_record.py ·
              exp_audit.py · redact.py ·
              draft_approval.py · protected: contract_check.py, research_launch.py, sealed_entry.py
   templates/ project-overlay/ (placeholder files for a target repository) · status line
@@ -189,12 +190,22 @@ A derivation ledger lists per step the statement, assumptions (domain, frames, u
 ### W4 Cross-model review (skill `cross-model-review`, D-034)
 A different-family reviewer checks one bound candidate in five passes: scope and risk, intent and architecture, correctness and safety, verification adequacy, findings. Project invariants come from the target repository's `REVIEW.md` when it has one. The lead validates every finding (CONFIRMED / FALSE / UNVERIFIED) and records its disposition; only confirmed findings are fixed. Round 2 reviews the fix diff only; a third round needs a reason. Research-critical work adds the research-integrity dimension (one reported number reproduced) and, where a derivation is involved, math. `review_check.py` decides the gate. Any change to the reviewed inputs invalidates the review.
 
+Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tree`, a new temporary clean clone of exactly that commit, a new reviewer process, earlier rounds passed only as digest-checked files, and a result published only when the reviewer finished with a `review/1` record. The runner owns execution integrity; `review_check.py` owns the meaning of the review chain.
+
+| | Lifetime |
+|---|---|
+| Reviewer conversation, review workspace | ephemeral (one round) |
+| Review, disposition and gate records | durable (lead store) |
+| Commit and tree | the immutable identity of what was reviewed |
+| `review_check.py` | the semantic authority |
+
 ### Final gate: verification and review in parallel
 ```
                  immutable candidate (commit + tree)
                    /                         \
    deterministic re-runs                independent review
-   (channel_accept.py, D-035)           (cross-model-review, D-034)
+   (channel_accept.py, D-035)           (cross-model-review, D-034;
+                                         fresh reviewer per round, D-037)
                    \                         /
           final gate: both bound to the same commit and tree
           (review_check.py --acceptance acceptance/<ID>.json --mailbox ...)

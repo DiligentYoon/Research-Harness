@@ -9,13 +9,24 @@ The author never reviews their own work. The reviewer is from a **different mode
 
 Review and deterministic verification (channel acceptance re-runs, D-035) both bind the same candidate and do not depend on each other; they can run at the same time. The final gate needs both.
 
-## 1. Request (lead)
-Fill `templates/review-request.md` and send it as a file-channel task whose `allowed_writes` covers only the review file. It names:
-- the target commit and tree, and the diff base (round 1: the change's base, the same commit the gate gets as `--change-base`);
+## 1. Request and run (lead)
+Fill `templates/review-request.md`. It names:
+- the diff base (round 1: the change's base, the same commit the gate gets as `--change-base`); the target commit and tree are given to the runner, not read from the request;
 - the bound digests: task, result, acceptance, contract and approval (research), evidence paths with sha256;
 - the intended change, the behavior that must not change, and the acceptance criteria;
 - the dimensions: `implementation`, plus `research-integrity` and/or `math` when they apply (§4);
 - the project's `REVIEW.md` if the target tree has one. The harness defines only its format (`templates/project-overlay/REVIEW.md`): rules are the `R-NN | scope | invariant | how to verify` lines between the `HARNESS-REVIEW-RULES` begin and end markers, and nothing outside that region is a rule. The rules belong to the project. No `REVIEW.md` is normal.
+
+Run each round as its own reviewer process (D-037):
+```
+/usr/bin/python3 -I -S -B scripts/review_run.py run --repo <checkout> --commit <40-hex> --tree <40-hex> \
+  --request <request.md> --out <store>/<ID>.review.md [--round N] \
+  [--previous-review <file> <sha256> --previous-disposition <file> <sha256>] [--evidence <file> <sha256>]...
+```
+- **Identity** comes from `--commit` and `--tree` only (full object ids, checked against the repository); the request is content and is never parsed.
+- **Workspace:** a new temporary directory per run with a clean clone of exactly that commit, checked out detached. Local edits, untracked or ignored files, other refs, hooks and config of the checkout do not reach the reviewer; submodules are not initialized. Tracked symlinks that are absolute or lead outside the workspace refuse the run. The workspace contents and the repository instructions loaded from it come from the candidate; the read-only sandbox is not a jail, and the reviewer can still read other files on the host.
+- **Session:** a new `codex exec` process, never a resumed one. Earlier rounds reach it only as read-only copies of the files given with a sha256; the runner checks the digests, and `review_check.py` decides whether they form a valid chain.
+- **Result:** published at `--out` (create-only) only if the reviewer exits 0 within `--timeout` with a `review/1` message. Any other ending, including an interrupt before publication, publishes nothing; a stopped run can be rerun with the same `--out`. At the timeout the reviewer process is killed; processes it started are not tracked. The runner's summary gives the session, its rollout and the usage the rollout reports; record it with `usage_record.py` (D-036).
 
 ## 2. Five passes (reviewer)
 1. **Scope and risk.** Read the diff first: changed files, changed interfaces, affected components. Name the risk surfaces that apply: `interface`, `state`, `concurrency`, `timing`, `resource-lifetime`, `persistence`, `security`, `safety`, `hardware-command-path`, `research-integrity`. Pick the applicable `REVIEW.md` rules. The tier (Routine, Standard, Critical) comes from the lead; there is no numeric risk score.
@@ -45,7 +56,7 @@ Only CONFIRMED findings are fixed. "The reviewer said so" is never a reason to c
 
 ## 5. Rounds
 - **Round 1** is comprehensive: its diff base is the change base.
-- After CONFIRMED BLOCKING/MAJOR findings are fixed, **round 2** is a delta review: its diff base is round 1's target; its inputs are the previous findings, their dispositions, the fix diff, the surrounding context, and the relevant rules. It does not re-review the whole repository. It states, for every BLOCKING/MAJOR finding still open from any earlier round (`{"round", "id"}`), whether it is `resolved` (fixed, on a changed tree), `withdrawn` (the lead found it FALSE or UNVERIFIED and the reviewer accepts that) or `unresolved` (carried to the next round).
+- After CONFIRMED BLOCKING/MAJOR findings are fixed, **round 2** is a delta review in a fresh reviewer session: its diff base is round 1's target; its inputs are the previous review and disposition as files (`--previous-review`, `--previous-disposition`), the open findings named in the request, the fix diff, the surrounding context, and the relevant rules. Resolved findings and earlier conversations are not repeated. It does not re-review the whole repository. It states, for every BLOCKING/MAJOR finding still open from any earlier round (`{"round", "id"}`), whether it is `resolved` (fixed, on a changed tree), `withdrawn` (the lead found it FALSE or UNVERIFIED and the reviewer accepts that) or `unresolved` (carried to the next round).
 - Stop when a round has no new CONFIRMED BLOCKING/MAJOR finding. MINOR findings do not block.
 - A third round is never automatic; its record must give `extra_round_reason`.
 
