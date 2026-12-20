@@ -56,6 +56,7 @@ The human researcher approved the overall architecture direction, with these con
 | D-033 | Proposed (lead, 2026-12-19) | Generic harness: project knowledge lives in the target repository; project-specific content removed from the harness. |
 | D-034 | Proposed (lead, 2026-12-19) | Structured review v2: five passes, project `REVIEW.md` rules, finding validation (CONFIRMED / FALSE / UNVERIFIED) with dispositions, round-2 delta review, `review_check.py` gate. |
 | D-035 | Proposed (lead, 2026-12-19) | Independent mandatory checks re-run in parallel during channel acceptance (opt-in per check; resource labels serialize). |
+| D-036 | Proposed (lead, 2026-12-19) | Token usage observability only: record reported usage per stage; no optimization yet. |
 
 ---
 
@@ -266,3 +267,9 @@ The installed digests of the three protected tools are recorded in SETUP.md and 
 - **Backward compatibility:** absent fields mean serial, no resources, 900 s, which is the previous behavior.
 - **Unchanged:** the same sandbox, materialization, preflight positive control, failure semantics, and the store lock held for the whole acceptance (lock redesign is out of scope). Hardware is never a check; GPU, simulator, network-domain, port, and shared-file checks are parallel only with distinct resource labels and evidence that they do not interfere.
 - **Why:** independent checks waited for each other only because the loop was serial.
+
+### D-036 Token usage observability (proposed by the lead, 2026-12-19)
+- **Decision:** `scripts/usage_record.py` records, per subject and stage, the token usage the agent interface itself reported: Codex rollout `token_usage_record` entries (per response), Claude Code transcript `message.usage` (deduplicated by message id), or `claude -p --output-format json` usage. Model-free stages record `source: none`. `summary` totals by stage and links the subject's tier, acceptance, rejections, review-gate result and finding counts, and wall time.
+- **Rules:** no estimation from characters, log length, or a tokenizer. A missing field is null; a malformed entry makes the record unavailable. An unavailable record never fails a workflow.
+- **Out of scope (later, with data):** context truncation or summarization, prompt shortening, adaptive context, model or effort switching, fewer agents, retrieval or ranking, token budgets.
+- **Why:** before any token optimization, measure where tokens go and whether review rounds and tiers are worth their cost.

@@ -62,6 +62,7 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 ## Tooling rules
 - Harness tools run under `/usr/bin/python3 -I -S -B`. **Never use bare `python3`**: on a research host it may resolve to a project environment.
 - Strict JSON for machine records (D-015).
+- Token usage (D-036): the lead records each stage's reported usage with `scripts/usage_record.py`; never estimate tokens from text length. Observation only.
 - Framework and library versions are pinned by each project, not by the harness. Never upgrade a project's framework for harness compatibility.
 
 ## Communication policy (D-020; applies to every agent, session, and workflow)

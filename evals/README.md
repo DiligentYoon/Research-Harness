@@ -22,7 +22,7 @@ Human condition 6, ARCHITECTURE §11, D-022 scope. This is a small, representati
 2. **Error detection:** planted errors found / missed; also false alarms.
 3. **Human interventions:** count.
 4. **Execution time:** wall clock from the first prompt to done.
-5. **Token consumption:** Claude `cost`/context fields and Codex `used-tokens` from the status lines, start and end. Approximate; the source is stated.
+5. **Token consumption:** `scripts/usage_record.py` per stage, from the usage each interface reports (Codex rollout, Claude transcript); unavailable values stay null, never estimated (D-036).
 6. **Session recovery:**
    - In C1, the working agent is killed once mid-task and resumed: `claude --resume <id>`, or `codex resume <id>`.
    - Outcome: continued correctly / lost work / duplicated work.

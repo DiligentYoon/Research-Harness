@@ -47,4 +47,4 @@ The lead sets the tier. Raising it is free; lowering a Critical item needs a wri
 - L2 (never): acquiring robot control or sending commands to a robot. The human does that.
 
 ## Hand-back to research (W2 step 3)
-Fill IMPL.md §Hand-back: changed sources (commit, files) and the reason for each, checks with results (incl. `NOT RUN`), review gate result and relation, finding dispositions, acceptance status, limitations. Implementation acceptance is **not** evidence for a research claim: performance and hypotheses are judged in W2 (contract, sealed runs). Research-critical surfaces follow the `file-channel` routing rule.
+Fill IMPL.md §Hand-back: changed sources (commit, files) and the reason for each, checks with results (incl. `NOT RUN`), review gate result and relation, finding dispositions, acceptance status, limitations. Record each stage's reported token usage (`usage_record.py record`, D-036). Implementation acceptance is **not** evidence for a research claim: performance and hypotheses are judged in W2 (contract, sealed runs). Research-critical surfaces follow the `file-channel` routing rule.

@@ -89,6 +89,7 @@ Rules:
 | Trusted checker, launcher, sealed entry | `/usr/local/lib/research-harness/` (root-owned, pinned sha256) | Human via `sudo install` |
 | Issued task copy, acceptance, rejections | `~/.research-harness/<project>/{issued,acceptance,rejections}/` (outside any worker checkout) | Lead (`channel_accept.py`) |
 | Review gate decisions | `~/.research-harness/<project>/reviews/` (create-only) | Lead (`review_check.py`) |
+| Token usage per stage | `~/.research-harness/<project>/usage/` (create-only) | Lead (`usage_record.py`) |
 | Review rules of a project | `<target repository>/REVIEW.md` at the reviewed commit | Project |
 | Task delivery / results / requests | `<worker checkout>/.harness/channel/{tasks,results,requests}/` | Lead / worker / worker |
 | Run facts (intent, reservation, launch, outcome) | `<project>/experiments/runs/<RUN>.json` (RUN ≠ TASK) | Lead prepares; `research-launch` records the launch |
@@ -105,7 +106,8 @@ Research_harness/
   skills/    implementation · cross-model-review · file-channel ·
              research-contract · experiment-loop · math-verification ·
              vendor/ (pinned third-party skills, INVENTORY.jsonl)
-  scripts/   channel_accept.py (lead acceptance) · review_check.py (review gate) · exp_audit.py · redact.py ·
+  scripts/   channel_accept.py (lead acceptance) · review_check.py (review gate) · usage_record.py ·
+             exp_audit.py · redact.py ·
              draft_approval.py · protected: contract_check.py, research_launch.py, sealed_entry.py
   templates/ project-overlay/ (placeholder files for a target repository) · status line
   envs/      the CPU analysis environment for math checks (resolution + self-check)
@@ -198,6 +200,9 @@ A different-family reviewer checks one bound candidate in five passes: scope and
           (review_check.py --acceptance acceptance/<ID>.json)
 ```
 Neither waits for the other; the lead starts the review as soon as the candidate exists. Checks with an existing deterministic verifier (tests, builds, static checks, smoke tests) are processes, never agents.
+
+### Token usage (D-036)
+After each stage (implementation, each review round, other agent work) the lead records the usage that stage's interface reported with `usage_record.py record`; re-runs and other model-free stages are `--source none`. `usage_record.py summary` gives totals per stage, the review share, wall time, and the subject's acceptance and review outcome. Usage is observed only; nothing in the harness changes context, prompts, models, or agent counts based on it.
 
 ## 10. Domain check catalog (optional per project, algorithm-free)
 

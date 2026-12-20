@@ -105,6 +105,27 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 ## review-gate/1 (`scripts/review_check.py`; printed, and kept create-only in the lead store `reviews/<subject>.r<n>.<time>.<random>.json` with `--store`)
 `{"schema", "gate": "pass" | "refused", "reasons", "target_commit", "target_tree", "rounds", "relation", "author_family", "reviewer_family", "reviews": [{id, round, review_sha256, disposition_sha256, verdict, findings}], "findings": {total, confirmed, false, unverified}, "decided_at"}`. A malformed or unbound input gives `gate: refused` with one reason.
 
+## usage/1 (`scripts/usage_record.py record`; lead store `usage/<subject>.<stage>.<time>.<random>.json`, create-only; D-036)
+
+| Field | Type | Rule |
+|---|---|---|
+| schema | `"usage/1"` | |
+| subject, stage, actor | strings | Subject = task or review ID; stage e.g. `implementation`, `review-round-1`, `review-round-2`, `rerun`, `other` |
+| provider, source | string or null, string | `codex-rollout` (openai), `claude-transcript` / `claude-print-json` (anthropic), `none` (no model) |
+| tier | `routine` \| `standard` \| `critical` \| null | |
+| window | object | `{"since", "until", "wall_seconds"}`; entries count when since ≤ timestamp < until |
+| usage_available, reason | bool, string or null | False with a reason when the source is unreadable, empty in the window, malformed, or `none` ("LLM usage: none") |
+| responses, models | int, list | Model responses summed; models as reported |
+| input_tokens | int or null | Every input token read, cached or not (Anthropic: input + cache read + cache creation, listed in `derived`) |
+| cached_input_tokens, cache_write_input_tokens | int or null | Cache reads; cache writes |
+| output_tokens, reasoning_output_tokens | int or null | Reasoning as reported (Anthropic: `output_tokens_details.thinking_tokens`) |
+| total_tokens | int or null | As reported (OpenAI) or input + output (Anthropic, listed in `derived`) |
+| reported | object | Sums of the provider's own fields under its own names |
+| derived | list | Fields computed by addition from reported fields; nothing is ever estimated |
+| recorded_at | time | |
+
+A field missing from any entry in the window is null. A malformed entry makes the whole record unavailable with all counts null.
+
 ## approval/1 (human writes; root-owned store; read by contract-check)
 
 | Field | Type | Rule |
