@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,7 +27,8 @@ from test_channel_accept import TEST_ROOT, sh  # noqa: E402
 # there (except .git), the input copies beside the workspace with whether they are writable, and
 # the workspace's git refs; prints a session event; then ends as FAKE_MODE says:
 # ok (exit 0 with a review/1 message), fail (exit 1 with a message), sleep (hangs), missing (exit 0,
-# no message), malformed (exit 0, a message that is not review/1).
+# no message), malformed (exit 0, a message that is not review/1), badutf8 (exit 0, a review/1 block
+# followed by bytes that are not UTF-8).
 FAKE_CODEX = """#!/usr/bin/python3 -IS
 import json, os, subprocess, sys, time
 a = sys.argv[1:]
@@ -45,6 +47,8 @@ if mode in ("ok", "fail"):
     open(out, "w").write('```json\\n{"schema": "review/1"}\\n```\\nfree text\\n')
 if mode == "malformed":
     open(out, "w").write("I looked and it is fine.\\n")
+if mode == "badutf8":
+    open(out, "wb").write(b'```json\\n{"schema": "review/1"}\\n```\\n\\xff\\xfe\\n')
 sys.exit(1 if mode == "fail" else 0)
 """
 
@@ -193,6 +197,14 @@ class ReviewRun(unittest.TestCase):
                 commit, tree = self.link_commit(links)
                 self.assertRefused(self.run_rr(commit=commit, tree=tree), "leads outside the workspace")
 
+    def test_a_symlink_target_with_a_nul_is_refused(self):
+        blob = subprocess.run(["git", "-C", str(self.repo), "hash-object", "-w", "--stdin"], input=b"..\0/x",
+                              capture_output=True, check=True).stdout.decode().strip()
+        sh(self.repo, "update-index", "--add", "--cacheinfo", f"120000,{blob},nul")
+        sh(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "nul link")
+        commit, tree = sh(self.repo, "rev-parse", "HEAD"), sh(self.repo, "rev-parse", "HEAD^{tree}")
+        self.assertRefused(self.run_rr(commit=commit, tree=tree), "has a NUL in its target")
+
     def test_symlinks_inside_the_workspace_are_allowed(self):
         commit, tree = self.link_commit({"cfg": "src/a.py", "d/back": "../src", "d/two": "back/a.py"})
         self.assertEqual(self.run_rr(commit=commit, tree=tree)[0], 0)
@@ -242,10 +254,50 @@ class ReviewRun(unittest.TestCase):
         self.assertNotPublished(self.run_rr("--timeout", "1"), "timeout")
 
     def test_a_missing_or_malformed_message_publishes_nothing(self):
-        for mode in ("missing", "malformed"):
+        for mode in ("missing", "malformed", "badutf8"):
             with self.subTest(mode=mode):
                 os.environ["FAKE_MODE"] = mode
                 self.assertNotPublished(self.run_rr(), "does not start with a review/1 record")
+
+    def test_a_reviewer_that_finishes_after_the_timeout_publishes_nothing(self):
+        real = rr.subprocess.run
+
+        def finishes_late(*a, **kw):
+            done = real(*a, **kw)
+            time.sleep(1.2)  # as if the runner had been descheduled past the deadline
+            return done
+        with mock.patch.object(rr.subprocess, "run", finishes_late):
+            self.assertNotPublished(self.run_rr("--timeout", "1"), "timeout")
+
+    def test_a_relative_codex_never_resolves_inside_the_candidate(self):
+        bad = self.repo / "codex"
+        bad.write_text("#!/bin/sh\ntouch \"$FAKE_LOG.candidate\"\n")
+        bad.chmod(0o755)
+        commit, tree = commit_all(self.repo, "a codex in the candidate")
+        here = os.getcwd()
+        os.chdir(self.td)  # ./codex here is the fake reviewer
+        try:
+            code, _, err = self.run_rr("--codex", "./codex", commit=commit, tree=tree)
+        finally:
+            os.chdir(here)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(Path(f"{self.log}.candidate").exists(), "the candidate's codex never ran")
+        self.assertEqual(self.calls()[0]["argv"][0], "exec")
+        code, summary, err = self.run_rr("--codex", "no-such-reviewer-xyz", out="r2.review.md")
+        self.assertEqual((code, summary), (2, None))
+        self.assertIn("is not on PATH", err)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_staging_name_that_cannot_be_removed_still_counts_as_published(self):
+        real = os.unlink
+
+        def stuck(path, *a, **kw):
+            if Path(path).name.startswith(".r1.review.md."):
+                raise PermissionError("cannot remove")
+            return real(path, *a, **kw)
+        with mock.patch.object(rr.os, "unlink", stuck):
+            code, summary, _ = self.run_rr()
+        self.assertEqual((code, summary["result"]), (0, str(self.store / "r1.review.md")))
 
     def test_a_missing_reviewer_executable_publishes_nothing(self):
         self.codex.unlink()

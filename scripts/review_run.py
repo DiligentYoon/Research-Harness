@@ -25,16 +25,18 @@ reviewer can still read other files on the host.
 Tracked symlinks are judged from the candidate tree alone: a target that is absolute, or that
 resolves (through other tracked links) outside the workspace root, refuses the run.
 
-Only when the reviewer exits 0 within --timeout and its final message starts with a ```json block
-holding a review/1 object is that message published at --out, by one create-only link; --out must
-not exist. Every other ending (non-zero exit, timeout, a missing or malformed message, an error of
+Only when the reviewer exits 0 within --timeout (elapsed time) and its final message is UTF-8 and
+starts with a ```json block holding a review/1 object is that message published at --out, by one
+create-only link; --out must not exist. Every other ending (non-zero exit, timeout, a missing or malformed message, an error of
 this tool, an interrupt before the link) publishes nothing. At the timeout the reviewer process is
 killed; processes it started may outlive it. The temporary directory is removed on the way out, best
 effort. Prints a JSON summary with the session id, its rollout and the usage the rollout reports;
-exits 0 when --out was published, 1 when the reviewer ran without a published result, 2 when the run
-was refused before the reviewer started.
+exits 0 when --out was published, 2 when the run was refused before its temporary directory was made
+(options, identity, symlinks, input files, the reviewer executable), 1 for every other ending. A
+relative --codex is resolved against the caller's directory and a bare name on PATH, before the run.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -42,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -81,6 +84,8 @@ def tracked_links(repo: Path, commit: str) -> dict:
         if rec.startswith(b"120000 "):
             meta, path = rec.split(b"\t", 1)
             target = ca.git(repo, "cat-file", "blob", meta.split()[2].decode("ascii"))
+            if b"\0" in target:
+                raise Refused(f"tracked symlink {path.decode('utf-8', 'replace')} has a NUL in its target")
             links[path.decode("utf-8", "surrogateescape")] = target.decode("utf-8", "surrogateescape")
     return links
 
@@ -151,11 +156,9 @@ def prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
 
 
 def is_review(data: bytes) -> bool:
-    m = ca.FENCE.match(data)
-    if not m:
-        return False
+    """Framing only, as review_check.py reads it: UTF-8, a first ```json block holding a review/1 object."""
     try:
-        rec = ca.strict_json(m.group(1).decode("utf-8"))
+        rec, _ = ca.read_record(data, "review")
     except (Refused, ValueError):
         return False
     return isinstance(rec, dict) and rec.get("schema") == "review/1"
@@ -172,7 +175,8 @@ def publish(data: bytes, out: Path) -> None:
         os.chmod(tmp, 0o444)
         os.link(tmp, out)
     finally:
-        os.unlink(tmp)
+        with contextlib.suppress(OSError):  # a staging name left behind is harmless; --out is what counts
+            os.unlink(tmp)
 
 
 def session_of(events: Path):
@@ -242,6 +246,10 @@ def run(ns) -> int:
             files.update(given("previous-disposition.md", ns.previous_disposition, "--previous-disposition"))
         for n, pair in enumerate(ns.evidence or [], 1):
             files.update(given(f"evidence-{n}-{Path(pair[0]).name}", pair, f"--evidence {n}"))
+        codex = ns.codex if "/" in ns.codex else shutil.which(ns.codex)
+        if not codex:
+            raise Refused(f"--codex {ns.codex} is not on PATH")
+        codex = os.path.abspath(codex)  # resolved here, never inside the candidate's workspace
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
     except (Refused, OSError) as e:
         print(json.dumps({"refused": str(e)}), file=sys.stderr)
@@ -258,16 +266,19 @@ def run(ns) -> int:
             (inputs / name).chmod(0o400)
         inputs.chmod(0o500)
         listed = [(str(inputs / name), ca.sha256(data)) for name, data in files.items()]
-        cmd = [ns.codex, "exec", "-C", str(ws), "-s", "read-only", "--json", "-o", str(result),
+        cmd = [codex, "exec", "-C", str(ws), "-s", "read-only", "--json", "-o", str(result),
                prompt(ns.commit, ns.tree, ns.round, listed)]
+        launched = time.monotonic()
         with open(events, "xb") as ev:
             try:
                 code = subprocess.run(cmd, cwd=ws, stdin=subprocess.DEVNULL, stdout=ev, stderr=subprocess.DEVNULL,
                                       timeout=ns.timeout, check=False).returncode
             except subprocess.TimeoutExpired:
                 error = "timeout"
+        if error is None and time.monotonic() - launched > ns.timeout:
+            error = "timeout"  # it exited, but only after the deadline
         session = session_of(events)
-        if code == 0:
+        if code == 0 and error is None:
             data = read(result, "the reviewer's final message") if result.exists() else b""
             if is_review(data):
                 publish(data, out)
@@ -307,7 +318,7 @@ def main(argv=None) -> int:
     r.add_argument("--previous-review", nargs=2, metavar=("FILE", "SHA256"))
     r.add_argument("--previous-disposition", nargs=2, metavar=("FILE", "SHA256"))
     r.add_argument("--evidence", nargs=2, action="append", metavar=("FILE", "SHA256"))
-    r.add_argument("--codex", default=shutil.which("codex") or "codex")
+    r.add_argument("--codex", default="codex")
     r.add_argument("--timeout", type=int, default=1800)
     return run(ap.parse_args(argv))
 
