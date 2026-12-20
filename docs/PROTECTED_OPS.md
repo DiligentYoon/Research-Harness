@@ -159,7 +159,7 @@ After the run, finalize the reservation **under the same lock, with a generated 
 # release: you know block (d) was never run for this RUN; frees exactly the reservation
 /usr/bin/flock "$A/budget.jsonl" /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash -euo pipefail -c "$LOCKED_APPEND" _ "$T" "$A/budget.jsonl" --phase release "${ARGS[@]}"
 ```
-If an append fails or its outcome is uncertain, do not retry blindly. Inspect the last line of the ledger first. The checker refuses every phase while the ledger does not end with a newline; repairing it is a manual reconciliation you record in `docs/PROGRESS.md`.
+If an append fails or its outcome is uncertain, do not retry blindly. Inspect the last line of the ledger first. The checker refuses every phase while the ledger does not end with a newline; repairing it is a manual reconciliation: record what you changed and why with the target repository's experiment records.
 
 - Each RUN is finalized at most once (a second consume or release is refused).
 - Repeating a reservation is refused (reused RUN ID).
