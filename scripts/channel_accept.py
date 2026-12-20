@@ -736,8 +736,7 @@ def stale_reasons(store_p: Path, mailbox: Path, checkout: Path, task_id: str, cu
             reasons.append("task superseded")
         if sha256(read_nofollow(st.issued / f"{task_id}.md", "issued task")) != acc["task_sha256"]:
             reasons.append("issued task changed")
-        _, results_dir = mailbox_dirs(mailbox)
-        if sha256(read_nofollow(results_dir / f"{task_id}.md", "result")) != acc["result_sha256"]:
+        if sha256(read_nofollow(Path(mailbox) / "results" / f"{task_id}.md", "result")) != acc["result_sha256"]:
             reasons.append("result changed")
         if current_commit != acc["target_commit"]:
             reasons.append("current commit differs from the accepted target")

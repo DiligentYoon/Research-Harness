@@ -253,19 +253,27 @@ def review_rules_at(repo: Path, commit: str):
 
 def unfenced(body: str) -> str:
     """body without fenced code blocks: a fence closes on the same character repeated at least as
-    often; an unclosed fence runs to the end. Indentation is ignored, so the parse errs toward
-    treating text as an example (a rule it misses makes the gate refuse, never pass)."""
-    out, fence = [], None
+    often, at about the same indentation (within three spaces). A fence may be indented (inside a
+    list item). An unclosed fence runs to the end, unless it is indented four or more spaces: then
+    it was a literal marker in indented code. Errors lean
+    toward treating text as an example (a rule it misses makes the gate refuse, never pass)."""
+    out, fence, held, fence_indent = [], None, [], 0
     for line in body.splitlines():
         m = FENCE_OPEN.match(line)
         if fence is None:
             if m:
-                fence = m.group(1)
+                fence, held = m.group(1), [line]
+                fence_indent = len(line) - len(line.lstrip())
             else:
                 out.append(line)
-        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and \
-                not line.strip()[len(m.group(1)):].strip():
+            continue
+        held.append(line)
+        indent = len(line) - len(line.lstrip())
+        if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and abs(indent - fence_indent) <= 3 \
+                and not line.strip()[len(m.group(1)):].strip():
             fence = None
+    if fence is not None and fence_indent >= 4:  # an unclosed marker in indented code is not a fence
+        out += [held[0]] + unfenced("\n".join(held[1:])).splitlines()
     return "\n".join(out)
 
 
@@ -489,14 +497,18 @@ def main(argv=None) -> int:
         if (ns.acceptance is None) != (ns.mailbox is None):
             raise Reject("--acceptance and --mailbox go together (the acceptance is checked for staleness)")
         acc = load_acceptance(ns.acceptance, ns.mailbox, ns.repo, ns.target_commit) if ns.acceptance else None
-        files = {k: ca.sha256(ca.read_nofollow(Path(os.path.abspath(v)), k.split("_")[0]))
-                 for k, v in (("contract_sha256", ns.contract), ("approval_sha256", ns.approval)) if v}
+        def hash_files():
+            return {k: ca.sha256(ca.read_nofollow(Path(os.path.abspath(v)), k.split("_")[0]))
+                    for k, v in (("contract_sha256", ns.contract), ("approval_sha256", ns.approval)) if v}
+        files = hash_files()
         decision = evaluate(Path(ns.repo), ns.change_base, ns.target_commit, ns.round, ns.require, acc, files)
-        if acc is not None and decision["gate"] == "pass":
-            again = load_acceptance(ns.acceptance, ns.mailbox, ns.repo, ns.target_commit)  # inputs may have moved
-            if again[1] != acc[1] or again[2]:
-                decision.update(gate="refused", reasons=["the channel acceptance changed during the check: "
-                                                         + "; ".join(again[2] or ["acceptance record changed"])])
+        if decision["gate"] == "pass":  # inputs may have moved while the rounds were evaluated
+            moved = [f"{k.split('_')[0]} file changed" for k, v in hash_files().items() if v != files[k]]
+            if acc is not None:
+                again = load_acceptance(ns.acceptance, ns.mailbox, ns.repo, ns.target_commit)
+                moved += again[2] + (["acceptance record changed"] if again[1] != acc[1] else [])
+            if moved:
+                decision.update(gate="refused", reasons=["an input changed during the check: " + "; ".join(moved)])
     except (Reject, OSError) as e:
         decision = {"schema": "review-gate/1", "gate": "refused",
                     "reasons": [str(e) if isinstance(e, Reject) else f"I/O error: {e.strerror}"],

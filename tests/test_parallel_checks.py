@@ -149,19 +149,39 @@ class ParallelChecks(Base):
 
     def test_submit_failure_stops_checks_waiting_for_a_resource(self):
         real = ca.ThreadPoolExecutor
+        ga_running, released = threading.Event(), threading.Event()
 
         class FailThirdSubmit(real):
-            n = 0
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                self.futures = []
 
             def submit(self, *a, **k):
-                FailThirdSubmit.n += 1
-                if FailThirdSubmit.n == 3:
-                    threading.Event().wait(0.2)  # the second wrapper is now waiting for the gpu label
+                if len(self.futures) == 2:
+                    # ga holds the gpu label and gb's wrapper has started, so gb waits for that label.
+                    self.assertTrue_running()
                     raise RuntimeError("can't start new thread")
-                return super().submit(*a, **k)
+                f = super().submit(*a, **k)
+                self.futures.append(f)
+                return f
+
+            def assertTrue_running(self):
+                if not ga_running.wait(10):
+                    raise AssertionError("ga never started")
+                for _ in range(1000):
+                    if self.futures[1].running():
+                        return
+                    threading.Event().wait(0.01)
+                raise AssertionError("gb's wrapper never started")
+
+            def shutdown(self, wait=True, *, cancel_futures=False):
+                if cancel_futures:  # called after the failure flag is set
+                    released.set()
+                super().shutdown(wait=wait, cancel_futures=cancel_futures)
 
         def hold(cid, rec):
-            threading.Event().wait(0.4)
+            ga_running.set()
+            released.wait(10)  # keep the gpu label until the failure has been flagged
             return 0
         with mock.patch.object(ca, "ThreadPoolExecutor", FailThirdSubmit), \
                 mock.patch.object(ca.os, "cpu_count", lambda: 2):

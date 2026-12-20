@@ -283,6 +283,29 @@ class WithoutReviewMd(Gate):
                            "bound approval_sha256 no longer matches --approval")
         self.assertRefused(self.gate([self.round1()], files=ok), "--contract was given but the final round does not bind")
 
+    def test_contract_edited_during_the_check_refuses(self):
+        b = {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None, "evidence": [],
+             "contract_sha256": None, "approval_sha256": None}
+        contract = Path(self._td.name) / "CONTRACT.md"
+        contract.write_text("frozen metric: return\n")
+        b["contract_sha256"] = ca.sha256(contract.read_bytes())
+        rv = self.review(bindings=b)
+        dp = self.disposition(rv)
+        args = ["check", "--repo", str(self.r.repo), "--change-base", self.r.base, "--target-commit", self.r.change,
+                "--round", str(rv), str(dp), "--contract", str(contract)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rc.main(args), 0)
+        real = rc.evaluate
+
+        def edit_during(*a, **k):
+            d = real(*a, **k)
+            contract.write_text("frozen metric: success rate\n")
+            return d
+        out = io.StringIO()
+        with mock.patch.object(rc, "evaluate", edit_during), contextlib.redirect_stdout(out):
+            self.assertEqual(rc.main(args), 1)
+        self.assertIn("contract file changed", out.getvalue())
+
     def test_change_base_must_exist_and_precede_round_one(self):
         self.assertRefused(self.gate([self.round1(diff_base=self.r.fix)], base=self.r.fix),
                            "proper ancestor")
@@ -412,7 +435,7 @@ class AcceptanceFreshness(Base):
         out = io.StringIO()
         with mock.patch.object(rc, "evaluate", edit_during), contextlib.redirect_stdout(out):
             self.assertEqual(rc.main(args), 1)
-        self.assertIn("changed during the check", out.getvalue())
+        self.assertIn("an input changed during the check: result changed", out.getvalue())
 
     def test_stale_check_creates_no_store_directories(self):
         self.submit_good()
@@ -424,8 +447,13 @@ class AcceptanceFreshness(Base):
             for f in p.iterdir():
                 f.unlink()
             p.rmdir()
+        tasks = self.e.mailbox / "tasks"
+        for f in tasks.iterdir():
+            f.unlink()
+        tasks.rmdir()
         ca.stale_reasons(self.e.store, self.e.mailbox, self.e.repo, "T101", "0" * 40)
         self.assertEqual(sorted(p.name for p in self.e.store.iterdir() if p.is_dir()), ["acceptance", "issued"])
+        self.assertFalse(tasks.exists(), "the stale check must not create mailbox directories")
 
 
 class WithReviewMd(Gate):
@@ -462,6 +490,8 @@ class WithReviewMd(Gate):
         self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(body)), ["R-01", "R-02"])
         listed = RULES + "\n1.  Example:\n\n    ```\n    ## R-81 — in a list item\n    ```\n"
         self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(listed)), ["R-01", "R-02"])
+        literal = "# Rules\n\n    print('```')\n    ```\n\n## R-03 — after indented code\n```\n## R-04 — example\n```\n"
+        self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(literal)), ["R-03"])
 
     def test_submodules_elsewhere_do_not_break_the_gate(self):
         sh(self.r.repo, "update-index", "--add", "--cacheinfo", f"160000,{self.r.base},vendor/lib")
