@@ -45,7 +45,7 @@ Only CONFIRMED findings are fixed. "The reviewer said so" is never a reason to c
 
 ## 5. Rounds
 - **Round 1** is comprehensive: its diff base is the change base.
-- After CONFIRMED BLOCKING/MAJOR findings are fixed, **round 2** is a delta review: its diff base is round 1's target; its inputs are the previous findings, their dispositions, the fix diff, the surrounding context, and the relevant rules. It does not re-review the whole repository. It states, for every BLOCKING/MAJOR finding still open from any earlier round (`{"round", "id"}`), whether it is `resolved` (fixed, on a changed commit), `withdrawn` (the lead found it FALSE or UNVERIFIED and the reviewer accepts that) or `unresolved` (carried to the next round).
+- After CONFIRMED BLOCKING/MAJOR findings are fixed, **round 2** is a delta review: its diff base is round 1's target; its inputs are the previous findings, their dispositions, the fix diff, the surrounding context, and the relevant rules. It does not re-review the whole repository. It states, for every BLOCKING/MAJOR finding still open from any earlier round (`{"round", "id"}`), whether it is `resolved` (fixed, on a changed tree), `withdrawn` (the lead found it FALSE or UNVERIFIED and the reviewer accepts that) or `unresolved` (carried to the next round).
 - Stop when a round has no new CONFIRMED BLOCKING/MAJOR finding. MINOR findings do not block.
 - A third round is never automatic; its record must give `extra_round_reason`.
 
@@ -53,8 +53,9 @@ Only CONFIRMED findings are fixed. "The reviewer said so" is never a reason to c
 ```
 /usr/bin/python3 -I -S -B scripts/review_check.py check --repo <checkout> --change-base <sha> --target-commit <sha> \
   --round <review.md> <disposition.md> [--round ...] [--require research-integrity] [--require math] \
-  [--acceptance <acceptance.json>] [--store ~/.research-harness/<project> --subject <ID>]
+  [--acceptance <store>/acceptance/<ID>.json --mailbox <checkout>/.harness/channel] \
+  [--contract <CONTRACT.md> --approval <approval.json>] [--store ~/.research-harness/<project> --subject <ID>]
 ```
-It passes only if: the records are valid and chained by digest; round 1 starts at the change base; the reviewer is of a different family; the project's `REVIEW.md` (if any) is bound and its cited rules exist; every finding has a disposition; every BLOCKING/MAJOR finding was carried until closed; and the final round reviews the target with verdict `approve`, no CONFIRMED or open BLOCKING/MAJOR finding, no unresolved earlier BLOCKING/MAJOR finding, no failed reproduction, and bindings that still hold (evidence re-hashed from the target; the other digests compared with `--acceptance`). With `--acceptance`, the channel acceptance must also name the same commit and tree. With `--store`, the decision is kept create-only in `reviews/`.
+It passes only if: the records are valid and chained by digest; round 1 starts at the change base; the reviewer is of a different family; the project's `REVIEW.md` (if any) is bound and its cited rules exist; every finding has a disposition; every BLOCKING/MAJOR finding was carried until closed; and the final round reviews the target with verdict `approve`, no CONFIRMED or open BLOCKING/MAJOR finding, no unresolved earlier BLOCKING/MAJOR finding, no failed reproduction, and bindings that still hold: evidence re-hashed from the target; task, result and acceptance digests compared with `--acceptance`, which must itself pass the channel's stale check; contract and approval compared with `--contract`/`--approval` (the manual research route) or the acceptance. With `--acceptance`, the acceptance must also name the same commit and tree. With `--store`, the decision is kept create-only in `reviews/`.
 
 Any change to a bound digest invalidates the review: request a new round.

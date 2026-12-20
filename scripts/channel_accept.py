@@ -452,8 +452,9 @@ def run_one_check(codex: str, scratch: Path, task_id: str, listing, blobs, c: di
 def run_checks(codex: str, scratch: Path, task_id: str, listing, blobs, checks: list) -> dict:
     """Exit code per check id. Parallel-safe checks run concurrently, except that checks sharing a
     resource label are serialized against each other; every other check runs alone afterwards.
-    Every check runs even when another check exits non-zero (the record lists all exit codes); an
-    infrastructure error (I/O, thread start) stops the re-runs and rejects.
+    Every check runs even when another check exits non-zero (the record lists all exit codes). An
+    infrastructure error (I/O, thread start) cancels the checks not yet started, waits for the
+    running ones to end, and rejects.
     The trees live in a private parent that cannot be listed while checks run (mode 0300), so a
     check cannot find a concurrent check's randomly named tree. The sandbox itself does not
     isolate reads; parallel_safe asserts that a check reads only its own tree."""
@@ -475,21 +476,35 @@ def _run_checks(codex: str, scratch: Path, task_id: str, listing, blobs, checks:
     if parallel:
         locks = {r: threading.Lock() for c in parallel for r in c.get("resources", [])}
 
+        failed = threading.Event()  # set by the first infrastructure error: later checks do not start
+
         def guarded(c):
+            if failed.is_set():
+                return None
             held = [locks[r] for r in sorted(c.get("resources", []))]  # fixed order: no deadlock
             for lk in held:
                 lk.acquire()
             try:
+                if failed.is_set():
+                    return None
                 return run_one_check(codex, scratch, task_id, listing, blobs, c)
+            except BaseException:
+                failed.set()
+                raise
             finally:
                 for lk in reversed(held):
                     lk.release()
 
         workers = max(1, min(len(parallel), os.cpu_count() or 1, MAX_PARALLEL))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        pool = ThreadPoolExecutor(max_workers=workers)
+        try:
             futures = [(c["id"], pool.submit(guarded, c)) for c in parallel]
             for cid, f in futures:
                 codes[cid] = f.result()  # re-raises an I/O error from the worker thread
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)  # queued checks never start; running ones finish
+            raise
+        pool.shutdown(wait=True)
     for c in serial:
         codes[c["id"]] = run_one_check(codex, scratch, task_id, listing, blobs, c)
     return codes

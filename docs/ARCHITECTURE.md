@@ -197,7 +197,7 @@ A different-family reviewer checks one bound candidate in five passes: scope and
    (channel_accept.py, D-035)           (cross-model-review, D-034)
                    \                         /
           final gate: both bound to the same commit and tree
-          (review_check.py --acceptance acceptance/<ID>.json)
+          (review_check.py --acceptance acceptance/<ID>.json --mailbox ...)
 ```
 Neither waits for the other; the lead starts the review as soon as the candidate exists. Checks with an existing deterministic verifier (tests, builds, static checks, smoke tests) are processes, never agents.
 

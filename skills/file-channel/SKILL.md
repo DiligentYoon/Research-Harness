@@ -9,14 +9,14 @@ The channel is the **only** record of delegated work. Herdr status is a wake-up 
 
 ## Lead
 1. Write a `task/1` record (`schemas/README.md`) as a Markdown file whose first block is a ```json fence. In v1: `research: null`, every check has `runs_in: "codex-sandbox"`, and checks are argv lists that run from the repo root of a materialized tree (no `.git`).
-   - Mark a check `"parallel_safe": true` only if it reads and writes nothing outside its own tree (the sandbox does not isolate reads between concurrent checks) and every shared resource it uses is named in `"resources"`: a GPU, a fixed port, a simulator or network domain, an external file, a device. Checks that share a label never overlap, so two GPU checks labelled `gpu` run one after the other while unrelated checks run beside them. Mark nothing you are unsure about; unmarked checks run alone, one at a time, as before (D-035). `"timeout_s"` (default 900, at most 3600) bounds each re-run.
+   - Mark a check `"parallel_safe": true` only if it touches nothing outside its own tree except shared resources named in `"resources"`: a GPU, a fixed port, a simulator or network domain, a file outside the tree, a device. It must never read another check's tree (the sandbox does not isolate reads between concurrent checks). Checks that share a label never overlap, so two GPU checks labelled `gpu` run one after the other while unrelated checks run beside them. Mark nothing you are unsure about; unmarked checks run alone, one at a time, as before (D-035). `"timeout_s"` (default 900, at most 3600) bounds each re-run.
    - Hardware is never a check.
 2. Issue it, which copies it to the lead store (outside the worker checkout) and the mailbox:
    `/usr/bin/python3 -I -S -B scripts/channel_accept.py issue --store ~/.research-harness/<project> --mailbox <checkout>/.harness/channel <task.md>`
 3. Prompt the worker: `herdr agent prompt <worker> "Execute task <ID>: read .harness/channel/tasks/<ID>.md and follow it exactly."`. Then wait in the background (`herdr agent wait <worker>`), and confirm it is `working` before trusting a `done`.
 4. Accept:
    `... channel_accept.py accept --store ... --mailbox ... --checkout <checkout> --task-id <ID>`
-   - Every mandatory check is re-run in the Codex sandbox, each on its own fresh tree materialized from the submitted commit. Parallel-safe checks run concurrently; all checks run even after one exits non-zero. An infrastructure error (I/O, thread start) rejects at once.
+   - Every mandatory check is re-run in the Codex sandbox, each on its own fresh tree materialized from the submitted commit. Parallel-safe checks run concurrently; all checks run even after one exits non-zero. An infrastructure error (I/O, thread start) cancels the checks not yet started, waits for the running ones, and rejects.
    - Exit 0 means accepted, and `acceptance/<ID>.json` is written in the store.
    - Exit 1 means rejected, and `rejections/` gets a new record.
 
@@ -38,7 +38,7 @@ Research tasks, human-run checks (simulator/GPU), uncommitted submissions, check
 2. The research part uses manual acceptance (ARCHITECTURE §6):
    - the lead reviews the diff against the approved contract and the frozen-file digests;
    - checks run via the `experiment-loop` audit;
-   - a cross-family review is done (`cross-model-review`), its findings validated, and `review_check.py --require research-integrity` passes with `--acceptance` or with the contract, approval and evidence digests bound;
+   - a cross-family review is done (`cross-model-review`), its findings validated, and `review_check.py --require research-integrity` passes, with the contract and approval checked through `--contract` and `--approval` and the evidence digests bound;
    - the lead records the decision, with the digests, in the lead store.
    - It closes **only** on a positive, current review verdict bound to the same snapshot commit, tree, contract digest, and evidence digests, as in §6 acceptance. A verdict on another snapshot, or a stale one, does not count.
 3. Missing evidence → hold with `NEEDS-INPUT`. Never accept on the worker's word.

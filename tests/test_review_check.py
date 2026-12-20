@@ -15,7 +15,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import channel_accept as ca  # noqa: E402
 import review_check as rc  # noqa: E402
-from test_channel_accept import TEST_ROOT, sh  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from test_channel_accept import TEST_ROOT, Base, sh  # noqa: E402
 
 RULES = "# Review Rules\n\n## R-01 — Limits stay frozen\nScope: `limits/`\n\n## R-02 — Units\nScope: `src/`\n"
 
@@ -109,10 +111,10 @@ class Gate(unittest.TestCase):
              "findings": list(entries), "decided_at": "2026-12-19T12:00:00+09:00"}
         return self.r.save(d, "disp")
 
-    def gate(self, rounds, target=None, require=(), acceptance=None):
+    def gate(self, rounds, target=None, require=(), acceptance=None, files=None, base=None):
         try:
-            return rc.evaluate(self.r.repo, self.r.base, target or self.r.change,
-                               [(str(a), str(b)) for a, b in rounds], list(require), acceptance)
+            return rc.evaluate(self.r.repo, base or self.r.base, target or self.r.change,
+                               [(str(a), str(b)) for a, b in rounds], list(require), acceptance, files)
         except ca.Reject as e:
             return {"gate": "refused", "reasons": [str(e)]}
 
@@ -229,9 +231,17 @@ class WithoutReviewMd(Gate):
         self.assertRefused(self.gate([r1, same]), "resolved only by a fix")
         gone = self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "withdrawn"}])
         self.assertRefused(self.gate([r1, gone], target=self.r.fix), "cannot be withdrawn")
-        r1o = self.round1(findings=[finding("F1", "BLOCKING")], verdict="reject", entries=[entry("F1", action="open")])
-        notfixed = self.delta(r1o, prior=[{"round": 1, "id": "F1", "status": "resolved"}])
-        self.assertRefused(self.gate([r1o, notfixed], target=self.r.fix), "resolved only by a fix")
+        empty = sh(self.r.repo, "commit-tree", f"{self.r.change}^{{tree}}", "-p", self.r.change, "-m", "metadata only")
+        meta = self.delta(r1, target=empty, prior=[{"round": 1, "id": "F1", "status": "resolved"}])
+        self.assertRefused(self.gate([r1, meta], target=empty), "reviewed tree must differ")
+
+    def test_finding_left_open_can_be_closed_by_a_later_fix(self):
+        r1 = self.round1(findings=[finding("F1", "BLOCKING")], verdict="reject", entries=[entry("F1", action="open")])
+        r2 = self.delta(r1, target=self.r.change, prior=[{"round": 1, "id": "F1", "status": "unresolved"}],
+                        verdict="reject")
+        r3 = self.delta(r2, round_=3, target=self.r.fix, prior=[{"round": 1, "id": "F1", "status": "resolved"}],
+                        extra="the fix landed after round 2")
+        self.assertPass(self.gate([r1, r2, r3], target=self.r.fix))
 
     def test_round_one_must_cover_the_change_base(self):
         self.assertRefused(self.gate([self.round1(diff_base=self.r.change)]), "must be the change base")
@@ -253,12 +263,31 @@ class WithoutReviewMd(Gate):
         acc = {"target_commit": self.r.change, "target_tree": self.r.tree(self.r.change), "task_sha256": "1" * 64,
                "result_sha256": "2" * 64, "contract_sha256": None, "approval_sha256": None}
         bound = dict(none, evidence=[], task_sha256="1" * 64, result_sha256="2" * 64, acceptance_sha256="3" * 64)
-        self.assertRefused(self.gate([self.round1(bindings=bound)]), "cannot be checked without --acceptance")
-        self.assertPass(self.gate([self.round1(bindings=bound)], acceptance=(acc, "3" * 64)))
-        self.assertRefused(self.gate([self.round1(bindings=bound)], acceptance=(acc, "4" * 64)),
+        self.assertRefused(self.gate([self.round1(bindings=bound)]), "cannot be checked: give --acceptance")
+        self.assertPass(self.gate([self.round1(bindings=bound)], acceptance=(acc, "3" * 64, [])))
+        self.assertRefused(self.gate([self.round1(bindings=bound)], acceptance=(acc, "4" * 64, [])),
                            "bound acceptance_sha256 no longer matches")
-        self.assertRefused(self.gate([self.round1(bindings=bound)], acceptance=(dict(acc, task_sha256="5" * 64), "3" * 64)),
+        self.assertRefused(self.gate([self.round1(bindings=bound)],
+                                     acceptance=(dict(acc, task_sha256="5" * 64), "3" * 64, [])),
                            "bound task_sha256 no longer matches")
+        self.assertRefused(self.gate([self.round1(bindings=bound)], acceptance=(acc, "3" * 64, ["result changed"])),
+                           "acceptance is stale: result changed")
+
+    def test_research_digests_bound_without_a_channel_acceptance(self):
+        none = {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None, "evidence": []}
+        b = dict(none, contract_sha256="6" * 64, approval_sha256="7" * 64)
+        self.assertRefused(self.gate([self.round1(bindings=b)]), "bound contract_sha256 cannot be checked")
+        ok = {"contract_sha256": "6" * 64, "approval_sha256": "7" * 64}
+        self.assertPass(self.gate([self.round1(bindings=b)], files=ok))
+        self.assertRefused(self.gate([self.round1(bindings=b)], files=dict(ok, approval_sha256="8" * 64)),
+                           "bound approval_sha256 no longer matches --approval")
+
+    def test_change_base_must_exist_and_precede_round_one(self):
+        self.assertRefused(self.gate([self.round1(diff_base=self.r.fix)], base=self.r.fix),
+                           "proper ancestor")
+        self.assertRefused(self.gate([self.round1(diff_base=self.r.change)], base=self.r.change),
+                           "proper ancestor")
+        self.assertRefused(self.gate([self.round1(diff_base="1" * 40)], base="1" * 40), "")
 
     def test_unverified_serious_finding(self):
         r = self.round1(findings=[finding("F1", "BLOCKING")], entries=[entry("F1", "UNVERIFIED", "open")])
@@ -295,9 +324,9 @@ class WithoutReviewMd(Gate):
 
     def test_acceptance_must_name_the_same_commit(self):
         acc = {"target_commit": self.r.fix, "target_tree": self.r.tree(self.r.fix)}
-        self.assertRefused(self.gate([self.round1()], acceptance=(acc, "a" * 64)), "different commit or tree")
+        self.assertRefused(self.gate([self.round1()], acceptance=(acc, "a" * 64, [])), "different commit or tree")
         acc = {"target_commit": self.r.change, "target_tree": self.r.tree(self.r.change)}
-        self.assertPass(self.gate([self.round1()], acceptance=(acc, "a" * 64)))
+        self.assertPass(self.gate([self.round1()], acceptance=(acc, "a" * 64, [])))
 
     def test_malformed_records_are_refused(self):
         rv = self.review()
@@ -322,6 +351,48 @@ class WithoutReviewMd(Gate):
         recs = sorted((store / "reviews").glob("T200.r1.*.json"))
         self.assertEqual([json.loads(p.read_text())["gate"] for p in recs].count("pass"), 1)
         self.assertEqual(len(recs), 2)
+
+
+class AcceptanceFreshness(Base):
+    """--acceptance is checked like `channel_accept.py stale`: a changed result refuses the gate."""
+
+    def test_gate_refuses_a_stale_channel_acceptance(self):
+        s, c = self.submit_good()
+        with mock.patch.object(ca, "sandbox_preflight", lambda codex, scratch: None), \
+                mock.patch.object(ca, "sandbox_run", lambda codex, work, argv, timeout=900: 0):
+            self.assertEqual(self.e.accept()[0], 0)
+        acc_p = self.e.store / "acceptance" / "T101.json"
+        rec = {"schema": "review/1", "id": "RV-1", "round": 1, "previous": None, "extra_round_reason": None,
+               "target_commit": c, "target_tree": sh(self.e.repo, "rev-parse", f"{c}^{{tree}}"),
+               "diff_base": self.e.base,
+               "bindings": {"task_sha256": s, "result_sha256": json.loads(acc_p.read_text())["result_sha256"],
+                            "acceptance_sha256": ca.sha256(acc_p.read_bytes()), "contract_sha256": None,
+                            "approval_sha256": None, "evidence": []},
+               "author_family": "claude", "reviewer_family": "gpt", "reviewer_model": "m",
+               "dimensions": ["implementation"],
+               "scope": {"files_inspected": ["policy/clip.py"], "commands_run": [], "not_inspected": []},
+               "intent": {"intended_change": "fix clip", "must_preserve": []},
+               "project_rules": {"path": None, "sha256": None, "considered": []}, "risk_surfaces": [],
+               "findings": [], "coverage": [], "prior_findings": [], "reproduction": None, "verdict": "approve"}
+        rv = self.e.td / "rv.md"
+        rv.write_text("```json\n" + json.dumps(rec) + "\n```\n")
+        dp = self.e.td / "dp.md"
+        dp.write_text("```json\n" + json.dumps({"schema": "disposition/1", "review_id": "RV-1",
+                                                 "review_sha256": ca.sha256(rv.read_bytes()), "findings": [],
+                                                 "decided_at": "2026-12-20T10:00:00+09:00"}) + "\n```\n")
+        args = ["check", "--repo", str(self.e.repo), "--change-base", self.e.base, "--target-commit", c,
+                "--round", str(rv), str(dp), "--acceptance", str(acc_p), "--mailbox", str(self.e.mailbox)]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(rc.main(args), 0, out.getvalue())
+        res = self.e.mailbox / "results" / "T101.md"
+        res.write_text(res.read_text() + "edited after acceptance\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(rc.main(args), 1)
+        self.assertIn("the channel acceptance is stale: result changed", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rc.main(args[:-2]), 1)  # --acceptance without --mailbox
 
 
 class WithReviewMd(Gate):
@@ -352,6 +423,10 @@ class WithReviewMd(Gate):
         c = self.r.commit("rules with an example")
         _, ids = self.r.rules(c)
         self.assertEqual(ids, {"R-01", "R-02"})
+
+    def test_long_and_unclosed_fences_define_no_rule(self):
+        body = RULES + "\n````md\n```\n## R-78 — inner example\n```\n## R-79 — still inside\n````\n\n~~~\n## R-80 — open to the end\n"
+        self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(body)), ["R-01", "R-02"])
 
     def test_submodules_elsewhere_do_not_break_the_gate(self):
         sh(self.r.repo, "update-index", "--add", "--cacheinfo", f"160000,{self.r.base},vendor/lib")

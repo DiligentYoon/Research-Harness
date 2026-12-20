@@ -34,7 +34,7 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 |---|---|---|---|
 | Routine | build fix, rename, docs, small config | lead alone | declared checks pass, recorded |
 | Standard | module with a clear spec | lead, or Codex via `file-channel` | declared checks pass; delegated → `channel_accept.py accept` exit 0 |
-| Critical | algorithm math, core interface, concurrency, real-time loop, hardware command path, safety limit, data mapping a trained model depends on | author + **different-family** reviewer | Standard acceptance **and** a passing review gate (`review_check.py`, `--acceptance` when delegated) on the same commit/tree; every finding validated CONFIRMED / FALSE / UNVERIFIED; dependent math steps VERIFIED (`math-verification`) |
+| Critical | algorithm math, core interface, concurrency, real-time loop, hardware command path, safety limit, data mapping a trained model depends on | author + **different-family** reviewer | Standard acceptance **and** a passing review gate (`review_check.py`, with `--acceptance` and `--mailbox` when delegated) on the same commit/tree; every finding validated CONFIRMED / FALSE / UNVERIFIED; dependent math steps VERIFIED (`math-verification`) |
 
 **Research-critical surfaces** (frozen surface, metric, evaluator, run, claim) are never Routine or Standard: route them at intake by the `file-channel` research-critical rule (manual acceptance with contract and frozen-file checks and a current cross-family review).
 

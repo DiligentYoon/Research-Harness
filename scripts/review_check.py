@@ -5,7 +5,8 @@ Run only as the ordinary user:  /usr/bin/python3 -I -S -B scripts/review_check.p
 Standard library only (D-015). Reads records and git objects; executes nothing from the repository.
 
   check --repo DIR --change-base SHA --target-commit SHA --round REVIEW.md DISPOSITION.md [--round ...]
-        [--require research-integrity] [--require math] [--acceptance ACC.json]
+        [--require research-integrity] [--require math] [--acceptance STORE/acceptance/T123.json --mailbox DIR]
+        [--contract FILE] [--approval FILE]
         [--store DIR --subject ID]
 
 Each round is a reviewer's `review/1` record and the lead's `disposition/1` record (Markdown files
@@ -19,9 +20,11 @@ REVIEW.md (if the final target has one) was applied, every finding has a disposi
 round has: verdict approve; no CONFIRMED BLOCKING/MAJOR finding; no open BLOCKING/MAJOR finding;
 an UNVERIFIED BLOCKING/MAJOR finding only as a recorded limitation with its reason; no earlier
 BLOCKING/MAJOR finding left unresolved; no failed number reproduction. MINOR findings never block.
-The final round's bindings must still hold: evidence digests are re-hashed from the target tree,
-and task, result, acceptance, contract and approval digests are compared with --acceptance (a bound
-digest that cannot be compared refuses the gate). With --acceptance, the channel acceptance record
+The final round's bindings must still hold: evidence digests are re-hashed from the target tree;
+task, result and acceptance digests are compared with --acceptance, which must itself be current
+(the channel's stale check against the issued task, the mailbox result and the target); contract
+and approval digests are compared with --contract/--approval files or the acceptance record. A
+bound digest that nothing given can confirm refuses the gate. With --acceptance, the acceptance
 must also name the same commit and tree.
 With --store/--subject, a passing or refusing decision is written create-only to
 <store>/reviews/<subject>.r<round>.<time>.json.
@@ -47,7 +50,7 @@ REVIEW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 FINDING_ID = re.compile(r"F[0-9]+")
 RULE_ID = re.compile(r"R-[0-9]{2,}")
 RULE_LINE = re.compile(r"^\s*(?:#{2,4}\s+|[-*]\s+\*\*)(R-[0-9]{2,})\b", re.M)
-FENCED = re.compile(r"^\s*(```|~~~).*?^\s*\1[^\n]*$", re.M | re.S)
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 FAMILY = re.compile(r"[a-z0-9][a-z0-9._-]*")
 SEVERITIES = ("BLOCKING", "MAJOR", "MINOR")
 SERIOUS = ("BLOCKING", "MAJOR")
@@ -245,7 +248,24 @@ def review_rules_at(repo: Path, commit: str):
         body = blob.decode("utf-8")
     except UnicodeDecodeError:
         raise Reject("REVIEW.md is not UTF-8") from None
-    return ca.sha256(blob), set(RULE_LINE.findall(FENCED.sub("", body)))
+    return ca.sha256(blob), set(RULE_LINE.findall(unfenced(body)))
+
+
+def unfenced(body: str) -> str:
+    """body without fenced code blocks (CommonMark: a fence closes on the same character repeated at
+    least as often; an unclosed fence runs to the end)."""
+    out, fence = [], None
+    for line in body.splitlines():
+        m = FENCE_OPEN.match(line)
+        if fence is None:
+            if m:
+                fence = m.group(1)
+            else:
+                out.append(line)
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and \
+                not line.strip()[len(m.group(1)):].strip():
+            fence = None
+    return "\n".join(out)
 
 
 def file_at(repo: Path, commit: str, path: str):
@@ -269,13 +289,15 @@ def is_ancestor(repo: Path, a: str, b: str) -> bool:
 
 
 # ----------------------------------------------------------------------- gate
-def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, require: list, acceptance) -> dict:
+def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, require: list, acceptance,
+             files=None) -> dict:
     """Raises Reject for malformed or unbound input; returns the decision otherwise.
-    acceptance is None or (record, sha256 of its bytes)."""
+    acceptance is None or (record, sha256 of its bytes, stale reasons); files as binding_problems."""
     if not HEX40.fullmatch(target_commit) or not HEX40.fullmatch(change_base):
         raise Reject("target commit and change base must be 40-hex")
     repo = ca.real_dir(repo, "repo")
     ca.git(repo, "rev-parse", "--verify", "--quiet", f"{target_commit}^{{commit}}")
+    ca.git(repo, "rev-parse", "--verify", "--quiet", f"{change_base}^{{commit}}")
     target_tree = ca.git(repo, "rev-parse", f"{target_commit}^{{tree}}").decode().strip()
     if not rounds:
         raise Reject("no review round given")
@@ -299,6 +321,8 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
                 raise Reject("round 1 is comprehensive: previous must be null and prior_findings empty")
             if rv["diff_base"] != change_base:
                 raise Reject("round 1 is comprehensive: its diff_base must be the change base")
+            if change_base == rv["target_commit"] or not is_ancestor(repo, change_base, rv["target_commit"]):
+                raise Reject("round 1: the change base must be a proper ancestor of its target")
         else:
             prev, prev_sha, _, prev_dsha = parsed[i - 1]
             if rv["previous"] != {"review_sha256": prev_sha, "disposition_sha256": prev_dsha}:
@@ -313,10 +337,9 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
             for p in rv["prior_findings"]:
                 orig_rv, _, orig_entries, _ = parsed[p["round"] - 1]
                 e = orig_entries[p["id"]]
-                if p["status"] == "resolved" and (e["action"] != "fixed"
-                                                  or rv["target_commit"] == orig_rv["target_commit"]):
-                    raise Reject(f"round {n}: r{p['round']}:{p['id']} is resolved only by a fix: its disposition "
-                                 "must be fixed and the reviewed commit must have changed")
+                if p["status"] == "resolved" and rv["target_tree"] == orig_rv["target_tree"]:
+                    raise Reject(f"round {n}: r{p['round']}:{p['id']} is resolved only by a fix: the reviewed "
+                                 "tree must differ from the one the finding was made on")
                 if p["status"] == "withdrawn" and e["validation"] == "CONFIRMED":
                     raise Reject(f"round {n}: r{p['round']}:{p['id']} was CONFIRMED by the lead; it cannot be "
                                  "withdrawn, only resolved by a fix")
@@ -373,8 +396,10 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
     for p in last["prior_findings"]:
         if p["status"] == "unresolved":
             reasons.append(f"earlier finding r{p['round']}:{p['id']} is unresolved in the final round")
-    reasons += binding_problems(repo, target_commit, last["bindings"], acceptance)
+    reasons += binding_problems(repo, target_commit, last["bindings"],
+                                acceptance[:2] if acceptance is not None else None, files or {})
     if acceptance is not None:
+        reasons += [f"the channel acceptance is stale: {r}" for r in acceptance[2]]
         if acceptance[0].get("target_commit") != target_commit or acceptance[0].get("target_tree") != target_tree:
             reasons.append("the channel acceptance names a different commit or tree than the review")
     counts = {v: sum(1 for _, _, ents, _ in parsed for e in ents.values() if e["validation"] == v)
@@ -390,18 +415,26 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
             "decided_at": ca.now()}
 
 
-def binding_problems(repo: Path, target_commit: str, b: dict, acceptance) -> list:
-    """Every non-null digest the final round bound must still match what it names."""
+def binding_problems(repo: Path, target_commit: str, b: dict, acceptance, files: dict) -> list:
+    """Every non-null digest the final round bound must still match what it names.
+    files: {"contract_sha256": digest of --contract, "approval_sha256": digest of --approval}."""
     out = []
     acc, acc_sha = acceptance if acceptance is not None else (None, None)
-    for k in ("task_sha256", "result_sha256", "contract_sha256", "approval_sha256", "acceptance_sha256"):
+    for k in ("task_sha256", "result_sha256", "acceptance_sha256", "contract_sha256", "approval_sha256"):
+        sources = []
+        if acc is not None:
+            sources.append(("the acceptance record", acc_sha if k == "acceptance_sha256" else acc.get(k)))
+        if files.get(k) is not None:
+            sources.append((f"--{k.split('_')[0]}", files[k]))
         if b[k] is None:
             continue
-        current = acc_sha if k == "acceptance_sha256" else (acc.get(k) if acc is not None else None)
-        if acc is None:
-            out.append(f"bound {k} cannot be checked without --acceptance")
-        elif current != b[k]:
-            out.append(f"bound {k} no longer matches the acceptance record (stale review)")
+        sources = [(name, v) for name, v in sources if v is not None]
+        if not sources:
+            out.append(f"bound {k} cannot be checked: give --acceptance"
+                       + (f" or --{k.split('_')[0]}" if k in ("contract_sha256", "approval_sha256") else ""))
+        for name, v in sources:
+            if v != b[k]:
+                out.append(f"bound {k} no longer matches {name} (stale review)")
     for e in b["evidence"]:
         data = file_at(repo, target_commit, e["path"])
         if data is None or ca.sha256(data) != e["sha256"]:
@@ -409,13 +442,18 @@ def binding_problems(repo: Path, target_commit: str, b: dict, acceptance) -> lis
     return out
 
 
-def load_acceptance(p: str):
-    raw = ca.read_nofollow(Path(os.path.abspath(p)), "acceptance")
+def load_acceptance(p: str, mailbox: str, repo: str, target_commit: str):
+    """(record, sha256, stale reasons) for <store>/acceptance/<ID>.json, checked as the channel's
+    stale command does: issued task, mailbox result, target tree and evidence must be unchanged."""
+    path = Path(os.path.abspath(p))
+    raw = ca.read_nofollow(path, "acceptance")
     acc = ca.strict_json(raw.decode("utf-8"))
     ca.fields(acc, ca.ACC_KEYS, "acceptance")
-    if acc["schema"] != "acceptance/1" or acc["verdict"] != "accepted":
-        raise Reject("acceptance record is not a positive acceptance/1")
-    return acc, ca.sha256(raw)
+    if acc["schema"] != "acceptance/1" or acc["verdict"] != "accepted" or \
+            path.parent.name != "acceptance" or path.name != f"{acc['task_id']}.json":
+        raise Reject("--acceptance must be a positive acceptance/1 at <store>/acceptance/<task>.json")
+    stale = ca.stale_reasons(path.parent.parent, Path(mailbox), Path(repo), acc["task_id"], target_commit)
+    return acc, ca.sha256(raw), stale
 
 
 def main(argv=None) -> int:
@@ -431,6 +469,9 @@ def main(argv=None) -> int:
     c.add_argument("--round", nargs=2, action="append", required=True, metavar=("REVIEW", "DISPOSITION"))
     c.add_argument("--require", action="append", default=[], choices=["research-integrity", "math"])
     c.add_argument("--acceptance")
+    c.add_argument("--mailbox")
+    c.add_argument("--contract")
+    c.add_argument("--approval")
     c.add_argument("--store")
     c.add_argument("--subject")
     ns = ap.parse_args(argv)
@@ -438,8 +479,12 @@ def main(argv=None) -> int:
         print(json.dumps({"error": "--store and --subject go together; subject like T123 or RV-1"}), file=sys.stderr)
         return 2
     try:
-        acc = load_acceptance(ns.acceptance) if ns.acceptance else None
-        decision = evaluate(Path(ns.repo), ns.change_base, ns.target_commit, ns.round, ns.require, acc)
+        if (ns.acceptance is None) != (ns.mailbox is None):
+            raise Reject("--acceptance and --mailbox go together (the acceptance is checked for staleness)")
+        acc = load_acceptance(ns.acceptance, ns.mailbox, ns.repo, ns.target_commit) if ns.acceptance else None
+        files = {k: ca.sha256(ca.read_nofollow(Path(os.path.abspath(v)), k.split("_")[0]))
+                 for k, v in (("contract_sha256", ns.contract), ("approval_sha256", ns.approval)) if v}
+        decision = evaluate(Path(ns.repo), ns.change_base, ns.target_commit, ns.round, ns.require, acc, files)
     except (Reject, OSError) as e:
         decision = {"schema": "review-gate/1", "gate": "refused",
                     "reasons": [str(e) if isinstance(e, Reject) else f"I/O error: {e.strerror}"],

@@ -80,7 +80,7 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | previous | null or `{review_sha256, disposition_sha256}` | Null in round 1; later rounds bind the previous round's two files |
 | extra_round_reason | string or null | Required from round 3 |
 | target_commit, target_tree, diff_base | 40-hex | Round 1: diff base = the change base the lead names (`--change-base`). Later: the previous round's target (delta review) |
-| bindings | object | `task_sha256`, `result_sha256`, `acceptance_sha256`, `contract_sha256`, `approval_sha256` (hex or null), `evidence` `[{path, sha256}]`. In the final round, evidence is re-hashed from the target tree and every non-null digest is compared with `--acceptance`; a digest that cannot be compared refuses the gate |
+| bindings | object | `task_sha256`, `result_sha256`, `acceptance_sha256`, `contract_sha256`, `approval_sha256` (hex or null), `evidence` `[{path, sha256}]`. In the final round, evidence is re-hashed from the target tree; task, result and acceptance digests are compared with `--acceptance` (itself stale-checked); contract and approval with `--contract`/`--approval` or the acceptance; a digest nothing confirms refuses the gate |
 | author_family, reviewer_family | strings `[a-z0-9][a-z0-9._-]*` | Family labels (`claude`, `gpt`, ...; `unknown` if not known) |
 | reviewer_model | string | Model as reported by the reviewer's session |
 | dimensions | list | Distinct values of `implementation` (required), `research-integrity`, `math` |
@@ -90,7 +90,7 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | risk_surfaces | list | Distinct values of `interface`, `state`, `concurrency`, `timing`, `resource-lifetime`, `persistence`, `security`, `safety`, `hardware-command-path`, `research-integrity` |
 | findings | list | `{"id": "F<n>", "severity": "BLOCKING" \| "MAJOR" \| "MINOR", "location", "rule": "R-<nn>" \| null, "invariant", "scenario", "evidence"}` |
 | coverage | list | `{"criterion", "verifier": str \| null}`; null = not covered |
-| prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of any earlier round not yet closed, `{"round", "id", "status": "resolved" \| "unresolved" \| "withdrawn"}`. `resolved` needs a `fixed` disposition and a changed commit; `withdrawn` is refused for a CONFIRMED finding; `unresolved` carries it to the next round |
+| prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of any earlier round not yet closed, `{"round", "id", "status": "resolved" \| "unresolved" \| "withdrawn"}`. `resolved` needs a reviewed tree that differs from the one the finding was made on; `withdrawn` is refused for a CONFIRMED finding; `unresolved` carries it to the next round |
 | reproduction | null or object | `{"quantity", "reported", "reproduced", "match": bool}` |
 | verdict | `"approve"` \| `"reject"` | |
 

@@ -138,6 +138,15 @@ class ParallelChecks(Base):
         self.assertEqual(code, 1)
         self.assertIn("re-run scheduling failed", why)
 
+    def test_infrastructure_error_cancels_checks_not_yet_started(self):
+        def behave(cid, rec):
+            raise OSError(5, "disk gone")
+        with mock.patch.object(ca.os, "cpu_count", lambda: 1):
+            code, why, rec = self.run_accept([chk(f"u{i}", parallel=True) for i in range(4)], behave)
+        self.assertEqual(code, 1)
+        self.assertIn("I/O error", why)
+        self.assertEqual(len(rec.calls), 1, "queued checks must not start after an infrastructure error")
+
     def test_checks_sharing_a_resource_never_overlap(self):
         def hold(cid, rec):
             # Wait briefly for a second holder; with correct locking none can arrive.
