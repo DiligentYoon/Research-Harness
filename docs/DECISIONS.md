@@ -57,7 +57,7 @@ The human researcher approved the overall architecture direction, with these con
 | D-034 | Accepted (human, 2026-12-20) | Structured review v2: five passes, project `REVIEW.md` rules, finding validation (CONFIRMED / FALSE / UNVERIFIED) with dispositions, round-2 delta review, `review_check.py` gate. |
 | D-035 | Accepted (human, 2026-12-20) | Independent mandatory checks re-run in parallel during channel acceptance (opt-in per check; resource labels serialize). |
 | D-036 | Accepted (human, 2026-12-20) | Token usage observability only: record reported usage per stage; no optimization yet. |
-| D-037 | Proposed (lead, 2026-12-21) | Independent reviewer sessions are ephemeral; durable review state is carried by explicit artifacts (`review_run.py`). |
+| D-037 | Accepted (human, 2026-12-21) | Independent reviewer sessions are ephemeral; durable review state is carried by explicit artifacts (`review_run.py`). |
 
 ---
 
@@ -276,10 +276,11 @@ The installed digests of the three protected tools are recorded in SETUP.md and 
 - **Out of scope (later, with data):** context truncation or summarization, prompt shortening, adaptive context, model or effort switching, fewer agents, retrieval or ranking, token budgets.
 - **Why:** before any token optimization, measure where tokens go and whether review rounds and tiers are worth their cost.
 
-### D-037 Ephemeral reviewer sessions (proposed by the lead 2026-12-20, redesigned 2026-12-21; awaiting the human)
+### D-037 Ephemeral reviewer sessions (proposed by the lead 2026-12-20, redesigned 2026-12-21; accepted by the human 2026-12-21 after the cross-family review gate passed)
 - **Decision:** independent reviewer sessions are ephemeral. Durable review state is carried by explicit artifacts (review, disposition, evidence files), not by conversational history.
 - **Mechanism:** `scripts/review_run.py` runs one round. Identity comes from `--commit`/`--tree` (full ids checked against the repository), never from the request text. Each run has a new temporary directory with a clean clone of exactly that commit (no local edits, untracked or ignored files, refs, hooks or config of the checkout; no submodules), refuses tracked symlinks that are absolute or lead outside the workspace, passes earlier rounds' files as read-only copies after checking their sha256, and starts a new `codex exec` process (read-only sandbox, never resumed). The result is published create-only at `--out` only when the reviewer exits 0 within the timeout with a `review/1` record.
 - **Responsibilities:** the runner owns execution integrity (exact candidate, exact input bytes, publication only of finished reviews). `review_check.py` owns the meaning of the chain (rounds, ancestry, previous-record binding, acceptance).
 - **Not promised:** the read-only sandbox is not a filesystem jail; at a timeout or an interrupt, processes the reviewer started may outlive it; a temporary directory may be left behind after a kill (a later run uses its own). No graceful cancellation or process-tree cleanup; no general token reduction.
 - **Evidence:** D0 found the dominant token cost to be long-lived conversational context, not harness Markdown. D3, one controlled paired comparison of a round-2 delta review, measured 92,976 reported tokens for a fresh session against 174,497 for the continued one (46.7% fewer), both detecting the same 2/2 planted defects with 0 observed false positives. n = 1 pair: evidence, not a performance guarantee.
+- **Acceptance:** three review rounds of the redesign, each a fresh reviewer session started by `review_run.py` itself; the final round approved commit `e3598a6`, and the review gate passed with every BLOCKING/MAJOR finding resolved. Two MINOR findings remain as limitations: the timeout text describes one deadline where the runner's publication deadline starts slightly before subprocess's kill deadline, and the executable-preflight test checks for a temporary directory only after the run.
 - **History:** an earlier runner that also supervised Unix signals and process groups did not pass closure review; its design iterations and reviews are kept outside this repository (lead store and the local experimental branch, last commit `8f98880`). This design leaves process supervision out of scope.
