@@ -299,9 +299,24 @@ class ReviewRun(unittest.TestCase):
             code, summary, _ = self.run_rr()
         self.assertEqual((code, summary["result"]), (0, str(self.store / "r1.review.md")))
 
-    def test_a_missing_reviewer_executable_publishes_nothing(self):
-        self.codex.unlink()
-        self.assertNotPublished(self.run_rr(), "No such file")
+    def test_the_reviewer_executable_is_checked_before_any_workspace_exists(self):
+        plain = self.td / "plain"
+        plain.write_text("#!/bin/sh\n")
+        plain.chmod(0o644)
+        folder = self.td / "folder"
+        folder.mkdir(mode=0o755)
+        for codex in (self.td / "missing-codex", plain, folder):
+            with self.subTest(codex=codex.name):
+                code, summary, err = self.run_rr("--codex", str(codex))
+                self.assertEqual((code, summary), (2, None), err)
+                self.assertIn("is not an executable file", err)
+                self.assertEqual(list(self.work.iterdir()), [], "no temporary directory was made")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_symlink_to_the_reviewer_executable_is_accepted(self):
+        link = self.td / "codex-link"
+        link.symlink_to(self.codex)
+        self.assertEqual(self.run_rr("--codex", str(link))[0], 0)
 
     def test_a_failed_materialization_publishes_nothing(self):
         with mock.patch.object(rr, "materialize", side_effect=ca.Reject("git fetch failed")):
@@ -357,6 +372,14 @@ class Docs(unittest.TestCase):
         src = (ROOT / "scripts" / "review_run.py").read_text()
         for word in ("signal", "killpg", "waitid", "WNOWAIT", "SIGCHLD", "pthread_sigmask", "start_new_session", ".run\""):
             self.assertNotIn(word, src.split('"""', 2)[2], word)
+
+    def test_the_runner_states_its_exit_codes_and_timeout_as_implemented(self):
+        doc = " ".join(rr.__doc__.split())
+        for phrase in ("exits 0 when --out was published, 2 when the run was refused before its temporary directory was made",
+                       "1 for every other ending",
+                       "A reviewer still running at --timeout is killed",
+                       "one whose exit is seen only after --timeout of elapsed time is also a timeout, though nothing was killed"):
+            self.assertIn(phrase, doc)
 
     def test_the_procedure_names_the_runner_and_its_limits(self):
         skill = (ROOT / "skills" / "cross-model-review" / "SKILL.md").read_text()

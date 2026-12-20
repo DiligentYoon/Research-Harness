@@ -28,12 +28,14 @@ resolves (through other tracked links) outside the workspace root, refuses the r
 Only when the reviewer exits 0 within --timeout (elapsed time) and its final message is UTF-8 and
 starts with a ```json block holding a review/1 object is that message published at --out, by one
 create-only link; --out must not exist. Every other ending (non-zero exit, timeout, a missing or malformed message, an error of
-this tool, an interrupt before the link) publishes nothing. At the timeout the reviewer process is
-killed; processes it started may outlive it. The temporary directory is removed on the way out, best
+this tool, an interrupt before the link) publishes nothing. A reviewer still running at --timeout is
+killed (processes it started may outlive it); one whose exit is seen only after --timeout of elapsed
+time is also a timeout, though nothing was killed. The temporary directory is removed on the way out, best
 effort. Prints a JSON summary with the session id, its rollout and the usage the rollout reports;
 exits 0 when --out was published, 2 when the run was refused before its temporary directory was made
 (options, identity, symlinks, input files, the reviewer executable), 1 for every other ending. A
-relative --codex is resolved against the caller's directory and a bare name on PATH, before the run.
+relative --codex is resolved against the caller's directory and a bare name on PATH, and must be an
+executable regular file (a symlink to one counts), before the run.
 """
 import argparse
 import contextlib
@@ -250,6 +252,8 @@ def run(ns) -> int:
         if not codex:
             raise Refused(f"--codex {ns.codex} is not on PATH")
         codex = os.path.abspath(codex)  # resolved here, never inside the candidate's workspace
+        if not (os.path.isfile(codex) and os.access(codex, os.X_OK)):  # isfile follows a symlink to its target
+            raise Refused(f"--codex {codex} is not an executable file")
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
     except (Refused, OSError) as e:
         print(json.dumps({"refused": str(e)}), file=sys.stderr)
@@ -276,7 +280,7 @@ def run(ns) -> int:
             except subprocess.TimeoutExpired:
                 error = "timeout"
         if error is None and time.monotonic() - launched > ns.timeout:
-            error = "timeout"  # it exited, but only after the deadline
+            error = "timeout"  # its exit was seen only after the deadline; nothing was killed
         session = session_of(events)
         if code == 0 and error is None:
             data = read(result, "the reviewer's final message") if result.exists() else b""
