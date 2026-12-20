@@ -91,7 +91,7 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | findings | list | `{"id": "F<n>", "severity": "BLOCKING" \| "MAJOR" \| "MINOR", "location", "rule": "R-<nn>" \| null, "invariant", "scenario", "evidence"}` |
 | coverage | list | `{"criterion", "verifier": str \| null}`; null = not covered |
 | prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of any earlier round not yet closed, `{"round", "id", "status": "resolved" \| "unresolved" \| "withdrawn"}`. `resolved` needs a reviewed tree that differs from the one the finding was made on; `withdrawn` is refused for a CONFIRMED finding; `unresolved` carries it to the next round |
-| reproduction | null or object | `{"quantity", "reported", "reproduced", "match": bool}`; the first three are non-empty strings, numbers written with their unit (e.g. `"81,521 tokens"`) |
+| reproduction | null or object | `{"quantity", "reported", "reproduced", "match": bool}`; the first three are non-empty strings; writing numbers with their unit (e.g. `"81,521 tokens"`) is recommended, not required |
 | verdict | `"approve"` \| `"reject"` | |
 
 ## disposition/1 (lead writes after validating each finding)
