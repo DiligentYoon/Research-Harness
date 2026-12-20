@@ -147,6 +147,31 @@ class ParallelChecks(Base):
         self.assertIn("I/O error", why)
         self.assertEqual(len(rec.calls), 1, "queued checks must not start after an infrastructure error")
 
+    def test_submit_failure_stops_checks_waiting_for_a_resource(self):
+        real = ca.ThreadPoolExecutor
+
+        class FailThirdSubmit(real):
+            n = 0
+
+            def submit(self, *a, **k):
+                FailThirdSubmit.n += 1
+                if FailThirdSubmit.n == 3:
+                    threading.Event().wait(0.2)  # the second wrapper is now waiting for the gpu label
+                    raise RuntimeError("can't start new thread")
+                return super().submit(*a, **k)
+
+        def hold(cid, rec):
+            threading.Event().wait(0.4)
+            return 0
+        with mock.patch.object(ca, "ThreadPoolExecutor", FailThirdSubmit), \
+                mock.patch.object(ca.os, "cpu_count", lambda: 2):
+            code, why, rec = self.run_accept([chk("ga", parallel=True, resources=["gpu"]),
+                                              chk("gb", parallel=True, resources=["gpu"]),
+                                              chk("c", parallel=True)], hold)
+        self.assertEqual(code, 1)
+        self.assertIn("re-run scheduling failed", why)
+        self.assertEqual([c[0] for c in rec.calls], ["ga"])
+
     def test_checks_sharing_a_resource_never_overlap(self):
         def hold(cid, rec):
             # Wait briefly for a second holder; with correct locking none can arrive.

@@ -502,6 +502,7 @@ def _run_checks(codex: str, scratch: Path, task_id: str, listing, blobs, checks:
             for cid, f in futures:
                 codes[cid] = f.result()  # re-raises an I/O error from the worker thread
         except BaseException:
+            failed.set()  # wrappers still waiting for a resource lock do not start their check
             pool.shutdown(wait=True, cancel_futures=True)  # queued checks never start; running ones finish
             raise
         pool.shutdown(wait=True)
@@ -513,6 +514,15 @@ def _run_checks(codex: str, scratch: Path, task_id: str, listing, blobs, checks:
 # ----------------------------------------------------------------- operations
 def now() -> str:
     return _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+class StorePaths:
+    """The store layout without creating anything (for read-only checks)."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        for name in ("issued", "acceptance", "rejections", "superseded", "reruns"):
+            setattr(self, name, root / name)
 
 
 class Store:
@@ -716,7 +726,7 @@ def stale_reasons(store_p: Path, mailbox: Path, checkout: Path, task_id: str, cu
     if not TASK_ID.fullmatch(str(task_id)) or not HEX40.fullmatch(str(current_commit)):
         return ["invalid task ID or current commit"]
     try:
-        st = Store(store_p)
+        st = StorePaths(Path(store_p))  # read-only: never creates store directories
         acc = strict_json(read_nofollow(st.acceptance / f"{task_id}.json", "acceptance").decode("utf-8"))
         fields(acc, ACC_KEYS, "acceptance")
         if acc["schema"] != "acceptance/1" or acc["verdict"] != "accepted" or acc["task_id"] != task_id:

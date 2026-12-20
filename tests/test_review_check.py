@@ -281,6 +281,7 @@ class WithoutReviewMd(Gate):
         self.assertPass(self.gate([self.round1(bindings=b)], files=ok))
         self.assertRefused(self.gate([self.round1(bindings=b)], files=dict(ok, approval_sha256="8" * 64)),
                            "bound approval_sha256 no longer matches --approval")
+        self.assertRefused(self.gate([self.round1()], files=ok), "--contract was given but the final round does not bind")
 
     def test_change_base_must_exist_and_precede_round_one(self):
         self.assertRefused(self.gate([self.round1(diff_base=self.r.fix)], base=self.r.fix),
@@ -319,8 +320,14 @@ class WithoutReviewMd(Gate):
         self.assertRefused(self.gate([self.round1(dims=("implementation", "research-integrity"))],
                                      require=["research-integrity"]), "without a reported-number reproduction")
         ok = dict(rep, reproduced="1.20", match=True)
-        self.assertPass(self.gate([self.round1(dims=("implementation", "research-integrity", "math"), reproduction=ok)],
-                                  require=["research-integrity", "math"]))
+        dims = ("implementation", "research-integrity", "math")
+        self.assertRefused(self.gate([self.round1(dims=dims, reproduction=ok)], require=["research-integrity", "math"]),
+                           "must bind contract_sha256")
+        b = {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None, "evidence": [],
+             "contract_sha256": "6" * 64, "approval_sha256": "7" * 64}
+        self.assertPass(self.gate([self.round1(dims=dims, reproduction=ok, bindings=b)],
+                                  require=["research-integrity", "math"],
+                                  files={"contract_sha256": "6" * 64, "approval_sha256": "7" * 64}))
 
     def test_acceptance_must_name_the_same_commit(self):
         acc = {"target_commit": self.r.fix, "target_tree": self.r.tree(self.r.fix)}
@@ -393,6 +400,32 @@ class AcceptanceFreshness(Base):
         self.assertIn("the channel acceptance is stale: result changed", out.getvalue())
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(rc.main(args[:-2]), 1)  # --acceptance without --mailbox
+        res.write_text(res.read_text().replace("edited after acceptance\n", ""))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rc.main(args), 0)  # restored
+        real = rc.evaluate
+
+        def edit_during(*a, **k):
+            d = real(*a, **k)
+            res.write_text(res.read_text() + "edited while the gate ran\n")
+            return d
+        out = io.StringIO()
+        with mock.patch.object(rc, "evaluate", edit_during), contextlib.redirect_stdout(out):
+            self.assertEqual(rc.main(args), 1)
+        self.assertIn("changed during the check", out.getvalue())
+
+    def test_stale_check_creates_no_store_directories(self):
+        self.submit_good()
+        with mock.patch.object(ca, "sandbox_preflight", lambda codex, scratch: None), \
+                mock.patch.object(ca, "sandbox_run", lambda codex, work, argv, timeout=900: 0):
+            self.assertEqual(self.e.accept()[0], 0)
+        for d in ("rejections", "superseded", "reruns"):
+            p = self.e.store / d
+            for f in p.iterdir():
+                f.unlink()
+            p.rmdir()
+        ca.stale_reasons(self.e.store, self.e.mailbox, self.e.repo, "T101", "0" * 40)
+        self.assertEqual(sorted(p.name for p in self.e.store.iterdir() if p.is_dir()), ["acceptance", "issued"])
 
 
 class WithReviewMd(Gate):
@@ -427,6 +460,8 @@ class WithReviewMd(Gate):
     def test_long_and_unclosed_fences_define_no_rule(self):
         body = RULES + "\n````md\n```\n## R-78 — inner example\n```\n## R-79 — still inside\n````\n\n~~~\n## R-80 — open to the end\n"
         self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(body)), ["R-01", "R-02"])
+        listed = RULES + "\n1.  Example:\n\n    ```\n    ## R-81 — in a list item\n    ```\n"
+        self.assertEqual(rc.RULE_LINE.findall(rc.unfenced(listed)), ["R-01", "R-02"])
 
     def test_submodules_elsewhere_do_not_break_the_gate(self):
         sh(self.r.repo, "update-index", "--add", "--cacheinfo", f"160000,{self.r.base},vendor/lib")

@@ -50,7 +50,7 @@ REVIEW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 FINDING_ID = re.compile(r"F[0-9]+")
 RULE_ID = re.compile(r"R-[0-9]{2,}")
 RULE_LINE = re.compile(r"^\s*(?:#{2,4}\s+|[-*]\s+\*\*)(R-[0-9]{2,})\b", re.M)
-FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})")  # any indentation: a fence inside a list item counts too
 FAMILY = re.compile(r"[a-z0-9][a-z0-9._-]*")
 SEVERITIES = ("BLOCKING", "MAJOR", "MINOR")
 SERIOUS = ("BLOCKING", "MAJOR")
@@ -252,8 +252,9 @@ def review_rules_at(repo: Path, commit: str):
 
 
 def unfenced(body: str) -> str:
-    """body without fenced code blocks (CommonMark: a fence closes on the same character repeated at
-    least as often; an unclosed fence runs to the end)."""
+    """body without fenced code blocks: a fence closes on the same character repeated at least as
+    often; an unclosed fence runs to the end. Indentation is ignored, so the parse errs toward
+    treating text as an example (a rule it misses makes the gate refuse, never pass)."""
     out, fence = [], None
     for line in body.splitlines():
         m = FENCE_OPEN.match(line)
@@ -382,6 +383,10 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
             reasons.append(f"round {rv['round']}: reproduced {rp['quantity']} does not match the reported value")
     if "research-integrity" in require and all(rv["reproduction"] is None for rv, _, _, _ in parsed):
         reasons.append("research-integrity review without a reported-number reproduction")
+    if "research-integrity" in require:
+        for k in ("contract_sha256", "approval_sha256"):
+            if last["bindings"][k] is None:
+                reasons.append(f"research-integrity review: the final round must bind {k}")
     if last["verdict"] != "approve":
         reasons.append("the final round's verdict is reject")
     sev = {f["id"]: f["severity"] for f in last["findings"]}
@@ -427,6 +432,8 @@ def binding_problems(repo: Path, target_commit: str, b: dict, acceptance, files:
         if files.get(k) is not None:
             sources.append((f"--{k.split('_')[0]}", files[k]))
         if b[k] is None:
+            if files.get(k) is not None:
+                out.append(f"--{k.split('_')[0]} was given but the final round does not bind {k}")
             continue
         sources = [(name, v) for name, v in sources if v is not None]
         if not sources:
@@ -485,6 +492,11 @@ def main(argv=None) -> int:
         files = {k: ca.sha256(ca.read_nofollow(Path(os.path.abspath(v)), k.split("_")[0]))
                  for k, v in (("contract_sha256", ns.contract), ("approval_sha256", ns.approval)) if v}
         decision = evaluate(Path(ns.repo), ns.change_base, ns.target_commit, ns.round, ns.require, acc, files)
+        if acc is not None and decision["gate"] == "pass":
+            again = load_acceptance(ns.acceptance, ns.mailbox, ns.repo, ns.target_commit)  # inputs may have moved
+            if again[1] != acc[1] or again[2]:
+                decision.update(gate="refused", reasons=["the channel acceptance changed during the check: "
+                                                         + "; ".join(again[2] or ["acceptance record changed"])])
     except (Reject, OSError) as e:
         decision = {"schema": "review-gate/1", "gate": "refused",
                     "reasons": [str(e) if isinstance(e, Reject) else f"I/O error: {e.strerror}"],
