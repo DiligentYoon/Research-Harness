@@ -225,6 +225,19 @@ class WithoutReviewMd(Gate):
                             extra="second fix")
         self.assertPass(self.gate([r1, r2, closed], target=self.r.fix2))
 
+    def test_closed_findings_leave_the_carried_set(self):
+        r1 = self.round1(findings=[finding("F1", "BLOCKING"), finding("F2", "MAJOR")], verdict="reject",
+                         entries=[entry("F1"), entry("F2")])
+        r2 = self.delta(r1, prior=[{"round": 1, "id": "F1", "status": "resolved"},
+                                   {"round": 1, "id": "F2", "status": "unresolved"}], verdict="reject")
+        stale = self.delta(r2, round_=3, target=self.r.fix2, extra="F2 fix",
+                           prior=[{"round": 1, "id": "F1", "status": "resolved"},
+                                  {"round": 1, "id": "F2", "status": "resolved"}])
+        self.assertRefused(self.gate([r1, r2, stale], target=self.r.fix2), "still open from earlier rounds [r1:F2]")
+        r3 = self.delta(r2, round_=3, target=self.r.fix2, extra="F2 fix",
+                        prior=[{"round": 1, "id": "F2", "status": "resolved"}])
+        self.assertPass(self.gate([r1, r2, r3], target=self.r.fix2))
+
     def test_prior_status_must_agree_with_the_disposition(self):
         r1 = self.round1(findings=[finding("F1", "BLOCKING")], verdict="reject", entries=[entry("F1")])
         same = self.delta(r1, target=self.r.change, prior=[{"round": 1, "id": "F1", "status": "resolved"}])
