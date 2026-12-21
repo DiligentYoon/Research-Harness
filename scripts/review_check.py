@@ -4,16 +4,22 @@
 Run only as the ordinary user:  /usr/bin/python3 -I -S -B scripts/review_check.py check ...
 Standard library only (D-015). Reads records and git objects; executes nothing from the repository.
 
-  check --repo DIR --change-base SHA --target-commit SHA --round REVIEW.md DISPOSITION.md [--round ...]
+  check --repo DIR --change-base SHA --target-commit SHA --round REVIEW.md DISPOSITION.md RUN.json [--round ...]
         [--require research-integrity] [--require math] [--acceptance STORE/acceptance/T123.json --mailbox DIR]
         [--contract FILE] [--approval FILE]
         [--store DIR --subject ID]
 
-Each round is a reviewer's `review/1` record and the lead's `disposition/1` record (Markdown files
-whose first block is a ```json fence; schemas/README.md). Rounds are given oldest first. Round 1
-is comprehensive (diff_base = --change-base); every later round is a delta review of the fix diff
-(diff_base = the previous round's target), binds the previous round's records by digest, and
-states the status of every BLOCKING/MAJOR finding still open from any earlier round.
+Each round is a reviewer's `review/1` record, the lead's `disposition/1` record (Markdown files
+whose first block is a ```json fence; schemas/README.md) and the `review-run/1` manifest that
+review_run.py published with the review (D-038). Rounds are given oldest first. Round 1 is
+comprehensive (diff_base = --change-base); every later round is a delta review of the fix diff
+(diff_base = the previous round's target, which must be an ancestor of this round's target), binds
+the previous round's records by digest, and states the status of every BLOCKING/MAJOR finding still
+open from any earlier round. The reviewer's family is the runner's, not the review's: each manifest
+must bind the round's review file, target, author family and (from round 2) the previous review and
+disposition, and name a backend whose family is the review's reviewer_family, a fresh session (a
+different one in every round) and models of that family. The decision lists, per round, the
+manifest's sha256 and the request's sha256 it binds.
 
 The gate passes only if every record is valid and bound, the review is cross-family, the project's
 REVIEW.md (if the final target has one) was applied, every finding has a disposition, and the final
@@ -28,6 +34,10 @@ bound digest that nothing given can confirm refuses the gate. With --acceptance,
 must also name the same commit and tree.
 With --store/--subject, a passing or refusing decision is written create-only to
 <store>/reviews/<subject>.r<round>.<time>.json.
+An acceptance whose required_gates include cross-family-review (a Critical task) is final only
+through this gate: --store must be the acceptance's own store and --subject its task, and a passing
+decision then also writes <store>/completion/<task>.json (completion/1, create-only) binding the
+acceptance, the commit and tree, and the stored decision.
 Exit status: 0 gate passes / 1 gate refused / 2 usage error.
 """
 from __future__ import annotations
@@ -43,6 +53,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import channel_accept as ca  # noqa: E402  (strict JSON, safe reads, git hardening)
+import review_run as rr  # noqa: E402  (reviewer backends and their families)
 
 Reject = ca.Reject
 HEX64, HEX40 = ca.HEX64, ca.HEX40
@@ -65,6 +76,12 @@ REVIEW_KEYS = {"schema", "id", "round", "previous", "extra_round_reason", "targe
                "scope", "intent", "project_rules", "risk_surfaces", "findings", "coverage",
                "prior_findings", "reproduction", "verdict"}
 DISPOSITION_KEYS = {"schema", "review_id", "review_sha256", "findings", "decided_at"}
+RUN_KEYS = {"schema", "round", "target_commit", "target_tree", "author_family", "reviewer", "inputs", "review_sha256",
+            "exit_code", "started_at", "finished_at"}
+RUN_REVIEWER_KEYS = {"backend", "provider", "family", "executable", "requested_model", "session_id", "fresh_session",
+                     "models", "model_provider", "session_log"}
+RUN_INPUT_KEYS = {"request_sha256", "review_format_sha256", "review_procedure_sha256", "previous_review_sha256",
+                  "previous_disposition_sha256", "evidence"}
 
 
 def text(x, what) -> str:
@@ -225,7 +242,47 @@ def validate_disposition(d, review) -> dict:
     return out
 
 
-def read_round(review_p: Path, disp_p: Path):
+def validate_run(m) -> None:
+    """review-run/1 structure; whether it binds its round is decided in evaluate()."""
+    ca.fields(m, RUN_KEYS, "review-run")
+    if m["schema"] != "review-run/1" or not ca.is_int(m["round"]) or m["round"] < 1:
+        raise Reject("review-run: schema or round invalid")
+    for k in ("target_commit", "target_tree"):
+        hexval(m[k], HEX40, f"review-run {k}")
+    hexval(m["review_sha256"], HEX64, "review-run review_sha256")
+    if not isinstance(m["author_family"], str) or not FAMILY.fullmatch(m["author_family"]):
+        raise Reject("review-run author_family must be a lowercase family label")
+    rv = m["reviewer"]
+    ca.fields(rv, RUN_REVIEWER_KEYS, "review-run reviewer")
+    if rv["backend"] not in rr.BACKENDS or {k: rv[k] for k in ("provider", "family")} != rr.BACKENDS[rv["backend"]]:
+        raise Reject("review-run reviewer: backend unknown, or its provider and family are not the backend's")
+    text(rv["session_id"], "review-run reviewer session_id")
+    text(rv["executable"], "review-run reviewer executable")
+    if rv["fresh_session"] is not True:
+        raise Reject("review-run reviewer: the session is not attested as new")
+    if not isinstance(rv["models"], list) or not rv["models"] or \
+            not all(rr.model_family_ok(rv["family"], x) for x in rv["models"]):
+        raise Reject(f"review-run reviewer: models must be reported and all of the {rv['family']} family")
+    if not isinstance(rv["session_log"], dict) or set(rv["session_log"]) != {"kind", "path", "sha256"}:
+        raise Reject("review-run reviewer session_log: fields mismatch")
+    hexval(rv["session_log"]["sha256"], HEX64, "review-run reviewer session_log.sha256")
+    i = m["inputs"]
+    ca.fields(i, RUN_INPUT_KEYS, "review-run inputs")
+    for k in ("request_sha256", "review_format_sha256", "review_procedure_sha256"):
+        hexval(i[k], HEX64, f"review-run inputs.{k}")
+    for k in ("previous_review_sha256", "previous_disposition_sha256"):
+        hexval(i[k], HEX64, f"review-run inputs.{k}", nullable=True)
+    if not isinstance(i["evidence"], list):
+        raise Reject("review-run inputs.evidence must be a list")
+    for e in i["evidence"]:
+        ca.fields(e, {"name", "sha256"}, "review-run evidence entry")
+        text(e["name"], "review-run evidence name")
+        hexval(e["sha256"], HEX64, "review-run evidence sha256")
+    if m["exit_code"] != 0:
+        raise Reject("review-run: the reviewer did not exit 0")
+
+
+def read_round(review_p: Path, disp_p: Path, run_p=None):
     rb = ca.read_nofollow(Path(os.path.abspath(review_p)), "review")
     db = ca.read_nofollow(Path(os.path.abspath(disp_p)), "disposition")
     review, _ = ca.read_record(rb, "review")
@@ -234,7 +291,16 @@ def read_round(review_p: Path, disp_p: Path):
     if isinstance(disp, dict) and disp.get("review_sha256") != ca.sha256(rb):
         raise Reject(f"disposition {disp_p.name} does not bind the review file it follows")
     entries = validate_disposition(disp, review)
-    return review, ca.sha256(rb), entries, ca.sha256(db)
+    if run_p is None:
+        raise Reject(f"round {review['round']}: no review-run/1 manifest (run each round with review_run.py and "
+                     "give its .run.json as the third file of --round)")
+    mb = ca.read_nofollow(Path(os.path.abspath(run_p)), "review-run manifest")
+    try:
+        run = ca.strict_json(mb.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise Reject("review-run manifest: not UTF-8") from None
+    validate_run(run)
+    return review, ca.sha256(rb), entries, ca.sha256(db), run, ca.sha256(mb)
 
 
 # ------------------------------------------------------------------------ git
@@ -311,16 +377,33 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
     target_tree = ca.git(repo, "rev-parse", f"{target_commit}^{{tree}}").decode().strip()
     if not rounds:
         raise Reject("no review round given")
-    parsed = [read_round(Path(r), Path(d)) for r, d in rounds]
+    for given in rounds:
+        if len(given) not in (2, 3):
+            raise Reject("each round is REVIEW DISPOSITION RUN")
+    parsed = [read_round(*(Path(f) for f in given)) for given in rounds]
     reasons = []
     first = parsed[0][0]
     open_serious = {}  # (round, id) -> severity of every BLOCKING/MAJOR finding not yet closed
-    for i, (rv, rsha, entries, dsha) in enumerate(parsed):
+    sessions = set()
+    for i, (rv, rsha, entries, dsha, run, _) in enumerate(parsed):
         n = i + 1
         if rv["round"] != n:
             raise Reject(f"round {n}: record says round {rv['round']} (give rounds oldest first, none missing)")
         if (rv["author_family"], rv["reviewer_family"]) != (first["author_family"], first["reviewer_family"]):
             raise Reject(f"round {n}: author or reviewer family differs from round 1")
+        if run["round"] != n or run["review_sha256"] != rsha or \
+                (run["target_commit"], run["target_tree"]) != (rv["target_commit"], rv["target_tree"]):
+            raise Reject(f"round {n}: the review-run manifest does not bind this round's review file and target")
+        if run["author_family"] != rv["author_family"] or run["reviewer"]["family"] != rv["reviewer_family"]:
+            raise Reject(f"round {n}: the review claims author {rv['author_family']} and reviewer "
+                         f"{rv['reviewer_family']}, but the runner recorded author {run['author_family']} and a "
+                         f"{run['reviewer']['backend']} reviewer of family {run['reviewer']['family']}")
+        if run["reviewer"]["session_id"] in sessions:
+            raise Reject(f"round {n}: reuses an earlier round's reviewer session (every round is a fresh session)")
+        sessions.add(run["reviewer"]["session_id"])
+        if n == 1 and (run["inputs"]["previous_review_sha256"], run["inputs"]["previous_disposition_sha256"]) != \
+                (None, None):
+            raise Reject("round 1: the review-run manifest names previous review files")
         ca.git(repo, "rev-parse", "--verify", "--quiet", f"{rv['target_commit']}^{{commit}}")
         if ca.git(repo, "rev-parse", f"{rv['target_commit']}^{{tree}}").decode().strip() != rv["target_tree"]:
             raise Reject(f"round {n}: target_tree is not the tree of target_commit")
@@ -334,18 +417,25 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
             if change_base == rv["target_commit"] or not is_ancestor(repo, change_base, rv["target_commit"]):
                 raise Reject("round 1: the change base must be a proper ancestor of its target")
         else:
-            prev, prev_sha, _, prev_dsha = parsed[i - 1]
+            prev, prev_sha, _, prev_dsha, _, _ = parsed[i - 1]
             if rv["previous"] != {"review_sha256": prev_sha, "disposition_sha256": prev_dsha}:
                 raise Reject(f"round {n}: previous does not bind round {n - 1}'s review and disposition")
+            if (run["inputs"]["previous_review_sha256"], run["inputs"]["previous_disposition_sha256"]) != \
+                    (prev_sha, prev_dsha):
+                raise Reject(f"round {n}: the reviewer was not given round {n - 1}'s review and disposition "
+                             "(review-run manifest)")
             if rv["diff_base"] != prev["target_commit"]:
                 raise Reject(f"round {n}: a delta review's diff_base must be round {n - 1}'s target")
+            if not is_ancestor(repo, prev["target_commit"], rv["target_commit"]):
+                raise Reject(f"round {n}: round {n - 1}'s target is not an ancestor of this round's target "
+                             "(a delta review reviews a fix that descends from the previous round)")
             got = [(p["round"], p["id"]) for p in rv["prior_findings"]]
             if sorted(got) != sorted(open_serious) or len(set(got)) != len(got):
                 want = ", ".join(f"r{r}:{f}" for r, f in sorted(open_serious))
                 raise Reject(f"round {n}: prior_findings must list exactly the BLOCKING/MAJOR findings still "
                              f"open from earlier rounds [{want}]")
             for p in rv["prior_findings"]:
-                orig_rv, _, orig_entries, _ = parsed[p["round"] - 1]
+                orig_rv, _, orig_entries, _, _, _ = parsed[p["round"] - 1]
                 e = orig_entries[p["id"]]
                 if p["status"] == "resolved" and rv["target_tree"] == orig_rv["target_tree"]:
                     raise Reject(f"round {n}: r{p['round']}:{p['id']} is resolved only by a fix: the reviewed "
@@ -375,8 +465,8 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
                 raise Reject(f"round {n}: rule IDs not defined in REVIEW.md: {', '.join(unknown)}")
             if not pr["considered"]:
                 reasons.append(f"round {n}: REVIEW.md exists but no project rule was recorded as considered")
-    last, last_sha, last_entries, last_dsha = parsed[-1]
-    fams = (last["author_family"], last["reviewer_family"])
+    last, last_sha, last_entries, last_dsha, last_run, _ = parsed[-1]
+    fams = (last_run["author_family"], last_run["reviewer"]["family"])
     relation = ("unknown" if "unknown" in fams else "same-family" if fams[0] == fams[1] else "different-family")
     if relation != "different-family":
         reasons.append(f"review relation is {relation}; a different-family reviewer is required (D-008)")
@@ -386,11 +476,11 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
         for rv, label in ((first, "round 1"), (last, "the final round")):
             if dim not in rv["dimensions"]:
                 reasons.append(f"{label} lacks the required dimension {dim}")
-    for rv, _, _, _ in parsed:
+    for rv, *_ in parsed:
         rp = rv["reproduction"]
         if rp is not None and not rp["match"]:
             reasons.append(f"round {rv['round']}: reproduced {rp['quantity']} does not match the reported value")
-    if "research-integrity" in require and all(rv["reproduction"] is None for rv, _, _, _ in parsed):
+    if "research-integrity" in require and all(rv["reproduction"] is None for rv, *_ in parsed):
         reasons.append("research-integrity review without a reported-number reproduction")
     if "research-integrity" in require:
         for k in ("contract_sha256", "approval_sha256"):
@@ -416,14 +506,18 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
         reasons += [f"the channel acceptance is stale: {r}" for r in acceptance[2]]
         if acceptance[0].get("target_commit") != target_commit or acceptance[0].get("target_tree") != target_tree:
             reasons.append("the channel acceptance names a different commit or tree than the review")
-    counts = {v: sum(1 for _, _, ents, _ in parsed for e in ents.values() if e["validation"] == v)
+    counts = {v: sum(1 for _, _, ents, *_ in parsed for e in ents.values() if e["validation"] == v)
               for v in VALIDATIONS}
     return {"schema": "review-gate/1", "gate": "refused" if reasons else "pass", "reasons": reasons,
             "target_commit": target_commit, "target_tree": target_tree, "rounds": len(parsed),
-            "relation": relation, "author_family": last["author_family"], "reviewer_family": last["reviewer_family"],
+            "relation": relation, "author_family": fams[0], "reviewer_family": fams[1],
             "reviews": [{"id": rv["id"], "round": rv["round"], "review_sha256": rs, "disposition_sha256": ds,
-                         "verdict": rv["verdict"], "findings": len(rv["findings"])} for rv, rs, _, ds in parsed],
-            "findings": {"total": sum(len(rv["findings"]) for rv, _, _, _ in parsed),
+                         "run_sha256": ms, "request_sha256": run["inputs"]["request_sha256"],
+                         "backend": run["reviewer"]["backend"], "session_id": run["reviewer"]["session_id"],
+                         "models": run["reviewer"]["models"],
+                         "verdict": rv["verdict"], "findings": len(rv["findings"])}
+                        for rv, rs, _, ds, run, ms in parsed],
+            "findings": {"total": sum(len(rv["findings"]) for rv, *_ in parsed),
                          "confirmed": counts["CONFIRMED"], "false": counts["FALSE"],
                          "unverified": counts["UNVERIFIED"]},
             "decided_at": ca.now()}
@@ -464,7 +558,7 @@ def load_acceptance(p: str, mailbox: str, repo: str, target_commit: str):
     path = Path(os.path.abspath(p))
     raw = ca.read_nofollow(path, "acceptance")
     acc = ca.strict_json(raw.decode("utf-8"))
-    ca.fields(acc, ca.ACC_KEYS, "acceptance")
+    ca.acceptance_fields(acc)
     if acc["schema"] != "acceptance/1" or acc["verdict"] != "accepted" or \
             path.parent.name != "acceptance" or path.name != f"{acc['task_id']}.json":
         raise Reject("--acceptance must be a positive acceptance/1 at <store>/acceptance/<task>.json")
@@ -482,7 +576,8 @@ def main(argv=None) -> int:
     c.add_argument("--repo", required=True)
     c.add_argument("--change-base", required=True)
     c.add_argument("--target-commit", required=True)
-    c.add_argument("--round", nargs=2, action="append", required=True, metavar=("REVIEW", "DISPOSITION"))
+    c.add_argument("--round", nargs="+", action="append", required=True, metavar="FILE",
+                   help="REVIEW DISPOSITION RUN (the review-run/1 manifest review_run.py wrote beside the review)")
     c.add_argument("--require", action="append", default=[], choices=["research-integrity", "math"])
     c.add_argument("--acceptance")
     c.add_argument("--mailbox")
@@ -503,6 +598,13 @@ def main(argv=None) -> int:
                     for k, v in (("contract_sha256", ns.contract), ("approval_sha256", ns.approval)) if v}
         files = hash_files()
         decision = evaluate(Path(ns.repo), ns.change_base, ns.target_commit, ns.round, ns.require, acc, files)
+        decision["required_gates"] = ca.acc_gates(acc[0]) if acc is not None else None
+        critical = acc is not None and "cross-family-review" in decision["required_gates"]
+        if critical and (not ns.store or ns.subject != acc[0]["task_id"] or
+                         os.path.realpath(ns.store) != os.path.realpath(Path(os.path.abspath(ns.acceptance)).parent.parent)):
+            decision["reasons"].append("a Critical task's acceptance completes only with --store <its own lead store> "
+                                       f"--subject {acc[0]['task_id']}")
+            decision["gate"] = "refused"
         if decision["gate"] == "pass":  # inputs may have moved while the rounds were evaluated
             moved = [f"{k.split('_')[0]} file changed" for k, v in hash_files().items() if v != files[k]]
             if acc is not None:
@@ -511,16 +613,42 @@ def main(argv=None) -> int:
             if moved:
                 decision.update(gate="refused", reasons=["an input changed during the check: " + "; ".join(moved)])
     except (Reject, OSError) as e:
+        critical = False
         decision = {"schema": "review-gate/1", "gate": "refused",
                     "reasons": [str(e) if isinstance(e, Reject) else f"I/O error: {e.strerror}"],
                     "target_commit": ns.target_commit, "decided_at": ca.now()}
+    decision["completion"] = None
     if ns.store:
         d = ca.ensure_dir(Path(ns.store) / "reviews", "review store")
         name = f"{ns.subject}.r{decision.get('rounds', 0)}.{_dt.datetime.now().strftime('%Y%m%dT%H%M%S')}." \
                f"{os.urandom(3).hex()}.json"
-        ca.write_exclusive(d / name, (json.dumps(decision, indent=2) + "\n").encode(), "review gate record")
+        raw = (json.dumps(decision, indent=2) + "\n").encode()
+        ca.write_exclusive(d / name, raw, "review gate record")
+        if critical and decision["gate"] == "pass":
+            decision["completion"] = complete(Path(ns.store), acc, decision, name, raw)
     print(json.dumps(decision, indent=2))
     return 0 if decision["gate"] == "pass" else 1
+
+
+def complete(store: Path, acc, decision: dict, name: str, raw: bytes) -> dict:
+    """Write completion/<task>.json (create-only): every required gate passed for one commit and tree."""
+    rec, acc_sha, _ = acc
+    out = {"schema": "completion/1", "task_id": rec["task_id"], "tier": rec["tier"],
+           "required_gates": rec["required_gates"], "target_commit": decision["target_commit"],
+           "target_tree": decision["target_tree"], "task_sha256": rec["task_sha256"],
+           "result_sha256": rec["result_sha256"], "acceptance_sha256": acc_sha,
+           "review_gate": {"record": f"reviews/{name}", "record_sha256": ca.sha256(raw), "rounds": decision["rounds"],
+                           "relation": decision["relation"], "author_family": decision["author_family"],
+                           "reviewer_family": decision["reviewer_family"],
+                           "reviews": [{k: r[k] for k in ("review_sha256", "disposition_sha256", "run_sha256",
+                                                          "request_sha256")} for r in decision["reviews"]]},
+           "decided_at": ca.now()}
+    path = ca.ensure_dir(store / "completion", "completion store") / f"{rec['task_id']}.json"
+    try:
+        ca.write_exclusive(path, (json.dumps(out, indent=2) + "\n").encode(), "completion record")
+    except Reject:
+        return {"path": str(path), "written": False, "reason": "a completion record already exists for this task"}
+    return {"path": str(path), "written": True}
 
 
 if __name__ == "__main__":

@@ -250,12 +250,16 @@ def cmd_summary(ns) -> int:
     rejections = sorted((store / "rejections").glob(f"{ns.subject}.*.json")) if (store / "rejections").is_dir() else []
     gates = sorted((store / "reviews").glob(f"{ns.subject}.*.json")) if (store / "reviews").is_dir() else []
     last_gate = ca.strict_json(ca.read_nofollow(gates[-1], "review gate").decode("utf-8")) if gates else None
+    # final (D-038): accepted, and for a Critical task also the completion record of the review gate
+    acc_rec = ca.strict_json(ca.read_nofollow(acc, "acceptance").decode("utf-8")) if acc.is_file() else {}
+    required = ca.acc_gates(acc_rec) if isinstance(acc_rec, dict) else []
+    final = acc.is_file() and ("cross-family-review" not in required or (store / "completion" / f"{ns.subject}.json").is_file())
     walls = [r["window"]["wall_seconds"] for r in recs]
     out = {"schema": "usage-summary/1", "subject": ns.subject,
            "tiers": sorted({r["tier"] for r in recs if r["tier"]}),
            "stages": by_stage, "total": total, "review_share_percent": share,
            "wall_seconds": None if not walls or None in walls else sum(walls),
-           "outcome": {"accepted": acc.is_file(), "rejections": len(rejections),
+           "outcome": {"accepted": acc.is_file(), "final": final, "rejections": len(rejections),
                        "review_gate": last_gate.get("gate") if isinstance(last_gate, dict) else None,
                        "findings": last_gate.get("findings") if isinstance(last_gate, dict) else None}}
     print(json.dumps(out, indent=2))

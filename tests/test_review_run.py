@@ -24,31 +24,93 @@ import review_run as rr  # noqa: E402
 from test_channel_accept import TEST_ROOT, sh  # noqa: E402
 
 # A stand-in for the codex CLI. It records its argv, its working directory, every file it can see
-# there (except .git), the input copies beside the workspace with whether they are writable, and
-# the workspace's git refs; prints a session event; then ends as FAKE_MODE says:
+# there (except .git), the input copies beside the workspace with whether they are writable, the
+# workspace's git refs and the session-linking variables it inherited; prints a session event with a
+# new session id; writes the session's rollout to $CODEX_HOME as codex does (session_meta, turn
+# context, usage, last agent message); then ends as FAKE_MODE says:
 # ok (exit 0 with a review/1 message), fail (exit 1 with a message), sleep (hangs), missing (exit 0,
 # no message), malformed (exit 0, a message that is not review/1), badutf8 (exit 0, a review/1 block
-# followed by bytes that are not UTF-8).
+# followed by bytes that are not UTF-8); and, all exiting 0 with a review/1 message, the provenance
+# failures norollout (no rollout), resumed (the session started a day earlier), elsewhere (another
+# working directory), lastmsg (the rollout's last message is not the result), wrongmodel (a model of
+# another family), twometa (two session_meta records). FAKE_REVIEW names a file whose text is the message.
 FAKE_CODEX = """#!/usr/bin/python3 -IS
-import json, os, subprocess, sys, time
+import datetime, json, os, subprocess, sys, time, uuid
 a = sys.argv[1:]
 files = sorted(os.path.relpath(os.path.join(d, n)) for d, ds, ns in os.walk(".") for n in ns
                if not os.path.relpath(d).startswith(".git"))
 inp = os.path.join(os.path.dirname(os.getcwd()), "inputs")
 inputs = {n: [open(os.path.join(inp, n)).read(), os.access(os.path.join(inp, n), os.W_OK)] for n in os.listdir(inp)}
 refs = subprocess.run(["git", "for-each-ref", "--format=%(refname)"], capture_output=True, text=True).stdout.split()
+env = sorted(k for k in os.environ if k.startswith("CLAUDE"))
 with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "files": files, "inputs": inputs, "refs": refs}) + "\\n")
-print(json.dumps({"type": "thread.started", "thread_id": "00000000-0000-0000-0000-000000000001"}), flush=True)
+    f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "files": files, "inputs": inputs, "refs": refs, "env": env}) + "\\n")
+session = str(uuid.uuid4())
+print(json.dumps({"type": "thread.started", "thread_id": session}), flush=True)
 mode, out = os.environ.get("FAKE_MODE", "ok"), a[a.index("-o") + 1]
+review = open(os.environ["FAKE_REVIEW"]).read() if os.environ.get("FAKE_REVIEW") else '```json\\n{"schema": "review/1"}\\n```\\nfree text\\n'
+msg = None
 if mode == "sleep":
     time.sleep(60)
-if mode in ("ok", "fail"):
-    open(out, "w").write('```json\\n{"schema": "review/1"}\\n```\\nfree text\\n')
+if mode not in ("sleep", "missing", "malformed", "badutf8"):
+    open(out, "w").write(review)
+    msg = review
 if mode == "malformed":
     open(out, "w").write("I looked and it is fine.\\n")
 if mode == "badutf8":
     open(out, "wb").write(b'```json\\n{"schema": "review/1"}\\n```\\n\\xff\\xfe\\n')
+if mode != "norollout":
+    t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1 if mode == "resumed" else 0)
+    stamp = t.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    model = "llama-3-70b" if mode == "wrongmodel" else "gpt-6.2-sol"
+    meta = {"timestamp": stamp, "type": "session_meta", "payload": {"id": session, "timestamp": stamp,
+            "cwd": "/elsewhere" if mode == "elsewhere" else os.getcwd(), "originator": "codex_exec",
+            "model_provider": "openai"}}
+    recs = [meta, {"timestamp": stamp, "type": "turn_context", "payload": {"model": model}},
+            {"timestamp": stamp, "type": "token_usage_record", "payload": {"response_id": "resp_1", "model": model,
+             "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 3, "total_tokens": 13}}},
+            {"timestamp": stamp, "type": "event_msg", "payload": {"type": "task_complete",
+             "last_agent_message": "a different message" if mode == "lastmsg" else msg}}]
+    if mode == "twometa":
+        recs.append(meta)
+    d = os.path.join(os.environ["CODEX_HOME"], "sessions", t.strftime("%Y"), t.strftime("%m"), t.strftime("%d"))
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "rollout-" + t.strftime("%Y-%m-%dT%H-%M-%S") + "-" + session + ".jsonl"), "w") as f:
+        f.write("".join(json.dumps(r) + "\\n" for r in recs))
+sys.exit(1 if mode == "fail" else 0)
+"""
+
+# A stand-in for `claude -p --output-format json`: records argv, working directory, the files it can
+# see, the inputs, the prompt read from stdin and the session-linking variables it inherited; prints
+# one result object for the session id it was given, ending as FAKE_MODE says: ok, fail (exit 1),
+# othersession (reports another session id), wrongmodel (a model of another family), error (is_error),
+# nojson (output that is not JSON), sleep (hangs).
+FAKE_CLAUDE = """#!/usr/bin/python3 -IS
+import json, os, sys, time
+a = sys.argv[1:]
+prompt = sys.stdin.read()
+files = sorted(os.path.relpath(os.path.join(d, n)) for d, ds, ns in os.walk(".") for n in ns
+               if not os.path.relpath(d).startswith(".git"))
+inp = a[a.index("--add-dir") + 1]
+inputs = {n: [open(os.path.join(inp, n)).read(), os.access(os.path.join(inp, n), os.W_OK)] for n in os.listdir(inp)}
+env = sorted(k for k in os.environ if k.startswith("CLAUDE"))
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "files": files, "inputs": inputs, "prompt": prompt, "env": env}) + "\\n")
+mode = os.environ.get("FAKE_MODE", "ok")
+if mode == "sleep":
+    time.sleep(60)
+if mode == "nojson":
+    print("not json")
+    sys.exit(0)
+review = open(os.environ["FAKE_REVIEW"]).read() if os.environ.get("FAKE_REVIEW") else '```json\\n{"schema": "review/1"}\\n```\\nfree text\\n'
+sid = a[a.index("--session-id") + 1]
+out = {"type": "result", "subtype": "success", "is_error": False,
+       "session_id": "11111111-1111-4111-8111-111111111111" if mode == "othersession" else sid, "result": review,
+       "usage": {"input_tokens": 3, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 5, "output_tokens": 7},
+       "modelUsage": {("gpt-5" if mode == "wrongmodel" else "claude-opus-5-5"): {"provider": "firstParty"}}}
+if mode == "error":
+    out.update(subtype="error_during_execution", is_error=True)
+print(json.dumps(out))
 sys.exit(1 if mode == "fail" else 0)
 """
 
@@ -59,7 +121,7 @@ def commit_all(repo, msg):
     return sh(repo, "rev-parse", "HEAD"), sh(repo, "rev-parse", "HEAD^{tree}")
 
 
-class ReviewRun(unittest.TestCase):
+class RunnerBase(unittest.TestCase):
     def setUp(self):
         TEST_ROOT.mkdir(parents=True, exist_ok=True)
         self._td = tempfile.TemporaryDirectory(dir=TEST_ROOT)
@@ -75,6 +137,11 @@ class ReviewRun(unittest.TestCase):
         self.codex = self.td / "codex"
         self.codex.write_text(FAKE_CODEX)
         self.codex.chmod(0o755)
+        self.claude = self.td / "claude"
+        self.claude.write_text(FAKE_CLAUDE)
+        self.claude.chmod(0o755)
+        self.codex_home = self.td / "codex-home"
+        self.codex_home.mkdir()
         self.log = self.td / "codex.log"
         self.store = self.td / "store"
         self.store.mkdir()
@@ -82,7 +149,8 @@ class ReviewRun(unittest.TestCase):
         self.req.write_text("# Review request\n\nTarget: commit " + "0" * 40 + "\nIntended change: x = 1.\n")
         self.work = self.td / "tmp"  # where review_run makes its temporary directories
         self.work.mkdir()
-        self.env = mock.patch.dict(os.environ, {"FAKE_LOG": str(self.log), "FAKE_MODE": "ok"})
+        self.env = mock.patch.dict(os.environ, {"FAKE_LOG": str(self.log), "FAKE_MODE": "ok",
+                                                "CODEX_HOME": str(self.codex_home), "FAKE_REVIEW": ""})
         self.env.start()
         self.tmp = mock.patch.object(rr.tempfile, "tempdir", str(self.work))
         self.tmp.start()
@@ -92,9 +160,11 @@ class ReviewRun(unittest.TestCase):
         self.env.stop()
         self._td.cleanup()
 
-    def run_rr(self, *args, commit=None, tree=None, out="r1.review.md", repo=None):
+    def run_rr(self, *args, commit=None, tree=None, out="r1.review.md", repo=None, backend=None, author="claude"):
+        exe = ["--backend", "claude", "--exe", str(self.claude)] if backend == "claude" else \
+            [] if backend == "none" else ["--codex", str(self.codex)]
         argv = ["run", "--repo", str(repo or self.repo), "--commit", commit or self.commit, "--tree", tree or self.tree,
-                "--request", str(self.req), "--out", str(self.store / out), "--codex", str(self.codex), *args]
+                "--request", str(self.req), "--out", str(self.store / out), "--author-family", author, *exe, *args]
         o, e = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
             code = rr.main(argv)
@@ -109,14 +179,19 @@ class ReviewRun(unittest.TestCase):
         self.assertIn(why, err)
         self.assertEqual(self.calls(), [], "no reviewer may start")
         self.assertFalse((self.store / "r1.review.md").exists())
+        self.assertFalse((self.store / "r1.review.md.run.json").exists())
 
     def assertNotPublished(self, result, error):
         code, summary, _ = result
         self.assertEqual((code, summary["result"]), (1, None))
         self.assertIn(error, summary["error"])
         self.assertFalse((self.store / "r1.review.md").exists())
+        self.assertFalse((self.store / "r1.review.md.run.json").exists(), "no manifest without its review")
         self.assertEqual(list(self.work.iterdir()), [], "the temporary directory is removed")
 
+
+
+class ReviewRun(RunnerBase):
     # ---------------------------------------------------------------- one fresh reviewer, exact candidate
     def test_a_review_runs_once_in_a_fresh_process_on_the_candidate_and_is_published(self):
         code, summary, err = self.run_rr()
@@ -131,9 +206,9 @@ class ReviewRun(unittest.TestCase):
         self.assertEqual(sorted(call["inputs"]), ["request.md", "review-format.md", "review-procedure.md"])
         self.assertFalse(any(writable for _, writable in call["inputs"].values()), "inputs are read-only")
         self.assertNotEqual(Path(call["cwd"]).resolve(), self.repo.resolve(), "never the developer checkout")
-        self.assertEqual(summary["session_id"], "00000000-0000-0000-0000-000000000001")
+        self.assertRegex(summary["session_id"], r"^[0-9a-f-]{36}$")
         self.assertEqual((summary["error"], summary["left"]), (None, None))
-        self.assertIn("usage_available", summary["usage"])
+        self.assertEqual((summary["usage"]["usage_available"], summary["usage"]["total_tokens"]), (True, 13))
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_local_state_of_the_checkout_never_reaches_the_reviewer(self):
@@ -277,13 +352,13 @@ class ReviewRun(unittest.TestCase):
         here = os.getcwd()
         os.chdir(self.td)  # ./codex here is the fake reviewer
         try:
-            code, _, err = self.run_rr("--codex", "./codex", commit=commit, tree=tree)
+            code, _, err = self.run_rr("--codex", "./codex", commit=commit, tree=tree, backend="none")
         finally:
             os.chdir(here)
         self.assertEqual(code, 0, err)
         self.assertFalse(Path(f"{self.log}.candidate").exists(), "the candidate's codex never ran")
         self.assertEqual(self.calls()[0]["argv"][0], "exec")
-        code, summary, err = self.run_rr("--codex", "no-such-reviewer-xyz", out="r2.review.md")
+        code, summary, err = self.run_rr("--codex", "no-such-reviewer-xyz", out="r2.review.md", backend="none")
         self.assertEqual((code, summary), (2, None))
         self.assertIn("is not on PATH", err)
         self.assertEqual(len(self.calls()), 1)
@@ -307,7 +382,7 @@ class ReviewRun(unittest.TestCase):
         folder.mkdir(mode=0o755)
         for codex in (self.td / "missing-codex", plain, folder):
             with self.subTest(codex=codex.name):
-                code, summary, err = self.run_rr("--codex", str(codex))
+                code, summary, err = self.run_rr("--codex", str(codex), backend="none")
                 self.assertEqual((code, summary), (2, None), err)
                 self.assertIn("is not an executable file", err)
                 self.assertEqual(list(self.work.iterdir()), [], "no temporary directory was made")
@@ -316,7 +391,7 @@ class ReviewRun(unittest.TestCase):
     def test_a_symlink_to_the_reviewer_executable_is_accepted(self):
         link = self.td / "codex-link"
         link.symlink_to(self.codex)
-        self.assertEqual(self.run_rr("--codex", str(link))[0], 0)
+        self.assertEqual(self.run_rr("--codex", str(link), backend="none")[0], 0)
 
     def test_a_failed_materialization_publishes_nothing(self):
         with mock.patch.object(rr, "materialize", side_effect=ca.Reject("git fetch failed")):
@@ -353,7 +428,8 @@ class ReviewRun(unittest.TestCase):
         real = rr.publish
 
         def someone_else_first(data, path):
-            out.write_text("another result\n")
+            if path == out:
+                out.write_text("another result\n")
             real(data, path)
         with mock.patch.object(rr, "publish", someone_else_first):
             code, summary, _ = self.run_rr()
@@ -365,6 +441,197 @@ class ReviewRun(unittest.TestCase):
         self.assertRefused(self.run_rr("--timeout", str(10 ** 310)), "--timeout must be")
         self.assertRefused(self.run_rr("--timeout", "0"), "--timeout must be")
         self.assertRefused(self.run_rr("--round", "0"), "--round must be")
+
+
+class Provenance(RunnerBase):
+    """review-run/1: what the runner launched and observed, bound to the published review (D-038)."""
+
+    def manifest(self, out="r1.review.md"):
+        return json.loads((self.store / f"{out}.run.json").read_text())
+
+    def test_the_manifest_binds_target_backend_session_inputs_and_review(self):
+        code, summary, err = self.run_rr()
+        self.assertEqual(code, 0, err)
+        m = self.manifest()
+        self.assertEqual(summary["manifest"], str(self.store / "r1.review.md.run.json"))
+        self.assertEqual((m["schema"], m["round"], m["target_commit"], m["target_tree"], m["author_family"]),
+                         ("review-run/1", 1, self.commit, self.tree, "claude"))
+        r = m["reviewer"]
+        self.assertEqual((r["backend"], r["provider"], r["family"], r["fresh_session"], r["models"]),
+                         ("codex", "openai", "gpt", True, ["gpt-6.2-sol"]))
+        self.assertEqual((r["session_id"], r["model_provider"]), (summary["session_id"], "openai"))
+        log = Path(r["session_log"]["path"])
+        self.assertEqual((r["session_log"]["kind"], ca.sha256(log.read_bytes())), ("codex-rollout", r["session_log"]["sha256"]))
+        self.assertIn(r["session_id"], log.name)
+        i = m["inputs"]
+        self.assertEqual(i["request_sha256"], ca.sha256(self.req.read_bytes()))
+        self.assertEqual(i["review_format_sha256"], ca.sha256((rr.HARNESS / "schemas" / "README.md").read_bytes()))
+        self.assertEqual(i["review_procedure_sha256"],
+                         ca.sha256((rr.HARNESS / "skills" / "cross-model-review" / "SKILL.md").read_bytes()))
+        self.assertEqual((i["previous_review_sha256"], i["previous_disposition_sha256"], i["evidence"]), (None, None, []))
+        self.assertEqual(m["review_sha256"], ca.sha256((self.store / "r1.review.md").read_bytes()))
+        rc.validate_run(m)
+        self.assertEqual(oct((self.store / "r1.review.md.run.json").stat().st_mode & 0o777), "0o444")
+
+    def test_previous_rounds_and_evidence_are_bound_by_digest(self):
+        review, disposition, ev = self.store / "r0.md", self.store / "d0.md", self.store / "log.txt"
+        for p in (review, disposition, ev):
+            p.write_text(p.name + "\n")
+        sha = {p: ca.sha256(p.read_bytes()) for p in (review, disposition, ev)}
+        code, _, err = self.run_rr("--round", "2", "--previous-review", str(review), sha[review],
+                                   "--previous-disposition", str(disposition), sha[disposition],
+                                   "--evidence", str(ev), sha[ev])
+        self.assertEqual(code, 0, err)
+        i = self.manifest()["inputs"]
+        self.assertEqual((i["previous_review_sha256"], i["previous_disposition_sha256"]), (sha[review], sha[disposition]))
+        self.assertEqual(i["evidence"], [{"name": "evidence-1-log.txt", "sha256": sha[ev]}])
+        self.assertEqual(self.manifest()["round"], 2)
+
+    def test_every_round_is_a_new_session(self):
+        self.assertEqual(self.run_rr()[0], 0)
+        self.assertEqual(self.run_rr(out="r2.review.md")[0], 0)
+        self.assertNotEqual(self.manifest()["reviewer"]["session_id"], self.manifest("r2.review.md")["reviewer"]["session_id"])
+        for call in self.calls():
+            self.assertNotIn("resume", call["argv"])
+
+    def test_an_unattested_codex_session_publishes_nothing(self):
+        for mode, why in (("norollout", "no codex rollout"), ("resumed", "started before this run"),
+                          ("elsewhere", "did not start in the fresh workspace"),
+                          ("lastmsg", "not the session's last agent message"),
+                          ("wrongmodel", "outside the gpt family: llama-3-70b"),
+                          ("twometa", "2 session_meta records")):
+            with self.subTest(mode=mode):
+                os.environ["FAKE_MODE"] = mode
+                self.assertNotPublished(self.run_rr(), why)
+
+    def test_a_same_family_reviewer_is_refused_before_it_starts(self):
+        self.assertRefused(self.run_rr(author="gpt"), "of the author's family gpt")
+        self.assertRefused(self.run_rr(backend="claude", author="claude"), "of the author's family claude")
+        self.assertRefused(self.run_rr(author="unknown"), "known lowercase family label")
+        self.assertRefused(self.run_rr(author="Claude"), "known lowercase family label")
+
+    def test_backend_options_must_agree(self):
+        self.assertRefused(self.run_rr("--backend", "claude"), "older spelling")
+        self.assertRefused(self.run_rr("--exe", str(self.codex)), "older spelling")
+        self.assertEqual(self.run_rr("--model", "some-alias")[0], 0, "a requested model is passed on; the observed ones count")
+        self.assertEqual(self.calls()[-1]["argv"][self.calls()[-1]["argv"].index("-m") + 1], "some-alias")
+        self.assertEqual(json.loads((self.store / "r1.review.md.run.json").read_text())["reviewer"]["requested_model"],
+                         "some-alias")
+
+    def test_an_existing_manifest_refuses_the_run(self):
+        (self.store / "r1.review.md.run.json").write_text("{}")
+        code, summary, err = self.run_rr()
+        self.assertEqual((code, summary), (2, None))
+        self.assertIn("written once", err)
+
+    def test_session_linking_variables_never_reach_the_reviewer(self):
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "lead-session",
+                                          "CLAUDE_CODE_MESSAGING_SOCKET": "/x", "CLAUDE_CODE_USE_BEDROCK": "0"}):
+            self.assertEqual(self.run_rr()[0], 0)
+            self.assertEqual(self.run_rr(backend="claude", author="gpt", out="c.review.md")[0], 0)
+        for call in self.calls():
+            self.assertIn("CLAUDE_CODE_USE_BEDROCK", call["env"], "configuration passes through")
+            for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"):
+                self.assertNotIn(name, call["env"])
+
+
+class ClaudeBackend(RunnerBase):
+    """The claude backend: same interface, a new non-persistent session the runner names, read-only tools."""
+
+    def test_a_claude_review_runs_in_a_new_restricted_session_and_is_published(self):
+        code, summary, err = self.run_rr(backend="claude", author="gpt")
+        self.assertEqual(code, 0, err)
+        (call,) = self.calls()
+        a = call["argv"]
+        sid = a[a.index("--session-id") + 1]
+        self.assertRegex(sid, r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+        for flag in ("-p", "--no-session-persistence", "--restricted", "--strict-mcp-config", "--disable-slash-commands"):
+            self.assertIn(flag, a)
+        for flag in ("--resume", "-r", "--continue", "-c", "--fork-session", "--dangerously-skip-permissions"):
+            self.assertNotIn(flag, a)
+        self.assertEqual(a[a.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(a[a.index("--tools") + 1], "Read,Grep,Glob,Bash")
+        allowed = a[a.index("--allowedTools") + 1:a.index("--disallowedTools")]
+        self.assertTrue(allowed and all(x.startswith("Bash(git ") for x in allowed), allowed)
+        self.assertNotIn("Edit", " ".join(a))
+        self.assertIn(f"commit {self.commit} (tree {self.tree})", call["prompt"], "the prompt goes in on stdin")
+        self.assertNotIn(call["prompt"], a)
+        self.assertNotEqual(Path(call["cwd"]).resolve(), self.repo.resolve())
+        self.assertEqual(sorted(call["inputs"]), ["request.md", "review-format.md", "review-procedure.md"])
+        self.assertFalse(any(writable for _, writable in call["inputs"].values()), "inputs are read-only")
+        m = json.loads((self.store / "r1.review.md.run.json").read_text())
+        r = m["reviewer"]
+        self.assertEqual((r["backend"], r["provider"], r["family"], r["session_id"], r["models"], r["model_provider"]),
+                         ("claude", "anthropic", "claude", sid, ["claude-opus-5-5"], "firstParty"))
+        self.assertEqual((m["author_family"], r["session_log"]["kind"]), ("gpt", "claude-print-json"))
+        self.assertEqual(m["review_sha256"], ca.sha256((self.store / "r1.review.md").read_bytes()))
+        self.assertEqual((summary["usage"]["usage_available"], summary["usage"]["total_tokens"]), (True, 25))
+        rc.validate_run(m)
+
+    def test_every_claude_round_is_a_new_session(self):
+        self.assertEqual(self.run_rr(backend="claude", author="gpt")[0], 0)
+        self.assertEqual(self.run_rr(backend="claude", author="gpt", out="r2.review.md")[0], 0)
+        ids = [c["argv"][c["argv"].index("--session-id") + 1] for c in self.calls()]
+        self.assertEqual(len(set(ids)), 2)
+
+    def test_an_unattested_claude_session_publishes_nothing(self):
+        for mode, why in (("othersession", "not the new session the runner chose"),
+                          ("wrongmodel", "outside the claude family: gpt-5"),
+                          ("error", "does not start with a review/1 record"),
+                          ("nojson", "does not start with a review/1 record"),
+                          ("fail", "exited with 1")):
+            with self.subTest(mode=mode):
+                os.environ["FAKE_MODE"] = mode
+                self.assertNotPublished(self.run_rr(backend="claude", author="gpt"), why)
+
+    def test_a_claude_reviewer_past_its_timeout_publishes_nothing(self):
+        os.environ["FAKE_MODE"] = "sleep"
+        self.assertNotPublished(self.run_rr("--timeout", "1", backend="claude", author="gpt"), "timeout")
+
+
+class RunnerToGate(RunnerBase):
+    """Both directions through one interface: the runner's manifest is what the gate checks."""
+
+    def review_and_gate(self, backend, author, reviewer_family, claim=None):
+        (self.repo / "src" / "a.py").write_text("x = 2\n")
+        target, tree = commit_all(self.repo, "change")
+        rec = {"schema": "review/1", "id": "RV-1", "round": 1, "previous": None, "extra_round_reason": None,
+               "target_commit": target, "target_tree": tree, "diff_base": self.commit,
+               "bindings": {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None,
+                            "contract_sha256": None, "approval_sha256": None, "evidence": []},
+               "author_family": author, "reviewer_family": claim or reviewer_family, "reviewer_model": "as reported",
+               "dimensions": ["implementation"],
+               "scope": {"files_inspected": ["src/a.py"], "commands_run": ["git diff"], "not_inspected": []},
+               "intent": {"intended_change": "x = 2", "must_preserve": []},
+               "project_rules": {"path": None, "sha256": None, "considered": []}, "risk_surfaces": [],
+               "findings": [], "coverage": [], "prior_findings": [], "reproduction": None, "verdict": "approve"}
+        text = self.td / "review.txt"
+        text.write_text("```json\n" + json.dumps(rec, indent=2) + "\n```\nNo findings.\n")
+        os.environ["FAKE_REVIEW"] = str(text)
+        code, _, err = self.run_rr(backend=backend, author=author, commit=target, tree=tree)
+        self.assertEqual(code, 0, err)
+        out = self.store / "r1.review.md"
+        dp = self.store / "r1.disposition.md"
+        dp.write_text("```json\n" + json.dumps({"schema": "disposition/1", "review_id": "RV-1",
+                                                 "review_sha256": ca.sha256(out.read_bytes()), "findings": [],
+                                                 "decided_at": "2026-12-21T10:00:00+09:00"}) + "\n```\n")
+        try:
+            return rc.evaluate(self.repo, self.commit, target, [(str(out), str(dp), str(out) + ".run.json")], [], None)
+        except ca.Reject as e:
+            return {"gate": "refused", "reasons": [str(e)]}
+
+    def test_claude_author_codex_reviewer(self):
+        d = self.review_and_gate(None, "claude", "gpt")
+        self.assertEqual((d["gate"], d["relation"], d["reviews"][0]["backend"]), ("pass", "different-family", "codex"), d["reasons"])
+
+    def test_codex_author_claude_reviewer(self):
+        d = self.review_and_gate("claude", "gpt", "claude")
+        self.assertEqual((d["gate"], d["relation"], d["reviews"][0]["backend"]), ("pass", "different-family", "claude"), d["reasons"])
+
+    def test_a_review_that_misstates_its_reviewer_is_refused(self):
+        d = self.review_and_gate("claude", "gpt", "claude", claim="gemini")
+        self.assertEqual(d["gate"], "refused")
+        self.assertIn("the runner recorded author gpt and a claude reviewer of family claude", d["reasons"][0])
 
 
 class Docs(unittest.TestCase):
@@ -379,6 +646,13 @@ class Docs(unittest.TestCase):
                        "1 for every other ending",
                        "A reviewer still running at --timeout is killed",
                        "one whose exit is seen only after --timeout of elapsed time is also a timeout, though nothing was killed"):
+            self.assertIn(phrase, doc)
+
+    def test_the_runner_names_its_backends_and_manifest(self):
+        doc = " ".join(rr.__doc__.split())
+        for phrase in ("codex (provider openai, family gpt)", "claude (provider anthropic, family claude)",
+                       "--no-session-persistence", "review-run/1 manifest at --out.run.json",
+                       "a same-family reviewer"):
             self.assertIn(phrase, doc)
 
     def test_the_procedure_names_the_runner_and_its_limits(self):

@@ -11,6 +11,7 @@ The channel is the **only** record of delegated work. Herdr status is a wake-up 
 1. Write a `task/1` record (`schemas/README.md`) as a Markdown file whose first block is a ```json fence. In v1: `research: null`, every check has `runs_in: "codex-sandbox"`, and checks are argv lists that run from the repo root of a materialized tree (no `.git`).
    - Mark a check `"parallel_safe": true` only if it touches nothing outside its own tree except shared resources named in `"resources"`: a GPU, a fixed port, a simulator or network domain, a file outside the tree, a device. It must never read another check's tree (the sandbox does not isolate reads between concurrent checks). Checks that share a label never overlap, so two GPU checks labelled `gpu` run one after the other while unrelated checks run beside them. Mark nothing you are unsure about; unmarked checks run alone, one at a time, as before (D-035). `"timeout_s"` (default 900, at most 3600) bounds each re-run.
    - Hardware is never a check.
+   - Set `"tier"` (`routine`, `standard`, `critical`; absent = `standard`). A Critical task's acceptance is the deterministic gate only; it becomes final through the review gate (`cross-model-review` §6, D-038).
 2. Issue it, which copies it to the lead store (outside the worker checkout) and the mailbox:
    `/usr/bin/python3 -I -S -B scripts/channel_accept.py issue --store ~/.research-harness/<project> --mailbox <checkout>/.harness/channel <task.md>`
 3. Prompt the worker: `herdr agent prompt <worker> "Execute task <ID>: read .harness/channel/tasks/<ID>.md and follow it exactly."`. Then wait in the background (`herdr agent wait <worker>`), and confirm it is `working` before trusting a `done`.
@@ -21,7 +22,7 @@ The channel is the **only** record of delegated work. Herdr status is a wake-up 
    - Exit 1 means rejected, and `rejections/` gets a new record.
 
    Never accept by reading the result yourself.
-5. Before relying on an old acceptance: `... channel_accept.py stale ... --current-commit <sha>`. Any reason means stale.
+5. Before relying on an old acceptance: `... channel_accept.py stale ... --current-commit <sha>`. Any reason means stale. Rely on the task as done only when it also reports `final: true` (`pending_gates` lists what is missing).
 6. On a timeout, inspect the pane and the mailbox first. A retry is a **new** task ID with `parent` set; this supersedes the old ID.
 
 ## Worker

@@ -44,14 +44,14 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 
 ## Implementation work (skill `implementation`, D-030)
 - Code lives in the bound target repo, never in the harness.
-- Tiers: Routine (lead alone), Standard (lead or Codex via file channel), Critical (author + different-family `cross-model-review`; accepted only when channel acceptance and `review_check.py` pass for the same commit and tree). Acceptance criteria are fixed before coding; a check not run is `NOT RUN`.
+- Tiers: Routine (lead alone), Standard (lead or Codex via file channel), Critical (author + different-family `cross-model-review`; accepted only when channel acceptance and `review_check.py` pass for the same commit and tree; delegated, the task carries `"tier": "critical"` and is final only with `completion/<ID>.json`, D-038). Acceptance criteria are fixed before coding; a check not run is `NOT RUN`.
 - A task starts only after every task it depends on is accepted.
 - Implementation acceptance is not evidence for a research claim.
 
 ## Review (skill `cross-model-review`, D-034)
 - Review one bound commit and tree in five passes; apply the target repository's `REVIEW.md` rules when it has one, citing `[R-NN]`.
 - A finding is a claim to validate. The lead checks each against the source (CONFIRMED / FALSE / UNVERIFIED) and records the disposition; only CONFIRMED findings are fixed.
-- Each round is a fresh reviewer process on a fresh workspace of the exact candidate (`scripts/review_run.py`); earlier rounds reach it only as files (D-037).
+- Each round is a fresh reviewer process on a fresh workspace of the exact candidate (`scripts/review_run.py`); earlier rounds reach it only as files (D-037). Claude-authored work: `--backend codex`; Codex-authored work: `--backend claude`. The gate trusts the runner's `review-run/1` manifest, not the review's own family claim (D-038).
 - Round 2 is a delta review of the fix. No automatic third round.
 - Review and the deterministic re-runs are independent and may run at the same time.
 

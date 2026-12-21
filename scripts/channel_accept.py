@@ -8,6 +8,12 @@ Standard library only (D-015). Never executes worker-submitted code outside `cod
   accept --store DIR --mailbox DIR --checkout DIR --task-id ID [--codex PATH]
   stale  --store DIR --mailbox DIR --checkout DIR --task-id ID --current-commit SHA
 
+A task may name its tier ("tier": routine | standard | critical; absent = standard). The tier fixes
+the gates the task needs, recorded in its acceptance as required_gates: ["deterministic"], or for a
+Critical task ["deterministic", "cross-family-review"]. Acceptance is the deterministic gate only: a
+Critical task is final only when review_check.py has also passed for the same commit and tree and
+written <store>/completion/<task>.json (completion/1). `stale` reports final and pending_gates.
+
 v1 scope (D-019): engineering tasks only. `research` must be null and every mandatory check
 must run in `codex-sandbox`; other task classes are refused at issue. The worker must commit;
 the checkout must equal the submitted commit (mailbox excepted). Each check runs on a fresh
@@ -183,12 +189,16 @@ def read_record(b: bytes, what: str) -> tuple[dict, str]:
 # -------------------------------------------------------------------- schemas
 TASK_KEYS = {"schema", "id", "parent", "project", "owner", "worker", "checkout", "base_commit",
              "goal", "allowed_writes", "exclusions", "mandatory_checks", "research", "issued_at"}
+TIERS = ("routine", "standard", "critical")
 RESULT_KEYS = {"schema", "id", "task_sha256", "submitted_commit", "submitted_tree", "changed_paths",
                "checks", "evidence", "runs", "blockers"}
 
 
 def validate_task(t) -> None:
-    fields(t, TASK_KEYS, "task")
+    if not isinstance(t, dict) or set(t) not in (TASK_KEYS, TASK_KEYS | {"tier"}):
+        raise Reject("task: fields mismatch")
+    if "tier" in t and t["tier"] not in TIERS:
+        raise Reject(f"task: tier must be one of {TIERS}")
     if t["schema"] != "task/1" or not isinstance(t["id"], str) or not TASK_ID.fullmatch(t["id"]):
         raise Reject("task: schema/id invalid")
     if t["parent"] is not None and (not isinstance(t["parent"], str) or not TASK_ID.fullmatch(t["parent"])):
@@ -236,6 +246,15 @@ def validate_task(t) -> None:
                 raise Reject(f"task: check {c['id']} resources must be a list of distinct labels")
         if "timeout_s" in c and not (is_int(c["timeout_s"]) and 1 <= c["timeout_s"] <= MAX_TIMEOUT_S):
             raise Reject(f"task: check {c['id']} timeout_s must be an integer in 1..{MAX_TIMEOUT_S}")
+
+
+def task_tier(t) -> str:
+    return t.get("tier", "standard")
+
+
+def required_gates(tier: str) -> list:
+    """The gates a task of this tier needs before it is final (D-038)."""
+    return ["deterministic", "cross-family-review"] if tier == "critical" else ["deterministic"]
 
 
 def supported_v1(t) -> None:
@@ -521,7 +540,7 @@ class StorePaths:
 
     def __init__(self, root: Path):
         self.root = root
-        for name in ("issued", "acceptance", "rejections", "superseded", "reruns"):
+        for name in ("issued", "acceptance", "rejections", "superseded", "reruns", "completion"):
             setattr(self, name, root / name)
 
 
@@ -686,7 +705,8 @@ def evaluate(st: Store, mailbox: Path, checkout: Path, task_id: str, codex: str)
     return {"schema": "acceptance/1", "task_id": task_id, "task_sha256": task_sha,
             "result_sha256": sha256(res_raw), "target_commit": target, "target_tree": tree,
             "contract_sha256": None, "approval_sha256": None, "evidence": evidence, "reruns": reruns,
-            "review": None, "verdict": "accepted", "reasons": [], "decided_at": now()}
+            "review": None, "tier": task_tier(task), "required_gates": required_gates(task_tier(task)),
+            "verdict": "accepted", "reasons": [], "decided_at": now()}
 
 
 def record_rejection(st: Store, task_id: str, reason: str) -> None:
@@ -713,12 +733,28 @@ def cmd_accept(store_p: Path, mailbox: Path, checkout: Path, task_id: str, codex
             return 1
     finally:
         os.close(fd)
-    print(json.dumps({"task_id": task_id, "verdict": "accepted", "target_commit": rec["target_commit"]}))
+    pending = [g for g in rec["required_gates"] if g != "deterministic"]
+    print(json.dumps({"task_id": task_id, "verdict": "accepted", "target_commit": rec["target_commit"],
+                      "required_gates": rec["required_gates"], "final": not pending, "pending_gates": pending}))
     return 0
 
 
-ACC_KEYS = {"schema", "task_id", "task_sha256", "result_sha256", "target_commit", "target_tree",
-            "contract_sha256", "approval_sha256", "evidence", "reruns", "review", "verdict", "reasons", "decided_at"}
+ACC_KEYS_V1 = {"schema", "task_id", "task_sha256", "result_sha256", "target_commit", "target_tree",
+               "contract_sha256", "approval_sha256", "evidence", "reruns", "review", "verdict", "reasons", "decided_at"}
+ACC_KEYS = ACC_KEYS_V1 | {"tier", "required_gates"}  # records written before D-038 lack the two: deterministic only
+COMPLETION_KEYS = {"schema", "task_id", "tier", "required_gates", "target_commit", "target_tree", "task_sha256",
+                   "result_sha256", "acceptance_sha256", "review_gate", "decided_at"}
+
+
+def acceptance_fields(acc) -> None:
+    if not isinstance(acc, dict) or set(acc) not in (ACC_KEYS, ACC_KEYS_V1):
+        raise Reject("acceptance: fields mismatch")
+    if "tier" in acc and (acc["tier"] not in TIERS or acc["required_gates"] != required_gates(acc["tier"])):
+        raise Reject("acceptance: tier or required_gates invalid")
+
+
+def acc_gates(acc) -> list:
+    return acc.get("required_gates", ["deterministic"])
 
 
 def stale_reasons(store_p: Path, mailbox: Path, checkout: Path, task_id: str, current_commit: str) -> list[str]:
@@ -728,14 +764,20 @@ def stale_reasons(store_p: Path, mailbox: Path, checkout: Path, task_id: str, cu
     try:
         st = StorePaths(Path(store_p))  # read-only: never creates store directories
         acc = strict_json(read_nofollow(st.acceptance / f"{task_id}.json", "acceptance").decode("utf-8"))
-        fields(acc, ACC_KEYS, "acceptance")
+        acceptance_fields(acc)
         if acc["schema"] != "acceptance/1" or acc["verdict"] != "accepted" or acc["task_id"] != task_id:
             return ["acceptance record is not a positive acceptance/1 for this task"]
         reasons = []
         if (st.superseded / task_id).exists():
             reasons.append("task superseded")
-        if sha256(read_nofollow(st.issued / f"{task_id}.md", "issued task")) != acc["task_sha256"]:
+        issued_raw = read_nofollow(st.issued / f"{task_id}.md", "issued task")
+        if sha256(issued_raw) != acc["task_sha256"]:
             reasons.append("issued task changed")
+        else:
+            task, _ = read_record(issued_raw, "issued task")
+            validate_task(task)
+            if acc_gates(acc) != required_gates(task_tier(task)):
+                reasons.append("the acceptance does not carry the gates the issued task's tier requires")
         if sha256(read_nofollow(Path(mailbox) / "results" / f"{task_id}.md", "result")) != acc["result_sha256"]:
             reasons.append("result changed")
         if current_commit != acc["target_commit"]:
@@ -753,9 +795,38 @@ def stale_reasons(store_p: Path, mailbox: Path, checkout: Path, task_id: str, cu
         return [f"cannot verify acceptance: {e}"]
 
 
+def final_state(store_p: Path, task_id: str, stale: list) -> dict:
+    """Whether every gate the accepted task requires has passed for its commit and tree (D-038).
+    Beyond the acceptance (checked by stale), a Critical task needs completion/<task>.json, written by
+    review_check.py when the review gate passed with this very acceptance."""
+    try:
+        st = StorePaths(Path(store_p))
+        raw = read_nofollow(st.acceptance / f"{task_id}.json", "acceptance")
+        acc = strict_json(raw.decode("utf-8"))
+        acceptance_fields(acc)
+        gates = acc_gates(acc)
+        pending, problems = [], []
+        if "cross-family-review" in gates:
+            p = st.completion / f"{task_id}.json"
+            if not os.path.lexists(p):
+                pending.append("cross-family-review")
+            else:
+                c = strict_json(read_nofollow(p, "completion").decode("utf-8"))
+                fields(c, COMPLETION_KEYS, "completion")
+                if c["schema"] != "completion/1" or c["task_id"] != task_id or c["acceptance_sha256"] != sha256(raw) \
+                        or (c["target_commit"], c["target_tree"]) != (acc["target_commit"], acc["target_tree"]) \
+                        or c["required_gates"] != gates:
+                    problems.append("the completion record does not bind this acceptance, commit and tree")
+        return {"required_gates": gates, "pending_gates": pending,
+                "final": not stale and not pending and not problems, "problems": problems}
+    except (Reject, OSError, UnicodeDecodeError, KeyError, TypeError) as e:
+        return {"required_gates": None, "pending_gates": None, "final": False, "problems": [f"{e}"]}
+
+
 def cmd_stale(store_p, mailbox, checkout, task_id, current_commit) -> int:
     reasons = stale_reasons(store_p, mailbox, checkout, task_id, current_commit)
-    print(json.dumps({"task_id": task_id, "stale": bool(reasons), "reasons": reasons}))
+    print(json.dumps({"task_id": task_id, "stale": bool(reasons), "reasons": reasons,
+                      **final_state(store_p, task_id, reasons)}))
     return 1 if reasons else 0
 
 

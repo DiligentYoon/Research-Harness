@@ -184,8 +184,14 @@ class Usage(unittest.TestCase):
         self.assertEqual(s["total"]["total_tokens"], 1555)
         self.assertEqual(s["review_share_percent"], round(100 * 1255 / 1555, 1))
         self.assertEqual((s["tiers"], s["wall_seconds"]), (["critical"], 960.0))
-        self.assertEqual(s["outcome"], {"accepted": True, "rejections": 0, "review_gate": "pass",
+        self.assertEqual(s["outcome"], {"accepted": True, "final": True, "rejections": 0, "review_gate": "pass",
                                         "findings": {"total": 2, "confirmed": 1, "false": 1, "unverified": 0}})
+        (self.store / "acceptance" / "T300.json").write_text(json.dumps(
+            {"tier": "critical", "required_gates": ["deterministic", "cross-family-review"]}))
+        self.assertEqual((self.summary()["outcome"]["accepted"], self.summary()["outcome"]["final"]), (True, False))
+        (self.store / "completion").mkdir()
+        (self.store / "completion" / "T300.json").write_text("{}")
+        self.assertEqual(self.summary()["outcome"]["final"], True)
 
     def test_summary_total_is_null_when_any_stage_is_unavailable(self):
         self.record("codex-rollout", self.log(codex_line("r1", "2026-12-19T01:00:00Z")))

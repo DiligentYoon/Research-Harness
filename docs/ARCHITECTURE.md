@@ -190,7 +190,7 @@ A derivation ledger lists per step the statement, assumptions (domain, frames, u
 ### W4 Cross-model review (skill `cross-model-review`, D-034)
 A different-family reviewer checks one bound candidate in five passes: scope and risk, intent and architecture, correctness and safety, verification adequacy, findings. Project invariants come from the target repository's `REVIEW.md` when it has one. The lead validates every finding (CONFIRMED / FALSE / UNVERIFIED) and records its disposition; only confirmed findings are fixed. Round 2 reviews the fix diff only; a third round needs a reason. Research-critical work adds the research-integrity dimension (one reported number reproduced) and, where a derivation is involved, math. `review_check.py` decides the gate. Any change to the reviewed inputs invalidates the review.
 
-Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tree`, a new temporary clean clone of exactly that commit, a new reviewer process, earlier rounds passed only as digest-checked files, and a result published only when the reviewer finished with a `review/1` record. The runner owns execution integrity; `review_check.py` owns the meaning of the review chain.
+Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tree`, a new temporary clean clone of exactly that commit, a new reviewer process, earlier rounds passed only as digest-checked files, and a result published only when the reviewer finished with a `review/1` record. The runner owns execution integrity; `review_check.py` owns the meaning of the review chain. Two backends share one interface (D-038): `codex` reviews Claude-authored work, `claude` reviews Codex-authored work. With each review the runner publishes a `review-run/1` manifest of what it actually ran (backend, provider, session, models, input digests, review digest); the gate takes the reviewer's family from it, requires a new session each round, and requires each delta round's target to descend from the previous round's.
 
 | | Lifetime |
 |---|---|
@@ -209,6 +209,7 @@ Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tre
                    \                         /
           final gate: both bound to the same commit and tree
           (review_check.py --acceptance acceptance/<ID>.json --mailbox ...)
+          Critical task: --store/--subject → completion/<ID>.json (final)
 ```
 Neither waits for the other; the lead starts the review as soon as the candidate exists. Checks with an existing deterministic verifier (tests, builds, static checks, smoke tests) are processes, never agents.
 

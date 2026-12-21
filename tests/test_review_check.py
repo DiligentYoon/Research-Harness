@@ -16,9 +16,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 import channel_accept as ca  # noqa: E402
 import review_check as rc  # noqa: E402
+import review_run as rr  # noqa: E402
 from unittest import mock  # noqa: E402
 
-from test_channel_accept import TEST_ROOT, Base, sh  # noqa: E402
+from test_channel_accept import NO_CODEX, TEST_ROOT, Base, sh  # noqa: E402
 
 BEGIN, END = "<!-- HARNESS-REVIEW-RULES-BEGIN -->", "<!-- HARNESS-REVIEW-RULES-END -->"
 RULES = (f"# Review Rules\n\nProse for people.\n\n{BEGIN}\nR-01 | limits/ | limits stay frozen | diff limits/\n\n"
@@ -27,6 +28,37 @@ RULES = (f"# Review Rules\n\nProse for people.\n\n{BEGIN}\nR-01 | limits/ | limi
 
 def rules_in(text):
     return rc.rule_ids(text)
+
+
+SESSIONS = iter(range(1, 10 ** 9))
+MODEL = {"codex": "gpt-6.2-sol", "claude": "claude-opus-5-5"}
+
+
+def write_manifest(review_p: Path, edit=None) -> Path:
+    """The review-run/1 manifest review_run.py would have published beside this review (D-038):
+    the backend follows the review's reviewer_family, the previous digests its `previous` field."""
+    try:
+        rec = json.loads(review_p.read_text().split("```json\n", 1)[1].split("\n```", 1)[0])
+    except (IndexError, ValueError):
+        rec = {}
+    backend = {"gpt": "codex", "claude": "claude"}.get(rec.get("reviewer_family"), "codex")
+    prev = rec.get("previous") or {}
+    m = {"schema": "review-run/1", "round": rec.get("round", 1), "target_commit": rec.get("target_commit"),
+         "target_tree": rec.get("target_tree"), "author_family": rec.get("author_family"),
+         "reviewer": {"backend": backend, **rr.BACKENDS[backend], "executable": f"/usr/bin/{backend}",
+                      "requested_model": None, "session_id": f"00000000-0000-4000-8000-{next(SESSIONS):012d}",
+                      "fresh_session": True, "models": [MODEL[backend]], "model_provider": None,
+                      "session_log": {"kind": "codex-rollout", "path": None, "sha256": "e" * 64}},
+         "inputs": {"request_sha256": "a" * 64, "review_format_sha256": "b" * 64, "review_procedure_sha256": "c" * 64,
+                    "previous_review_sha256": prev.get("review_sha256"),
+                    "previous_disposition_sha256": prev.get("disposition_sha256"), "evidence": []},
+         "review_sha256": ca.sha256(review_p.read_bytes()), "exit_code": 0,
+         "started_at": "2026-12-21T10:00:00+09:00", "finished_at": "2026-12-21T10:05:00+09:00"}
+    if edit is not None:
+        edit(m)
+    p = review_p.with_name(review_p.name + ".run.json")
+    p.write_text(json.dumps(m, indent=2))
+    return p
 
 
 class Repo:
@@ -119,9 +151,12 @@ class Gate(unittest.TestCase):
         return self.r.save(d, "disp")
 
     def gate(self, rounds, target=None, require=(), acceptance=None, files=None, base=None):
+        """Rounds given as (review, disposition) get the manifest the runner would have written."""
+        rounds = [tuple(map(str, r)) if len(r) != 2 else (str(r[0]), str(r[1]), str(write_manifest(r[0])))
+                  for r in rounds]
         try:
             return rc.evaluate(self.r.repo, base or self.r.base, target or self.r.change,
-                               [(str(a), str(b)) for a, b in rounds], list(require), acceptance, files)
+                               rounds, list(require), acceptance, files)
         except ca.Reject as e:
             return {"gate": "refused", "reasons": [str(e)]}
 
@@ -312,7 +347,7 @@ class WithoutReviewMd(Gate):
         rv = self.review(bindings=b)
         dp = self.disposition(rv)
         args = ["check", "--repo", str(self.r.repo), "--change-base", self.r.base, "--target-commit", self.r.change,
-                "--round", str(rv), str(dp), "--contract", str(contract)]
+                "--round", str(rv), str(dp), str(write_manifest(rv)), "--contract", str(contract)]
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(rc.main(args), 0)
         real = rc.evaluate
@@ -349,7 +384,7 @@ class WithoutReviewMd(Gate):
 
     def test_review_must_be_cross_family(self):
         self.assertRefused(self.gate([self.round1(reviewer="claude")]), "relation is same-family")
-        self.assertRefused(self.gate([self.round1(reviewer="unknown")]), "relation is unknown")
+        self.assertRefused(self.gate([self.round1(author="unknown")]), "relation is unknown")
 
     def test_final_round_must_review_the_target(self):
         self.assertRefused(self.gate([self.round1()], target=self.r.fix), "does not review the target")
@@ -394,13 +429,150 @@ class WithoutReviewMd(Gate):
         rv, dp = self.round1()
         store = Path(self._td.name) / "store"
         args = ["check", "--repo", str(self.r.repo), "--change-base", self.r.base, "--target-commit", self.r.change,
-                "--round", str(rv), str(dp), "--store", str(store), "--subject", "T200"]
+                "--round", str(rv), str(dp), str(write_manifest(rv)), "--store", str(store), "--subject", "T200"]
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(rc.main(args), 0)
             self.assertEqual(rc.main(args[:6] + [self.r.fix] + args[7:]), 1)
         recs = sorted((store / "reviews").glob("T200.r1.*.json"))
         self.assertEqual([json.loads(p.read_text())["gate"] for p in recs].count("pass"), 1)
         self.assertEqual(len(recs), 2)
+
+
+class RoundAncestry(Gate):
+    """Round n >= 2 reviews a fix that descends from round n-1's target (D-038). Being an ancestor of the
+    final target is not enough: a sibling or unrelated branch merged at the end must not pass the chain."""
+
+    def branch(self, start, rel, text, orphan=False):
+        repo = self.r.repo
+        if orphan:
+            sh(repo, "checkout", "-q", "--orphan", f"o{self.r.n}")
+            sh(repo, "rm", "-rfq", ".")
+        else:
+            sh(repo, "checkout", "-q", "--detach", start)
+        self.r.write(rel, text)
+        return self.r.commit(f"branch {rel}")
+
+    def merge(self, into, other):
+        sh(self.r.repo, "checkout", "-q", "--detach", into)
+        sh(self.r.repo, "merge", "-q", "--no-ff", "--allow-unrelated-histories", "-m", "merge", other)
+        return sh(self.r.repo, "rev-parse", "HEAD")
+
+    def chain(self, *targets):
+        """Clean rounds over the targets in order; each later round is a delta review of the one before."""
+        rounds = [self.round1(target=targets[0])]
+        for n, t in enumerate(targets[1:], 2):
+            rounds.append(self.delta(rounds[-1], round_=n, target=t, extra="one more" if n >= 3 else None))
+        return rounds
+
+    def test_linear_descendant_passes(self):
+        self.assertPass(self.gate(self.chain(self.r.change, self.r.fix, self.r.fix2), target=self.r.fix2))
+
+    def test_merge_descendant_passes(self):
+        side = self.branch(self.r.base, "src/b.py", "y = 1\n")
+        m = self.merge(self.r.change, side)
+        self.assertPass(self.gate(self.chain(self.r.change, m), target=m))
+        m2 = self.merge(self.r.fix, side)
+        self.assertPass(self.gate(self.chain(self.r.change, self.r.fix, m2), target=m2))
+
+    def test_sibling_is_rejected_even_when_the_final_merge_contains_both(self):
+        sibling = self.branch(self.r.base, "src/b.py", "y = 1\n")
+        m = self.merge(self.r.change, sibling)
+        self.assertRefused(self.gate(self.chain(self.r.change, sibling, m), target=m),
+                           "round 1's target is not an ancestor of this round's target")
+        self.assertRefused(self.gate(self.chain(self.r.change, sibling), target=sibling), "not an ancestor")
+
+    def test_unrelated_history_is_rejected_even_when_merged(self):
+        unrelated = self.branch(None, "other.txt", "unrelated\n", orphan=True)
+        m = self.merge(self.r.change, unrelated)
+        self.assertRefused(self.gate(self.chain(self.r.change, unrelated, m), target=m),
+                           "round 1's target is not an ancestor of this round's target")
+
+
+class RunManifest(Gate):
+    """The reviewer's family and freshness come from review_run.py's review-run/1 manifest, not from the review."""
+
+    def test_a_round_without_a_manifest_is_refused(self):
+        rv, dp = self.round1()
+        try:
+            rc.evaluate(self.r.repo, self.r.base, self.r.change, [(str(rv), str(dp))], [], None)
+            self.fail("a round without a manifest passed")
+        except ca.Reject as e:
+            self.assertIn("no review-run/1 manifest", str(e))
+
+    def manifest_case(self, edit, why, rounds=None):
+        rv, dp = self.round1()
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, edit))]), why)
+
+    def test_the_review_cannot_claim_a_family_the_runner_did_not_run(self):
+        def claude_backend(m):
+            m["reviewer"].update(backend="claude", provider="anthropic", family="claude", models=["claude-opus-5-5"])
+        self.manifest_case(claude_backend, "but the runner recorded author claude and a claude reviewer")
+        self.manifest_case(lambda m: m.update(author_family="gpt"), "the runner recorded author gpt")
+
+    def test_backend_provider_family_and_models_must_agree(self):
+        self.manifest_case(lambda m: m["reviewer"].update(provider="anthropic"), "provider and family")
+        self.manifest_case(lambda m: m["reviewer"].update(family="claude"), "provider and family")
+        self.manifest_case(lambda m: m["reviewer"].update(backend="other"), "backend unknown")
+        self.manifest_case(lambda m: m["reviewer"].update(models=["claude-opus-5-5"]), "all of the gpt family")
+        self.manifest_case(lambda m: m["reviewer"].update(models=[]), "models must be reported")
+
+    def test_the_manifest_binds_this_review_and_target(self):
+        self.manifest_case(lambda m: m.update(review_sha256="0" * 64), "does not bind this round's review file")
+        self.manifest_case(lambda m: m.update(target_commit=self.r.fix), "does not bind this round's review file")
+        self.manifest_case(lambda m: m.update(round=2), "does not bind this round's review file")
+        self.manifest_case(lambda m: m["inputs"].update(previous_review_sha256="1" * 64), "names previous review files")
+
+    def test_the_session_must_be_attested_and_new_every_round(self):
+        self.manifest_case(lambda m: m["reviewer"].update(fresh_session=False), "not attested as new")
+        self.manifest_case(lambda m: m.update(exit_code=1), "did not exit 0")
+        self.manifest_case(lambda m: m["reviewer"].update(session_id=""), "session_id")
+        r1 = self.round1()
+        m1 = write_manifest(r1[0])
+        same = json.loads(m1.read_text())["reviewer"]["session_id"]
+        r2 = self.delta(r1, target=self.r.fix)
+        m2 = write_manifest(r2[0], lambda m: m["reviewer"].update(session_id=same))
+        self.assertRefused(self.gate([(*r1, m1), (*r2, m2)], target=self.r.fix), "reuses an earlier round's reviewer session")
+
+    def test_a_delta_reviewer_must_have_been_given_the_previous_round(self):
+        r1 = self.round1()
+        r2 = self.delta(r1, target=self.r.fix)
+        m2 = write_manifest(r2[0], lambda m: m["inputs"].update(previous_disposition_sha256="2" * 64))
+        self.assertRefused(self.gate([r1, (*r2, m2)], target=self.r.fix), "was not given round 1's review and disposition")
+
+    def test_malformed_manifests_are_refused(self):
+        rv, dp = self.round1()
+        m = write_manifest(rv)
+        m.write_text(m.read_text().replace('"round": 1,', '"round": 1, "round": 1,'))
+        self.assertRefused(self.gate([(rv, dp, m)]), "duplicate JSON key")
+        self.manifest_case(lambda m: m.pop("inputs"), "review-run: fields mismatch")
+        self.manifest_case(lambda m: m["inputs"].update(request_sha256="x"), "request_sha256")
+
+    def test_the_decision_carries_the_request_and_manifest_digests(self):
+        r1 = self.round1()
+        m1 = write_manifest(r1[0])
+        r2 = self.delta(r1, target=self.r.fix)
+        m2 = write_manifest(r2[0], lambda m: m["inputs"].update(request_sha256="9" * 64))
+        d = self.gate([(*r1, m1), (*r2, m2)], target=self.r.fix)
+        self.assertPass(d)
+        self.assertEqual([(x["run_sha256"], x["request_sha256"], x["backend"]) for x in d["reviews"]],
+                         [(ca.sha256(m1.read_bytes()), "a" * 64, "codex"), (ca.sha256(m2.read_bytes()), "9" * 64, "codex")])
+        self.assertEqual(d["reviewer_family"], "gpt")
+
+    def test_claude_reviewer_for_a_codex_author(self):
+        d = self.gate([self.round1(author="gpt", reviewer="claude")])
+        self.assertPass(d)
+        self.assertEqual((d["relation"], d["reviews"][0]["backend"]), ("different-family", "claude"))
+
+    def test_cli_needs_the_manifest_as_the_third_file(self):
+        rv, dp = self.round1()
+        base = ["check", "--repo", str(self.r.repo), "--change-base", self.r.base, "--target-commit", self.r.change]
+        for files, code, why in (([rv, dp, write_manifest(rv)], 0, None), ([rv, dp], 1, "no review-run/1 manifest"),
+                                 ([rv], 1, "each round is REVIEW DISPOSITION RUN")):
+            out = io.StringIO()
+            with self.subTest(n=len(files)), contextlib.redirect_stdout(out):
+                self.assertEqual(rc.main(base + ["--round", *map(str, files)]), code)
+            if why:
+                self.assertIn(why, out.getvalue())
 
 
 class AcceptanceFreshness(Base):
@@ -431,7 +603,8 @@ class AcceptanceFreshness(Base):
                                                  "review_sha256": ca.sha256(rv.read_bytes()), "findings": [],
                                                  "decided_at": "2026-12-20T10:00:00+09:00"}) + "\n```\n")
         args = ["check", "--repo", str(self.e.repo), "--change-base", self.e.base, "--target-commit", c,
-                "--round", str(rv), str(dp), "--acceptance", str(acc_p), "--mailbox", str(self.e.mailbox)]
+                "--round", str(rv), str(dp), str(write_manifest(rv)),
+                "--acceptance", str(acc_p), "--mailbox", str(self.e.mailbox)]
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(rc.main(args), 0, out.getvalue())
@@ -474,6 +647,147 @@ class AcceptanceFreshness(Base):
         ca.stale_reasons(self.e.store, self.e.mailbox, self.e.repo, "T101", "0" * 40)
         self.assertEqual(sorted(p.name for p in self.e.store.iterdir() if p.is_dir()), ["acceptance", "issued"])
         self.assertFalse(tasks.exists(), "the stale check must not create mailbox directories")
+
+
+def channel_review(e, task_sha, commit, acc_p, td: Path):
+    """A clean round-1 review of a channel-accepted commit, its disposition and its runner manifest."""
+    rec = {"schema": "review/1", "id": "RV-1", "round": 1, "previous": None, "extra_round_reason": None,
+           "target_commit": commit, "target_tree": sh(e.repo, "rev-parse", f"{commit}^{{tree}}"), "diff_base": e.base,
+           "bindings": {"task_sha256": task_sha, "result_sha256": json.loads(acc_p.read_text())["result_sha256"],
+                        "acceptance_sha256": ca.sha256(acc_p.read_bytes()), "contract_sha256": None,
+                        "approval_sha256": None, "evidence": []},
+           "author_family": "gpt", "reviewer_family": "claude", "reviewer_model": "m", "dimensions": ["implementation"],
+           "scope": {"files_inspected": ["policy/clip.py"], "commands_run": [], "not_inspected": []},
+           "intent": {"intended_change": "fix clip", "must_preserve": []},
+           "project_rules": {"path": None, "sha256": None, "considered": []}, "risk_surfaces": [],
+           "findings": [], "coverage": [], "prior_findings": [], "reproduction": None, "verdict": "approve"}
+    rv = td / "rv.md"
+    rv.write_text("```json\n" + json.dumps(rec) + "\n```\n")
+    dp = td / "dp.md"
+    dp.write_text("```json\n" + json.dumps({"schema": "disposition/1", "review_id": "RV-1",
+                                             "review_sha256": ca.sha256(rv.read_bytes()), "findings": [],
+                                             "decided_at": "2026-12-21T10:00:00+09:00"}) + "\n```\n")
+    return rv, dp, write_manifest(rv)
+
+
+class CriticalCompletion(Base):
+    """A Critical task is final only when deterministic acceptance and the review gate passed for the
+    same commit and tree; acceptance alone never makes it final (D-038)."""
+
+    def accept(self, tier):
+        s, c = self.submit_good(tier=tier)
+        with mock.patch.object(ca, "sandbox_preflight", lambda codex, scratch: None), \
+                mock.patch.object(ca, "sandbox_run", lambda codex, work, argv, timeout=900: 0):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(ca.cmd_accept(self.e.store, self.e.mailbox, self.e.repo, "T101", NO_CODEX), 0)
+        return s, c, json.loads(out.getvalue())
+
+    def final(self, c):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ca.cmd_stale(self.e.store, self.e.mailbox, self.e.repo, "T101", c)
+        return json.loads(out.getvalue())
+
+    def gate(self, s, c, *extra):
+        acc_p = self.e.store / "acceptance" / "T101.json"
+        rv, dp, mf = channel_review(self.e, s, c, acc_p, self.e.td)
+        args = ["check", "--repo", str(self.e.repo), "--change-base", self.e.base, "--target-commit", c,
+                "--round", str(rv), str(dp), str(mf), "--acceptance", str(acc_p), "--mailbox", str(self.e.mailbox),
+                *extra]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = rc.main(args)
+        return code, json.loads(out.getvalue())
+
+    def test_deterministic_acceptance_alone_is_not_final_for_a_critical_task(self):
+        s, c, printed = self.accept("critical")
+        acc = json.loads((self.e.store / "acceptance" / "T101.json").read_text())
+        self.assertEqual((acc["tier"], acc["required_gates"]), ("critical", ["deterministic", "cross-family-review"]))
+        self.assertEqual((printed["final"], printed["pending_gates"]), (False, ["cross-family-review"]))
+        f = self.final(c)
+        self.assertEqual((f["stale"], f["final"], f["pending_gates"]), (False, False, ["cross-family-review"]))
+
+    def test_the_review_gate_completes_a_critical_task_for_the_same_commit_and_tree(self):
+        s, c, _ = self.accept("critical")
+        code, d = self.gate(s, c)  # without the acceptance's own store, nothing can complete
+        self.assertEqual((code, d["completion"]), (1, None))
+        self.assertTrue(any("completes only with --store" in r for r in d["reasons"]), d["reasons"])
+        code, d = self.gate(s, c, "--store", str(self.e.store), "--subject", "T102")
+        self.assertEqual(code, 1)
+        self.assertFalse((self.e.store / "completion").exists())
+        code, d = self.gate(s, c, "--store", str(self.e.store), "--subject", "T101")
+        self.assertEqual(code, 0, d["reasons"])
+        self.assertEqual(d["completion"]["written"], True)
+        comp = json.loads((self.e.store / "completion" / "T101.json").read_text())
+        acc_raw = (self.e.store / "acceptance" / "T101.json").read_bytes()
+        self.assertEqual((comp["schema"], comp["acceptance_sha256"], comp["target_commit"], comp["required_gates"]),
+                         ("completion/1", ca.sha256(acc_raw), c, ["deterministic", "cross-family-review"]))
+        gate_rec = self.e.store / comp["review_gate"]["record"]
+        self.assertEqual(ca.sha256(gate_rec.read_bytes()), comp["review_gate"]["record_sha256"])
+        self.assertEqual(len(comp["review_gate"]["reviews"][0]["request_sha256"]), 64)
+        f = self.final(c)
+        self.assertEqual((f["final"], f["pending_gates"], f["problems"]), (True, [], []))
+        code, d = self.gate(s, c, "--store", str(self.e.store), "--subject", "T101")
+        self.assertEqual((code, d["completion"]["written"]), (0, False), "create-only")
+
+    def test_a_refused_review_gate_completes_nothing(self):
+        s, c, _ = self.accept("critical")
+        res = self.e.mailbox / "results" / "T101.md"
+        res.write_text(res.read_text() + "edited after acceptance\n")
+        code, d = self.gate(s, c, "--store", str(self.e.store), "--subject", "T101")
+        self.assertEqual((code, d["completion"]), (1, None))
+        self.assertFalse((self.e.store / "completion" / "T101.json").exists())
+
+    def test_a_completion_that_binds_something_else_is_not_final(self):
+        s, c, _ = self.accept("critical")
+        self.assertEqual(self.gate(s, c, "--store", str(self.e.store), "--subject", "T101")[0], 0)
+        p = self.e.store / "completion" / "T101.json"
+        rec = json.loads(p.read_text())
+        rec["acceptance_sha256"] = "0" * 64
+        p.write_text(json.dumps(rec))
+        f = self.final(c)
+        self.assertEqual(f["final"], False)
+        self.assertIn("does not bind this acceptance", f["problems"][0])
+
+    def test_standard_tasks_are_final_on_acceptance_as_before(self):
+        for tier in (None, "standard"):
+            with self.subTest(tier=tier):
+                self.tearDown()
+                self.setUp()
+                s, c, printed = self.accept(tier)
+                self.assertEqual((printed["final"], printed["required_gates"]), (True, ["deterministic"]))
+                self.assertEqual(self.final(c)["final"], True)
+                code, d = self.gate(s, c)  # the review gate still works without completing anything
+                self.assertEqual((code, d["completion"]), (0, None))
+
+    def test_an_acceptance_written_before_tiers_still_reads(self):
+        s, c, _ = self.accept(None)
+        p = self.e.store / "acceptance" / "T101.json"
+        rec = json.loads(p.read_text())
+        del rec["tier"], rec["required_gates"]
+        p.write_text(json.dumps(rec, indent=2) + "\n")
+        f = self.final(c)
+        self.assertEqual((f["stale"], f["final"], f["required_gates"]), (False, True, ["deterministic"]))
+        self.assertEqual(self.gate(s, c)[0], 0)
+
+    def test_an_acceptance_cannot_drop_the_gates_of_its_task_tier(self):
+        s, c, _ = self.accept("critical")
+        p = self.e.store / "acceptance" / "T101.json"
+        rec = json.loads(p.read_text())
+        rec.update(tier="standard", required_gates=["deterministic"])
+        p.write_text(json.dumps(rec, indent=2) + "\n")
+        f = self.final(c)
+        self.assertEqual((f["stale"], f["final"]), (True, False))
+        self.assertIn("gates the issued task's tier requires", f["reasons"][0])
+        del rec["tier"], rec["required_gates"]
+        p.write_text(json.dumps(rec, indent=2) + "\n")
+        self.assertEqual(self.final(c)["final"], False)
+
+    def test_an_unknown_tier_is_refused_at_issue(self):
+        p = self.e.task(tier="urgent")
+        with self.assertRaisesRegex(ca.Reject, "tier must be one of"):
+            ca.cmd_issue(self.e.store, self.e.mailbox, p)
 
 
 class WithReviewMd(Gate):

@@ -60,13 +60,15 @@ class Env:
         sh(self.repo, "commit", "-q", "--allow-empty", "-m", msg)
         return sh(self.repo, "rev-parse", "HEAD")
 
-    def task(self, tid="T101", checks=None, parent=None, research=None, allowed=("policy/",)):
+    def task(self, tid="T101", checks=None, parent=None, research=None, allowed=("policy/",), tier=None):
         rec = {"schema": "task/1", "id": tid, "parent": parent, "project": "toy", "owner": "lead",
                "worker": "codex", "checkout": str(self.repo), "base_commit": self.base,
                "goal": "fix clip", "allowed_writes": list(allowed), "exclusions": ["eval/"],
                "mandatory_checks": checks if checks is not None else
                [{"id": "unit", "argv": ["/usr/bin/python3", "-EsSB", "check.py"], "runs_in": "codex-sandbox"}],
                "research": research, "issued_at": "2026-12-14T23:00:00+09:00"}
+        if tier is not None:
+            rec["tier"] = tier
         p = self.td / f"{tid}.md"
         p.write_text("```json\n" + json.dumps(rec, indent=2) + "\n```\n")
         return p
