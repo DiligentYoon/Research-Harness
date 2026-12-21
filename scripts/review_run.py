@@ -14,11 +14,16 @@ never from what the review says about itself):
 - codex  (provider openai, family gpt): a new `codex exec` process with a read-only sandbox.
 - claude (provider anthropic, family claude): a new `claude -p` process with a session id the
   runner generates (never --resume or --continue), --restricted (no user or project settings files,
-  so no hooks from the candidate), the tools Read, Grep, Glob and Bash limited to read-only git
-  subcommands (not grep; options that write a file or start a helper denied), permission mode
-  dontAsk. No OS sandbox: writes are prevented by the tool set, not by the kernel.
-Every reviewer runs without global or system git config and without optional git locks, so git
-starts no configured helper and does not rewrite the index.
+  so no hooks from the candidate), the tools Read, Grep and Glob, and Bash limited to
+  review_git.py: an allowlist of read-only git subcommands and options, run on the workspace's own
+  repository with no global, system or caller configuration, that starts no process but git (no
+  pager, diff or text-conversion helper, filter, fsmonitor, hook, signature verifier, credential
+  helper or transport). Raw git is denied (Bash(git *)); permission mode dontAsk refuses every
+  other command except the read-only file commands Claude Code itself allows (cat, head, ...; it
+  refuses their helper-starting forms). No OS sandbox: what the reviewer can run is bounded by the
+  tool set and these rules, not by the kernel.
+The codex reviewer's commands are bounded by its OS sandbox (read-only, no network) instead. Every
+reviewer process starts without global or system git config and without optional git locks.
 --author-family names the author's family; a backend of the same family refuses the run.
 --exe is the backend's executable (default: the backend's name on PATH); --codex PATH is the
 older spelling of --backend codex --exe PATH.
@@ -45,27 +50,33 @@ starts with a ```json block holding a review/1 object, and the session log the b
 (codex: the rollout under $CODEX_HOME/sessions; claude: the transcript under
 $CLAUDE_CONFIG_DIR/projects, for the session id the runner chose) shows a new session (only that
 session, in this run's workspace, started after the launch, its last agent message the result)
-that used models of the backend's family, is anything published: first the review-run/1 manifest
+that used models of the backend's family and was prompted once, with the prompt naming the
+commit, tree, round and every input with its sha256, is anything published: first the review-run/1 manifest
 at --out.run.json, then the review at --out, each by one create-only link; --out must not exist.
 The manifest binds the target commit and tree, the backend, provider, family, workspace, session
 id, models and session log (path and sha256), the sha256 of the request, review format and
 procedure, previous review and disposition and evidence, and of the published review;
-review_check.py re-reads the session log. Every other ending (non-zero exit, timeout, a missing or
+review_check.py re-reads the session log and rebuilds that prompt from the manifest, so every
+input digest the manifest names is one the reviewer was given. Every other ending (non-zero exit, timeout, a missing or
 malformed message, an unattested session, an error of this tool, an interrupt before the link)
-publishes no review; a manifest left without its review by a run stopped between the two links is
-moved aside to --out.run.json.orphan-<random> by the next run. A reviewer still running at
+publishes no review. One run publishes to an --out at a time: the run holds an exclusive kernel
+advisory lock (flock) on --out.lock from before it checks --out until it exits, and a second run
+on the same --out is refused. The kernel releases the lock when the process ends, however it ends,
+so a stopped run never blocks a later one; a manifest such a run left without its review (stopped
+between the two links) is moved aside to --out.run.json.orphan-<random> by the next run. A reviewer still running at
 --timeout is killed (processes it started may outlive it); one whose exit is seen only after
 --timeout of elapsed time is also a timeout, though nothing was killed. The temporary directory
 is removed on the way out, best effort. Prints a JSON summary with the session id, its log and the
 usage the backend reports; exits 0 when --out was published, 2 when the run was refused before its
 temporary directory was made (options, identity, symlinks, input files, the reviewer executable,
-a same-family reviewer), 1 for every other ending. A relative --exe is resolved against the
+a same-family reviewer, another run publishing to --out), 1 for every other ending. A relative --exe is resolved against the
 caller's directory and a bare name on PATH, and must be an executable regular file (a symlink to
 one counts), before the run.
 """
 import argparse
 import contextlib
 import datetime as _dt
+import fcntl
 import json
 import os
 import re
@@ -95,11 +106,10 @@ BACKENDS = {"codex": {"provider": "openai", "family": "gpt"},
             "claude": {"provider": "anthropic", "family": "claude"}}
 MODEL_FAMILY = {"gpt": re.compile(r"(gpt|o[0-9])[a-z0-9._-]*"),
                 "claude": re.compile(r"([a-z0-9._-]*[./:])?claude-[a-z0-9._:@\[\]-]+")}
-# Read-only git subcommands the claude reviewer may run; nothing else runs (permission mode dontAsk).
-# Not grep: `git grep -O<cmd>` runs a command (the Grep tool searches instead). Options that write a file or
-# start a helper are denied; with no global or system git config (reviewer_env) no helper is configured.
-CLAUDE_GIT = ("rev-parse", "diff", "log", "show", "status", "ls-files", "ls-tree", "cat-file", "blame", "merge-base")
-CLAUDE_GIT_DENY = ("--output", "--open-files-in-pager", "--ext-diff", "--textconv", "--filters")
+# The claude reviewer has no OS sandbox: besides Read, Grep and Glob it may run review_git.py, a fixed
+# read-only git subset that starts no process but git. Raw git is denied outright; permission mode dontAsk
+# refuses every other command except the read-only ones claude code itself allows (cat, head, ...).
+REVIEW_GIT = (sys.executable, "-I", "-S", "-B", str(Path(__file__).resolve().parent / "review_git.py"))
 # Variables that tie a child process to the calling agent's session.
 SESSION_LINK = re.compile(r"CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(SESSION|CHILD|MESSAGING)[A-Z_]*")
 
@@ -296,11 +306,54 @@ def find_log(backend: str, session):
     return found[0] if len(found) == 1 else None
 
 
-def session_evidence(backend: str, data: bytes, session: str, workspace: str, review: bytes, since) -> dict:
+PROMPT_HEAD = "You are the independent reviewer of review round "
+
+
+def expected_prompt(m: dict) -> str:
+    """The prompt review_run.py gave the reviewer whose review-run/1 manifest is m: its commit, tree,
+    round, and every input it was given, by path and sha256 (the inputs directory beside the workspace)."""
+    i = m["inputs"]
+    inputs = Path(m["reviewer"]["workspace"]).parent / "inputs"
+    listed = [("request.md", i["request_sha256"]), ("review-format.md", i["review_format_sha256"]),
+              ("review-procedure.md", i["review_procedure_sha256"]),
+              *([("previous-review.md", i["previous_review_sha256"])] if i["previous_review_sha256"] else []),
+              *([("previous-disposition.md", i["previous_disposition_sha256"])] if i["previous_disposition_sha256"] else []),
+              *((e["name"], e["sha256"]) for e in i["evidence"])]
+    return prompt(m["target_commit"], m["target_tree"], m["round"], [(str(inputs / n), d) for n, d in listed])
+
+
+def user_texts(backend: str, o: dict) -> list:
+    """The user-turn texts of one session-log record (prompts, not tool results)."""
+    if backend == "codex":
+        p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+        if o.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "user" \
+                and isinstance(p.get("content"), list):
+            return [b["text"] for b in p["content"] if isinstance(b, dict) and b.get("type") == "input_text"
+                    and isinstance(b.get("text"), str)]
+        return []
+    m = o.get("message")
+    if o.get("type") != "user" or o.get("isMeta") or not isinstance(m, dict):
+        return []
+    c = m.get("content")
+    if isinstance(c, str):
+        return [c]
+    if isinstance(c, list) and c and all(isinstance(b, dict) and b.get("type") == "text" for b in c):
+        return ["".join(b.get("text", "") for b in c)]
+    return []
+
+
+def session_evidence(backend: str, data: bytes, session: str, workspace: str, review: bytes, since,
+                     prompt_text: str) -> dict:
     """What the session log shows: {"problems": [...], "models": [...], "provider": str or None}. A new
     session of this run names only this session, ran in this run's workspace, started at or after
-    `since`, and its last agent message is the review."""
+    `since`, was prompted once as a reviewer, with exactly prompt_text (which names every input and its
+    sha256), and its last agent message is the review."""
     problems, models, last, provider, started = [], set(), None, None, None
+    prompts = [t for o in jsonl(data) for t in user_texts(backend, o) if t.startswith(PROMPT_HEAD)]
+    if len(prompts) != 1:
+        problems.append(f"the session holds {len(prompts)} reviewer prompts, not one")
+    elif prompts[0].rstrip("\n") != prompt_text.rstrip("\n"):
+        problems.append("the session was not given the inputs the manifest names")
     if backend == "codex":
         metas = []
         for o in jsonl(data):
@@ -366,14 +419,14 @@ def session_of(events: bytes):
     return None
 
 
-def observe_log(obs: dict, backend: str, ws: Path, launched_at) -> dict:
+def observe_log(obs: dict, backend: str, ws: Path, launched_at, text: str) -> dict:
     log = find_log(backend, obs["session_id"])
     if log is None:
         obs["problems"].append(f"no single {LOG_KIND[backend]} for the session")
         return obs
     data = read(log, LOG_KIND[backend])
     obs["session_log"] = {"kind": LOG_KIND[backend], "path": str(log), "sha256": ca.sha256(data)}
-    ev = session_evidence(backend, data, obs["session_id"], str(ws), obs["message"] or b"", launched_at)
+    ev = session_evidence(backend, data, obs["session_id"], str(ws), obs["message"] or b"", launched_at, text)
     obs["problems"] += ev["problems"]
     obs["models"] = ev["models"]
     obs["model_provider"] = obs["model_provider"] or ev["provider"]
@@ -382,23 +435,27 @@ def observe_log(obs: dict, backend: str, ws: Path, launched_at) -> dict:
     return obs
 
 
-def codex_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint):
+def codex_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint, text):
     obs = {"session_id": session_of(events), "message": read(result, "the reviewer's final message")
            if result.exists() else None, "models": [], "model_provider": None, "session_log": None, "problems": [],
            "usage": ur.build("codex-rollout", None, None, None, "no rollout found for the session")}
-    return observe_log(obs, "codex", ws, launched_at)
+    return observe_log(obs, "codex", ws, launched_at, text)
 
 
 def claude_command(exe, ws, inputs, result, text, session, model):
+    git = " ".join(REVIEW_GIT)
     return [exe, "-p", "--output-format", "json", "--session-id", session,
-            "--restricted", "--tools", "Read,Grep,Glob,Bash",
-            "--allowedTools", *(f"Bash(git {c} *)" for c in CLAUDE_GIT),
-            "--disallowedTools", *(f"Bash(*{o}*)" for o in CLAUDE_GIT_DENY), "--permission-mode", "dontAsk",
-            "--strict-mcp-config", "--disable-slash-commands", "--add-dir", str(inputs),
-            *(["--model", model] if model else [])], text.encode("utf-8")  # the prompt goes in on stdin
+            "--restricted", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", f"Bash({git} *)",
+            "--disallowedTools", "Bash(git *)", "Bash(git)",  # raw git, even the forms claude itself deems read-only
+            "--permission-mode", "dontAsk", "--strict-mcp-config", "--disable-slash-commands",
+            "--append-system-prompt", f"Bash runs only `{git} SUBCOMMAND ...` from the working directory: a "
+            "read-only git subset (status, rev-parse, log, show, diff, ls-files, ls-tree, cat-file, blame, "
+            "merge-base, rev-list with common read-only options); plain git and other commands are refused. "
+            "Use Read, Grep and Glob for files.",
+            "--add-dir", str(inputs), *(["--model", model] if model else [])], text.encode("utf-8")  # prompt on stdin
 
 
-def claude_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint):
+def claude_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint, text):
     obs = {"session_id": None, "message": None, "models": [], "model_provider": None, "session_log": None,
            "problems": [], "usage": ur.build("claude-print-json", events, None, None, None)}
     try:
@@ -418,7 +475,7 @@ def claude_observe(events: bytes, result: Path, ws: Path, launched_at, session_h
     if obs["session_id"] != session_hint:
         obs["problems"].append("the claude session is not the new session the runner chose")
         return obs
-    return observe_log(obs, "claude", ws, launched_at)
+    return observe_log(obs, "claude", ws, launched_at, text)
 
 
 COMMANDS = {"codex": (codex_command, codex_observe), "claude": (claude_command, claude_observe)}
@@ -461,7 +518,51 @@ def manifest(ns, backend, exe, files, obs, ws: Path, review: bytes, code, starte
             "review_sha256": ca.sha256(review), "exit_code": code, "started_at": started, "finished_at": ca.now()}
 
 
+def hold(out: Path):
+    """An exclusive kernel advisory lock (flock) on <out>.lock: one publisher per --out at a time. The
+    kernel drops it when the process exits however it ends, so a stopped run never blocks a later one;
+    the file is removed while still held, and a lock on a file that is no longer <out>.lock is retried."""
+    path = out.with_name(out.name + ".lock")
+    while True:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise Refused(f"another review_run.py is publishing to {out}") from None
+        try:
+            st = os.stat(path, follow_symlinks=False)
+            current = (st.st_dev, st.st_ino) == (os.fstat(fd).st_dev, os.fstat(fd).st_ino)
+        except FileNotFoundError:
+            current = False
+        if current:
+            return fd, path
+        os.close(fd)
+
+
+def let_go(lock) -> None:
+    fd, path = lock
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+    os.close(fd)
+
+
 def run(ns) -> int:
+    out = Path(os.path.abspath(ns.out))
+    try:
+        ca.real_dir(out.parent, "--out directory")
+        lock = hold(out)
+    except (Refused, OSError) as e:
+        print(json.dumps({"refused": str(e)}), file=sys.stderr)
+        return 2
+    try:
+        return run_held(ns)
+    finally:
+        let_go(lock)
+
+
+def run_held(ns) -> int:
+    """run() while holding the --out lock: nothing else publishes to --out or its manifest meanwhile."""
     started = ca.now()
     repo, out = Path(os.path.abspath(ns.repo)), Path(os.path.abspath(ns.out))
     man = manifest_path(out)
@@ -495,7 +596,7 @@ def run(ns) -> int:
         for n, pair in enumerate(ns.evidence or [], 1):
             files.update(given(f"evidence-{n}-{Path(pair[0]).name}", pair, f"--evidence {n}"))
         exe = resolve_exe(ns.exe or backend)
-        orphan = set_aside(man) if os.path.lexists(man) else None  # an interrupted run's, never published with a review
+        orphan = set_aside(man) if os.path.lexists(man) else None  # a stopped run's: no publisher holds the lock
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
     except (Refused, OSError) as e:
         print(json.dumps({"refused": str(e)}), file=sys.stderr)
@@ -516,7 +617,8 @@ def run(ns) -> int:
         inputs.chmod(0o500)
         listed = [(str(inputs / name), ca.sha256(data)) for name, data in files.items()]
         session = str(uuid.uuid4())  # the claude backend's new session; codex reports its own
-        cmd, stdin = command(exe, ws, inputs, result, prompt(ns.commit, ns.tree, ns.round, listed), session, ns.model)
+        text = prompt(ns.commit, ns.tree, ns.round, listed)
+        cmd, stdin = command(exe, ws, inputs, result, text, session, ns.model)
         launched_at = _dt.datetime.now(_dt.timezone.utc)
         launched = time.monotonic()
         with open(events, "xb") as ev:
@@ -528,7 +630,7 @@ def run(ns) -> int:
                 error = "timeout"
         if error is None and time.monotonic() - launched > ns.timeout:
             error = "timeout"  # its exit was seen only after the deadline; nothing was killed
-        obs = observe(events.read_bytes(), result, ws, launched_at, session)
+        obs = observe(events.read_bytes(), result, ws, launched_at, session, text)
         usage = obs["usage"]
         bad = [m for m in obs["models"] if not model_family_ok(BACKENDS[backend]["family"], m)]
         if not obs["models"]:

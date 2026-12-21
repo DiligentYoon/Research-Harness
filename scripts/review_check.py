@@ -312,8 +312,9 @@ def read_round(review_p: Path, disp_p: Path, run_p=None):
 def check_session(run: dict, review: bytes) -> None:
     """Re-read the session log the backend's CLI wrote (outside any worker's reach: under the backend's
     own log home) and require it to show what the manifest claims: the same bytes, this session only,
-    run in the recorded workspace, started after the runner started, the review as its last message,
-    and the manifest's models. A manifest alone is not evidence of a review session."""
+    run in the recorded workspace, started after the runner started, prompted once with exactly the
+    prompt the runner builds from the manifest (commit, tree, round, and every input with its sha256),
+    the review as its last message, and the manifest's models. A manifest alone is not evidence."""
     rv, n = run["reviewer"], run["round"]
     home = os.path.abspath(rr.log_home(rv["backend"]))
     path = os.path.abspath(rv["session_log"]["path"])
@@ -328,7 +329,8 @@ def check_session(run: dict, review: bytes) -> None:
     since = rr.stamp(run["started_at"])
     if since is None:
         raise Reject(f"round {n}: review-run started_at must be ISO-8601 with an offset")
-    ev = rr.session_evidence(rv["backend"], data, rv["session_id"], rv["workspace"], review, since)
+    ev = rr.session_evidence(rv["backend"], data, rv["session_id"], rv["workspace"], review, since,
+                             rr.expected_prompt(run))
     if ev["problems"]:
         raise Reject(f"round {n}: the session log does not attest this review: " + "; ".join(ev["problems"]))
     if ev["models"] != sorted(rv["models"]):

@@ -54,6 +54,10 @@ review = open(os.environ["FAKE_REVIEW"]).read() if os.environ.get("FAKE_REVIEW")
 msg = None
 if mode == "sleep":
     time.sleep(60)
+if mode == "hold":  # keep publishing to --out open until the test releases it
+    deadline = time.monotonic() + 30
+    while not os.path.exists(os.environ["FAKE_RELEASE"]) and time.monotonic() < deadline:
+        time.sleep(0.02)
 if mode not in ("sleep", "missing", "malformed", "badutf8"):
     open(out, "w").write(review)
     msg = review
@@ -68,7 +72,12 @@ if mode != "norollout":
     meta = {"timestamp": stamp, "type": "session_meta", "payload": {"id": session, "timestamp": stamp,
             "cwd": "/elsewhere" if mode == "elsewhere" else os.getcwd(), "originator": "codex_exec",
             "model_provider": "openai"}}
-    recs = [meta, {"timestamp": stamp, "type": "turn_context", "payload": {"model": model}},
+    user = lambda text: {"timestamp": stamp, "type": "response_item", "payload": {"type": "message", "role": "user",
+                         "content": [{"type": "input_text", "text": text}]}}
+    given = {"otherprompt": a[-1].replace("sha256 ", "sha256 0", 1)[:-1], "twoprompts": a[-1]}.get(mode)
+    recs = [meta, user("# AGENTS.md instructions for " + os.getcwd()), user(given if mode == "otherprompt" else a[-1]),
+            *([user(given)] if mode == "twoprompts" else []),
+            {"timestamp": stamp, "type": "turn_context", "payload": {"model": model}},
             {"timestamp": stamp, "type": "token_usage_record", "payload": {"response_id": "resp_1", "model": model,
              "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 3, "total_tokens": 13}}},
             {"timestamp": stamp, "type": "event_msg", "payload": {"type": "task_complete",
@@ -570,6 +579,73 @@ class Provenance(RunnerBase):
             self.assertEqual(call["git"], {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
                                            "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"})
 
+    def test_the_session_must_have_been_given_exactly_the_bound_inputs(self):
+        """CL2 F1: the runner publishes only when the session log holds the one prompt it gave."""
+        for mode, why in (("otherprompt", "not given the inputs the manifest names"),
+                          ("twoprompts", "2 reviewer prompts, not one")):
+            with self.subTest(mode):
+                os.environ["FAKE_MODE"] = mode
+                self.assertNotPublished(self.run_rr(), why)
+        os.environ["FAKE_MODE"] = "ok"
+        self.assertEqual(self.run_rr()[0], 0)
+
+    def start_holding(self):
+        """A runner in another process that holds --out until FAKE_RELEASE exists."""
+        release = self.td / "release"
+        env = dict(os.environ, FAKE_MODE="hold", FAKE_RELEASE=str(release), TMPDIR=str(self.work))
+        argv = [sys.executable, "-I", "-S", "-B", str(ROOT / "scripts" / "review_run.py"), "run", "--repo", str(self.repo),
+                "--commit", self.commit, "--tree", self.tree, "--request", str(self.req),
+                "--out", str(self.store / "r1.review.md"), "--author-family", "claude", "--codex", str(self.codex)]
+        proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait(), proc.stdout.close(), proc.stderr.close()))
+        deadline = time.monotonic() + 30
+        while not self.calls() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(len(self.calls()), 1, "the first run's reviewer started")
+        return proc, release
+
+    def test_one_publisher_per_out(self):
+        """CL2 F3: a second run on the same --out is refused while the first may still publish; the
+        first publishes a review and the manifest of that same run."""
+        proc, release = self.start_holding()
+        code, summary, err = self.run_rr()
+        self.assertEqual((code, summary), (2, None))
+        self.assertIn("another review_run.py is publishing to", err)
+        self.assertEqual(len(self.calls()), 1, "the second run started no reviewer")
+        self.assertEqual(self.run_rr(out="other.review.md")[0], 0, "another --out is independent")
+        release.write_text("")
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)
+        summary = json.loads(out)
+        self.assertEqual(self.manifest()["review_sha256"], ca.sha256((self.store / "r1.review.md").read_bytes()))
+        self.assertEqual(self.manifest()["reviewer"]["session_id"], summary["session_id"], "review and manifest of one run")
+        self.assertEqual(summary["orphan_manifest_set_aside"], None)
+        self.assertEqual(sorted(p.name for p in self.store.iterdir() if p.name.startswith("r1.")),
+                         ["r1.review.md", "r1.review.md.run.json"], "no lock file or orphan is left")
+
+    def test_a_publisher_in_progress_keeps_its_manifest(self):
+        """CL2 F3: a manifest beside a held lock belongs to a run still publishing; no other run moves it."""
+        lock = rr.hold(self.store / "r1.review.md")
+        (self.store / "r1.review.md.run.json").write_text("{}")  # between that run's two links
+        try:
+            code, _, err = self.run_rr()
+        finally:
+            rr.let_go(lock)
+        self.assertEqual(code, 2)
+        self.assertIn("another review_run.py is publishing to", err)
+        self.assertEqual((self.store / "r1.review.md.run.json").read_text(), "{}")
+        self.assertEqual([p.name for p in self.store.iterdir() if ".orphan-" in p.name], [])
+
+    def test_a_killed_publisher_never_blocks_a_rerun(self):
+        """CL2 F3: the kernel releases the lock of a process that died; its lock file does not block."""
+        proc, _ = self.start_holding()
+        proc.kill()
+        proc.wait(timeout=30)
+        self.assertTrue((self.store / "r1.review.md.lock").exists(), "a killed run leaves its lock file")
+        code, _, err = self.run_rr()
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.store / "r1.review.md.lock").exists())
+
     def test_session_linking_variables_never_reach_the_reviewer(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "lead-session",
                                           "CLAUDE_CODE_MESSAGING_SOCKET": "/x", "CLAUDE_CODE_USE_BEDROCK": "0"}):
@@ -598,11 +674,9 @@ class ClaudeBackend(RunnerBase):
         self.assertEqual(a[a.index("--permission-mode") + 1], "dontAsk")
         self.assertEqual(a[a.index("--tools") + 1], "Read,Grep,Glob,Bash")
         allowed = a[a.index("--allowedTools") + 1:a.index("--disallowedTools")]
-        self.assertTrue(allowed and all(x.startswith("Bash(git ") for x in allowed), allowed)
-        self.assertNotIn("Bash(git grep *)", allowed, "git grep -O runs a command (CL1 F3)")
+        self.assertEqual(allowed, [f"Bash({' '.join(rr.REVIEW_GIT)} *)"], "only the reviewer's git subset (CL2 F2)")
         denied = a[a.index("--disallowedTools") + 1:a.index("--permission-mode")]
-        for opt in ("--output", "--open-files-in-pager", "--ext-diff", "--textconv"):
-            self.assertIn(f"Bash(*{opt}*)", denied)
+        self.assertEqual(denied, ["Bash(git *)", "Bash(git)"], "raw git is denied outright, not option by option")
         self.assertNotIn("Edit", " ".join(a))
         self.assertIn(f"commit {self.commit} (tree {self.tree})", call["prompt"], "the prompt goes in on stdin")
         self.assertNotIn(call["prompt"], a)
@@ -710,7 +784,9 @@ class Docs(unittest.TestCase):
         doc = " ".join(rr.__doc__.split())
         for phrase in ("codex (provider openai, family gpt)", "claude (provider anthropic, family claude)",
                        "never --resume or --continue", "review-run/1 manifest at --out.run.json",
-                       "review_check.py re-reads the session log", "a same-family reviewer"):
+                       "review_check.py re-reads the session log", "a same-family reviewer",
+                       "review_git.py", "kernel advisory lock (flock) on --out.lock",
+                       "rebuilds that prompt from the manifest"):
             self.assertIn(phrase, doc)
 
     def test_the_procedure_names_the_runner_and_its_limits(self):

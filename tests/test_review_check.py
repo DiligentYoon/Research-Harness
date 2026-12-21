@@ -44,16 +44,19 @@ def log_homes(case, td: Path):
     case.addCleanup(env.stop)
 
 
-def session_log(backend, session, workspace, text, model, started="2026-12-21T01:00:01.000Z") -> Path:
-    """The session log the backend's CLI would have written, under its log home."""
+def session_log(backend, session, workspace, text, model, given, started="2026-12-21T01:00:01.000Z") -> Path:
+    """The session log the backend's CLI would have written, under its log home, for a reviewer
+    prompted with `given`."""
     if backend == "codex":
         recs = [{"timestamp": started, "type": "session_meta",
                  "payload": {"id": session, "timestamp": started, "cwd": workspace, "model_provider": "openai"}},
+                {"timestamp": started, "type": "response_item", "payload": {"type": "message", "role": "user",
+                 "content": [{"type": "input_text", "text": given}]}},
                 {"timestamp": started, "type": "turn_context", "payload": {"model": model}},
                 {"timestamp": started, "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": text}}]
         p = rr.log_home("codex") / "2026" / "12" / "21" / f"rollout-2026-12-21T01-00-01-{session}.jsonl"
     else:
-        recs = [{"type": "user", "sessionId": session, "cwd": workspace, "timestamp": started, "message": {"content": "p"}},
+        recs = [{"type": "user", "sessionId": session, "cwd": workspace, "timestamp": started, "message": {"content": given}},
                 {"type": "assistant", "sessionId": session, "cwd": workspace, "timestamp": started,
                  "message": {"model": model, "content": [{"type": "text", "text": text}]}}]
         p = rr.log_home("claude") / "-tmp-review-run-test-workspace" / f"{session}.jsonl"
@@ -62,7 +65,14 @@ def session_log(backend, session, workspace, text, model, started="2026-12-21T01
     return p
 
 
-def write_manifest(review_p: Path, edit=None, tamper=None, log_text=None) -> Path:
+def prompt_of(m: dict) -> str:
+    try:
+        return rr.expected_prompt(m)
+    except (KeyError, TypeError, AttributeError):
+        return "a manifest the runner could not have written"
+
+
+def write_manifest(review_p: Path, edit=None, tamper=None, log_text=None, given=None) -> Path:
     """The review-run/1 manifest review_run.py would have published beside this review (D-038), and the
     session log behind it: the backend follows the review's reviewer_family, the previous digests its
     `previous` field. edit changes the manifest before the log is written, tamper after."""
@@ -88,7 +98,7 @@ def write_manifest(review_p: Path, edit=None, tamper=None, log_text=None) -> Pat
     r = m["reviewer"]
     b = r["backend"] if r["backend"] in rr.BACKENDS else "codex"
     log = session_log(b, r["session_id"], r["workspace"], review_p.read_text() if log_text is None else log_text,
-                      r["models"][0] if r["models"] else MODEL[b])
+                      r["models"][0] if r["models"] else MODEL[b], prompt_of(m) if given is None else given(m))
     r["session_log"] = {"kind": rr.LOG_KIND[b], "path": str(log), "sha256": ca.sha256(log.read_bytes())}
     if tamper is not None:
         tamper(m)
@@ -636,11 +646,42 @@ class RunManifest(Gate):
         self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=lambda m: m["reviewer"]["session_log"].update(
             kind="claude-transcript")))]), "a codex session log is a codex-rollout")
 
+    def test_the_reviewer_must_have_been_given_the_inputs_the_manifest_names(self):
+        """CL2 F1: every input digest in the manifest is checked against the prompt in the session log."""
+        rv, dp = self.round1()
+        self.assertPass(self.gate([(rv, dp, write_manifest(rv))]))
+        for name, change in (
+                ("request", lambda m: m["inputs"].update(request_sha256="9" * 64)),
+                ("format", lambda m: m["inputs"].update(review_format_sha256="9" * 64)),
+                ("procedure", lambda m: m["inputs"].update(review_procedure_sha256="9" * 64)),
+                ("evidence added", lambda m: m["inputs"]["evidence"].append({"name": "evidence-1-x", "sha256": "9" * 64})),
+                ("workspace", lambda m: m["reviewer"].update(workspace="/tmp/review-run-elsewhere/workspace"))):
+            with self.subTest(name):
+                reason = "not given the inputs the manifest names" if name != "workspace" else "fresh workspace"
+                self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=change))]), reason)
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, given=lambda m: "Review this."))]),
+                           "the session holds 0 reviewer prompts, not one")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, given=lambda m: prompt_of(m) + "\n" + prompt_of(m)))]),
+                           "not given the inputs the manifest names")
+
+    def test_delta_inputs_are_checked_against_the_session_too(self):
+        r1 = self.round1()
+        m1 = write_manifest(r1[0])
+        r2 = self.delta(r1, target=self.r.fix)
+        self.assertPass(self.gate([(*r1, m1), (*r2, write_manifest(r2[0]))], target=self.r.fix))
+        stale = lambda m: m["inputs"].update(previous_disposition_sha256="9" * 64)  # noqa: E731
+        given = write_manifest(r2[0], edit=stale, tamper=lambda m: m["inputs"].update(
+            previous_disposition_sha256=ca.sha256(Path(r1[1]).read_bytes())))
+        self.assertRefused(self.gate([(*r1, m1), (*r2, given)], target=self.r.fix),
+                           "not given the inputs the manifest names")
+
     def test_a_claude_session_log_is_checked_the_same_way(self):
         rv, dp = self.round1(author="gpt", reviewer="claude")
         self.assertPass(self.gate([(rv, dp, write_manifest(rv))]))
         self.assertRefused(self.gate([(rv, dp, write_manifest(rv, log_text="something else"))]),
                            "the result is not the session's last agent message")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=lambda m: m["inputs"].update(
+            review_procedure_sha256="9" * 64)))]), "not given the inputs the manifest names")
 
     def test_cli_needs_the_manifest_as_the_third_file(self):
         rv, dp = self.round1()
