@@ -13,10 +13,12 @@ Backends (one interface, review-run/1 + review/1; the reviewer's family comes fr
 never from what the review says about itself):
 - codex  (provider openai, family gpt): a new `codex exec` process with a read-only sandbox.
 - claude (provider anthropic, family claude): a new `claude -p` process with a session id the
-  runner generates, --no-session-persistence (it cannot be resumed), --restricted (no user or
-  project settings files, so no hooks from the candidate), the tools Read, Grep, Glob and Bash
-  limited to read-only git subcommands, permission mode dontAsk. No OS sandbox: writes are
-  prevented by the tool set, not by the kernel.
+  runner generates (never --resume or --continue), --restricted (no user or project settings files,
+  so no hooks from the candidate), the tools Read, Grep, Glob and Bash limited to read-only git
+  subcommands (not grep; options that write a file or start a helper denied), permission mode
+  dontAsk. No OS sandbox: writes are prevented by the tool set, not by the kernel.
+Every reviewer runs without global or system git config and without optional git locks, so git
+starts no configured helper and does not rewrite the index.
 --author-family names the author's family; a backend of the same family refuses the run.
 --exe is the backend's executable (default: the backend's name on PATH); --codex PATH is the
 older spelling of --backend codex --exe PATH.
@@ -39,17 +41,19 @@ Tracked symlinks are judged from the candidate tree alone: a target that is abso
 resolves (through other tracked links) outside the workspace root, refuses the run.
 
 Only when the reviewer exits 0 within --timeout (elapsed time), its final message is UTF-8 and
-starts with a ```json block holding a review/1 object, and the backend's own session record shows
-a new session (codex: the rollout's session_meta names the session, the workspace and a start
-after the launch, and its last agent message is the result; claude: the printed result names the
-session id the runner chose and reports success) that used models of the backend's family, is
-anything published: first the review-run/1 manifest at --out.run.json, then the review at --out,
-each by one create-only link; neither may exist. The manifest binds the target commit and tree,
-the backend, provider, family, session id and models observed, the sha256 of the request, review
-format and procedure, previous review and disposition and evidence, and of the published review.
-Every other ending (non-zero exit, timeout, a missing or malformed message, an unattested session,
-an error of this tool, an interrupt before the link) publishes no review; a manifest left without
-its review is an interrupted run and is removed before a rerun. A reviewer still running at
+starts with a ```json block holding a review/1 object, and the session log the backend's CLI wrote
+(codex: the rollout under $CODEX_HOME/sessions; claude: the transcript under
+$CLAUDE_CONFIG_DIR/projects, for the session id the runner chose) shows a new session (only that
+session, in this run's workspace, started after the launch, its last agent message the result)
+that used models of the backend's family, is anything published: first the review-run/1 manifest
+at --out.run.json, then the review at --out, each by one create-only link; --out must not exist.
+The manifest binds the target commit and tree, the backend, provider, family, workspace, session
+id, models and session log (path and sha256), the sha256 of the request, review format and
+procedure, previous review and disposition and evidence, and of the published review;
+review_check.py re-reads the session log. Every other ending (non-zero exit, timeout, a missing or
+malformed message, an unattested session, an error of this tool, an interrupt before the link)
+publishes no review; a manifest left without its review by a run stopped between the two links is
+moved aside to --out.run.json.orphan-<random> by the next run. A reviewer still running at
 --timeout is killed (processes it started may outlive it); one whose exit is seen only after
 --timeout of elapsed time is also a timeout, though nothing was killed. The temporary directory
 is removed on the way out, best effort. Prints a JSON summary with the session id, its log and the
@@ -92,8 +96,10 @@ BACKENDS = {"codex": {"provider": "openai", "family": "gpt"},
 MODEL_FAMILY = {"gpt": re.compile(r"(gpt|o[0-9])[a-z0-9._-]*"),
                 "claude": re.compile(r"([a-z0-9._-]*[./:])?claude-[a-z0-9._:@\[\]-]+")}
 # Read-only git subcommands the claude reviewer may run; nothing else runs (permission mode dontAsk).
-CLAUDE_GIT = ("rev-parse", "diff", "log", "show", "status", "ls-files", "ls-tree", "cat-file", "blame", "grep",
-              "merge-base")
+# Not grep: `git grep -O<cmd>` runs a command (the Grep tool searches instead). Options that write a file or
+# start a helper are denied; with no global or system git config (reviewer_env) no helper is configured.
+CLAUDE_GIT = ("rev-parse", "diff", "log", "show", "status", "ls-files", "ls-tree", "cat-file", "blame", "merge-base")
+CLAUDE_GIT_DENY = ("--output", "--open-files-in-pager", "--ext-diff", "--textconv", "--filters")
 # Variables that tie a child process to the calling agent's session.
 SESSION_LINK = re.compile(r"CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(SESSION|CHILD|MESSAGING)[A-Z_]*")
 
@@ -227,8 +233,27 @@ def publish(data: bytes, out: Path) -> None:
             os.unlink(tmp)
 
 
+def set_aside(man: Path) -> str:
+    """Move a manifest left without its review (a run stopped between the two links) to a new name; never
+    overwrite or delete it."""
+    while True:
+        aside = man.with_name(f"{man.name}.orphan-{os.urandom(4).hex()}")
+        try:
+            os.link(man, aside)
+            break
+        except FileExistsError:
+            continue
+    os.unlink(man)
+    return str(aside)
+
+
 def reviewer_env() -> dict:
-    return {k: v for k, v in os.environ.items() if not SESSION_LINK.fullmatch(k)}
+    """The caller's environment without session links, and with git neutralized: no global or system
+    config (so no aliases, pagers, diff drivers or text-conversion helpers) and no optional index writes."""
+    env = {k: v for k, v in os.environ.items() if not SESSION_LINK.fullmatch(k) and not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat",
+               GIT_TERMINAL_PROMPT="0")
+    return env
 
 
 def jsonl(data: bytes):
@@ -249,6 +274,82 @@ def stamp(s):
     return t if t is not None and t.tzinfo is not None else None
 
 
+# ---------------------------------------------------------------- session evidence
+# Each backend's CLI writes its own session log outside the reviewer's workspace: codex a rollout under
+# $CODEX_HOME/sessions, claude a transcript under $CLAUDE_CONFIG_DIR/projects. The runner judges a
+# session by it before publishing, and review_check.py judges it again from the same file.
+LOG_KIND = {"codex": "codex-rollout", "claude": "claude-transcript"}
+WORKSPACE = re.compile(r"/.+/review-run-[^/]+/workspace")
+
+
+def log_home(backend: str) -> Path:
+    if backend == "codex":
+        return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
+def find_log(backend: str, session):
+    if not session or not SESSION.fullmatch(session):
+        return None
+    pattern = f"*/*/*/rollout-*{session}.jsonl" if backend == "codex" else f"*/{session}.jsonl"
+    found = sorted(log_home(backend).glob(pattern))
+    return found[0] if len(found) == 1 else None
+
+
+def session_evidence(backend: str, data: bytes, session: str, workspace: str, review: bytes, since) -> dict:
+    """What the session log shows: {"problems": [...], "models": [...], "provider": str or None}. A new
+    session of this run names only this session, ran in this run's workspace, started at or after
+    `since`, and its last agent message is the review."""
+    problems, models, last, provider, started = [], set(), None, None, None
+    if backend == "codex":
+        metas = []
+        for o in jsonl(data):
+            p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+            if o.get("type") == "session_meta":
+                metas.append(p)
+            elif o.get("type") in ("turn_context", "token_usage_record") and isinstance(p.get("model"), str):
+                models.add(p["model"])
+            elif o.get("type") == "event_msg" and p.get("type") == "task_complete":
+                last = p.get("last_agent_message")
+        if len(metas) != 1:
+            problems.append(f"the rollout holds {len(metas)} session_meta records, not one")
+        else:
+            m = metas[0]
+            provider = m.get("model_provider") if isinstance(m.get("model_provider"), str) else None
+            started = stamp(m.get("timestamp"))
+            if m.get("id") != session:
+                problems.append("the rollout's session_meta names another session")
+            if m.get("cwd") != workspace:
+                problems.append("the session did not start in the fresh workspace")
+    else:
+        ids, cwds, texts = set(), set(), []
+        for o in jsonl(data):
+            if "sessionId" in o:
+                ids.add(o["sessionId"])
+            if "cwd" in o:
+                cwds.add(o["cwd"])
+            t = stamp(o.get("timestamp"))
+            if t is not None and (started is None or t < started):
+                started = t
+            m = o.get("message")
+            if o.get("type") == "assistant" and isinstance(m, dict):
+                if isinstance(m.get("model"), str) and m["model"] != "<synthetic>":
+                    models.add(m["model"])
+                if isinstance(m.get("content"), list):
+                    texts += [b["text"] for b in m["content"]
+                              if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+        last = texts[-1] if texts else None
+        if ids != {session}:
+            problems.append("the transcript holds records of another session")
+        if cwds != {workspace}:
+            problems.append("the session did not run in the fresh workspace")
+    if started is None or (since is not None and started < since - _dt.timedelta(seconds=1)):
+        problems.append("the session started before this run (not a new session)")
+    if not isinstance(last, str) or last.encode("utf-8").rstrip(b"\n") != review.rstrip(b"\n"):
+        problems.append("the result is not the session's last agent message")
+    return {"problems": problems, "models": sorted(models), "provider": provider}
+
+
 # ---------------------------------------------------------------- backends
 # command(exe, ws, inputs, result, prompt, session, model) -> (argv, stdin bytes or None)
 # observe(events bytes, result path, ws, launched_at, session) -> observation dict (see run())
@@ -265,85 +366,59 @@ def session_of(events: bytes):
     return None
 
 
-def rollout_of(session):
-    if not session or not SESSION.fullmatch(session):
-        return None
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    found = sorted(home.glob(f"sessions/*/*/*/rollout-*{session}.jsonl"))
-    return found[-1] if found else None
-
-
-def codex_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint):
-    session = session_of(events)
-    message = read(result, "the reviewer's final message") if result.exists() else None
-    obs = {"session_id": session, "message": message, "models": [], "model_provider": None,
-           "session_log": {"kind": "codex-rollout", "path": None, "sha256": None}, "problems": []}
-    rollout = rollout_of(session)
-    if rollout is None:
-        obs["problems"].append("no codex rollout for the session")
-        obs["usage"] = ur.build("codex-rollout", None, None, None, "no rollout found for the session")
+def observe_log(obs: dict, backend: str, ws: Path, launched_at) -> dict:
+    log = find_log(backend, obs["session_id"])
+    if log is None:
+        obs["problems"].append(f"no single {LOG_KIND[backend]} for the session")
         return obs
-    data = read(rollout, "rollout")
-    obs["session_log"].update(path=str(rollout), sha256=ca.sha256(data))
-    obs["usage"] = ur.build("codex-rollout", data, None, None, None)
-    metas, models, last, provider = [], set(), None, None
-    for o in jsonl(data):
-        p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
-        if o.get("type") == "session_meta":
-            metas.append(p)
-        elif o.get("type") in ("turn_context", "token_usage_record") and isinstance(p.get("model"), str):
-            models.add(p["model"])
-        elif o.get("type") == "event_msg" and p.get("type") == "task_complete":
-            last = p.get("last_agent_message")
-    if len(metas) != 1:
-        obs["problems"].append(f"the rollout holds {len(metas)} session_meta records, not one")
-    else:
-        m = metas[0]
-        provider = m.get("model_provider") if isinstance(m.get("model_provider"), str) else None
-        started = stamp(m.get("timestamp"))
-        if m.get("id") != session:
-            obs["problems"].append("the rollout's session_meta names another session")
-        if m.get("cwd") != str(ws):
-            obs["problems"].append("the session did not start in the fresh workspace")
-        if started is None or started < launched_at - _dt.timedelta(seconds=1):
-            obs["problems"].append("the session started before this run (not a new session)")
-    if message is not None and (not isinstance(last, str) or last.encode("utf-8").rstrip(b"\n") != message.rstrip(b"\n")):
-        obs["problems"].append("the result is not the session's last agent message")
-    obs.update(models=sorted(models), model_provider=provider)
+    data = read(log, LOG_KIND[backend])
+    obs["session_log"] = {"kind": LOG_KIND[backend], "path": str(log), "sha256": ca.sha256(data)}
+    ev = session_evidence(backend, data, obs["session_id"], str(ws), obs["message"] or b"", launched_at)
+    obs["problems"] += ev["problems"]
+    obs["models"] = ev["models"]
+    obs["model_provider"] = obs["model_provider"] or ev["provider"]
+    if backend == "codex":
+        obs["usage"] = ur.build("codex-rollout", data, None, None, None)
     return obs
 
 
+def codex_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint):
+    obs = {"session_id": session_of(events), "message": read(result, "the reviewer's final message")
+           if result.exists() else None, "models": [], "model_provider": None, "session_log": None, "problems": [],
+           "usage": ur.build("codex-rollout", None, None, None, "no rollout found for the session")}
+    return observe_log(obs, "codex", ws, launched_at)
+
+
 def claude_command(exe, ws, inputs, result, text, session, model):
-    return [exe, "-p", "--output-format", "json", "--session-id", session, "--no-session-persistence",
+    return [exe, "-p", "--output-format", "json", "--session-id", session,
             "--restricted", "--tools", "Read,Grep,Glob,Bash",
             "--allowedTools", *(f"Bash(git {c} *)" for c in CLAUDE_GIT),
-            "--disallowedTools", "Bash(*--output*)", "--permission-mode", "dontAsk",
+            "--disallowedTools", *(f"Bash(*{o}*)" for o in CLAUDE_GIT_DENY), "--permission-mode", "dontAsk",
             "--strict-mcp-config", "--disable-slash-commands", "--add-dir", str(inputs),
             *(["--model", model] if model else [])], text.encode("utf-8")  # the prompt goes in on stdin
 
 
 def claude_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint):
-    obs = {"session_id": None, "message": None, "models": [], "model_provider": None,
-           "session_log": {"kind": "claude-print-json", "path": None, "sha256": ca.sha256(events)}, "problems": [],
-           "usage": ur.build("claude-print-json", events, None, None, None)}
+    obs = {"session_id": None, "message": None, "models": [], "model_provider": None, "session_log": None,
+           "problems": [], "usage": ur.build("claude-print-json", events, None, None, None)}
     try:
         o = ca.strict_json(events.decode("utf-8"))
     except (Refused, UnicodeDecodeError):
-        obs["problems"].append("the claude output is not one JSON object")
-        return obs
+        o = None
     if not isinstance(o, dict):
         obs["problems"].append("the claude output is not one JSON object")
         return obs
-    session = o.get("session_id") if isinstance(o.get("session_id"), str) else None
     mu = o.get("modelUsage") if isinstance(o.get("modelUsage"), dict) else {}
     providers = sorted({v["provider"] for v in mu.values() if isinstance(v, dict) and isinstance(v.get("provider"), str)})
-    obs.update(session_id=session, models=sorted(mu), model_provider=",".join(providers) or None)
-    if session != session_hint:
-        obs["problems"].append("the claude session is not the new session the runner chose")
+    obs.update(session_id=o.get("session_id") if isinstance(o.get("session_id"), str) else None,
+               model_provider=",".join(providers) or None)
     if o.get("type") == "result" and o.get("subtype") == "success" and o.get("is_error") is False \
             and isinstance(o.get("result"), str):
         obs["message"] = o["result"].encode("utf-8")
-    return obs
+    if obs["session_id"] != session_hint:
+        obs["problems"].append("the claude session is not the new session the runner chose")
+        return obs
+    return observe_log(obs, "claude", ws, launched_at)
 
 
 COMMANDS = {"codex": (codex_command, codex_observe), "claude": (claude_command, claude_observe)}
@@ -370,12 +445,13 @@ def resolve_exe(name: str) -> str:
     return exe
 
 
-def manifest(ns, backend, exe, files, obs, review: bytes, code, started) -> dict:
+def manifest(ns, backend, exe, files, obs, ws: Path, review: bytes, code, started) -> dict:
     sha = {name: ca.sha256(data) for name, data in files.items()}
     return {"schema": "review-run/1", "round": ns.round, "target_commit": ns.commit, "target_tree": ns.tree,
             "author_family": ns.author_family,
             "reviewer": {"backend": backend, **BACKENDS[backend], "executable": exe, "requested_model": ns.model,
-                         "session_id": obs["session_id"], "fresh_session": True, "models": obs["models"],
+                         "session_id": obs["session_id"], "fresh_session": True, "workspace": str(ws),
+                         "models": obs["models"],
                          "model_provider": obs["model_provider"], "session_log": obs["session_log"]},
             "inputs": {"request_sha256": sha["request.md"], "review_format_sha256": sha["review-format.md"],
                        "review_procedure_sha256": sha["review-procedure.md"],
@@ -404,9 +480,8 @@ def run(ns) -> int:
         if ns.author_family == BACKENDS[backend]["family"]:
             raise Refused(f"--backend {backend} is of the author's family {ns.author_family}; "
                           "the reviewer must be of a different family")
-        for p in (out, man):
-            if os.path.lexists(p):
-                raise Refused(f"{p} exists; a review result is written once")
+        if os.path.lexists(out):
+            raise Refused(f"{out} exists; a review result is written once")
         ca.real_dir(out.parent, "--out directory")
         check_identity(repo, ns.commit, ns.tree)
         check_links(repo, ns.commit)
@@ -420,6 +495,7 @@ def run(ns) -> int:
         for n, pair in enumerate(ns.evidence or [], 1):
             files.update(given(f"evidence-{n}-{Path(pair[0]).name}", pair, f"--evidence {n}"))
         exe = resolve_exe(ns.exe or backend)
+        orphan = set_aside(man) if os.path.lexists(man) else None  # an interrupted run's, never published with a review
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
     except (Refused, OSError) as e:
         print(json.dumps({"refused": str(e)}), file=sys.stderr)
@@ -469,13 +545,15 @@ def run(ns) -> int:
             elif obs["problems"]:
                 error = "the reviewer session is not attested: " + "; ".join(obs["problems"])
             else:
-                rec = manifest(ns, backend, exe, files, obs, data, code, started)
-                publish((json.dumps(rec, indent=2) + "\n").encode(), man)
+                rec = (json.dumps(manifest(ns, backend, exe, files, obs, ws, data, code, started), indent=2) + "\n").encode()
                 try:
+                    publish(rec, man)
                     publish(data, out)
                 except BaseException:
-                    with contextlib.suppress(OSError):
-                        os.unlink(man)  # ours: it was created by the link above
+                    with contextlib.suppress(OSError, Refused):  # a manifest holding our bytes (session id, times)
+                        ours = read(man, "manifest") == rec    # is ours; keep it only beside our own review
+                        if ours and not (os.path.lexists(out) and read(out, "--out") == data):
+                            os.unlink(man)
                     raise
                 published = True
         elif error is None:
@@ -489,7 +567,7 @@ def run(ns) -> int:
                       "result": str(out) if published else None, "manifest": str(man) if published else None,
                       "inputs": {name: ca.sha256(data) for name, data in files.items()},
                       "session_id": obs["session_id"], "session_log": obs["session_log"], "models": obs["models"],
-                      "problems": obs["problems"],
+                      "problems": obs["problems"], "orphan_manifest_set_aside": orphan,
                       "usage": {k: usage[k] for k in ("usage_available", "reason", *ur.FIELDS)},
                       "started_at": started, "finished_at": ca.now(), "left": left}, indent=2))
     return 0 if published else 1

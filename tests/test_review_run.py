@@ -43,8 +43,10 @@ inp = os.path.join(os.path.dirname(os.getcwd()), "inputs")
 inputs = {n: [open(os.path.join(inp, n)).read(), os.access(os.path.join(inp, n), os.W_OK)] for n in os.listdir(inp)}
 refs = subprocess.run(["git", "for-each-ref", "--format=%(refname)"], capture_output=True, text=True).stdout.split()
 env = sorted(k for k in os.environ if k.startswith("CLAUDE"))
+gitenv = {k: v for k, v in os.environ.items() if k.startswith("GIT_")}
 with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "files": files, "inputs": inputs, "refs": refs, "env": env}) + "\\n")
+    f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "files": files, "inputs": inputs, "refs": refs, "env": env,
+                        "git": gitenv}) + "\\n")
 session = str(uuid.uuid4())
 print(json.dumps({"type": "thread.started", "thread_id": session}), flush=True)
 mode, out = os.environ.get("FAKE_MODE", "ok"), a[a.index("-o") + 1]
@@ -81,12 +83,14 @@ sys.exit(1 if mode == "fail" else 0)
 """
 
 # A stand-in for `claude -p --output-format json`: records argv, working directory, the files it can
-# see, the inputs, the prompt read from stdin and the session-linking variables it inherited; prints
-# one result object for the session id it was given, ending as FAKE_MODE says: ok, fail (exit 1),
-# othersession (reports another session id), wrongmodel (a model of another family), error (is_error),
-# nojson (output that is not JSON), sleep (hangs).
+# see, the inputs, the prompt read from stdin and the variables it inherited; writes its transcript
+# under $CLAUDE_CONFIG_DIR/projects as claude does; prints one result object for the session id it was
+# given, ending as FAKE_MODE says: ok, fail (exit 1), othersession (reports another session id),
+# wrongmodel (a model of another family), error (is_error), nojson (output that is not JSON), sleep
+# (hangs), notranscript (writes none), lastmsg (the transcript's last text is not the result),
+# resumed (the transcript starts a day earlier), elsewhere (another working directory).
 FAKE_CLAUDE = """#!/usr/bin/python3 -IS
-import json, os, sys, time
+import datetime, json, os, sys, time
 a = sys.argv[1:]
 prompt = sys.stdin.read()
 files = sorted(os.path.relpath(os.path.join(d, n)) for d, ds, ns in os.walk(".") for n in ns
@@ -94,8 +98,10 @@ files = sorted(os.path.relpath(os.path.join(d, n)) for d, ds, ns in os.walk(".")
 inp = a[a.index("--add-dir") + 1]
 inputs = {n: [open(os.path.join(inp, n)).read(), os.access(os.path.join(inp, n), os.W_OK)] for n in os.listdir(inp)}
 env = sorted(k for k in os.environ if k.startswith("CLAUDE"))
+gitenv = {k: v for k, v in os.environ.items() if k.startswith("GIT_")}
 with open(os.environ["FAKE_LOG"], "a") as f:
-    f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "files": files, "inputs": inputs, "prompt": prompt, "env": env}) + "\\n")
+    f.write(json.dumps({"argv": a, "cwd": os.getcwd(), "files": files, "inputs": inputs, "prompt": prompt, "env": env,
+                        "git": gitenv}) + "\\n")
 mode = os.environ.get("FAKE_MODE", "ok")
 if mode == "sleep":
     time.sleep(60)
@@ -104,10 +110,23 @@ if mode == "nojson":
     sys.exit(0)
 review = open(os.environ["FAKE_REVIEW"]).read() if os.environ.get("FAKE_REVIEW") else '```json\\n{"schema": "review/1"}\\n```\\nfree text\\n'
 sid = a[a.index("--session-id") + 1]
+model = "gpt-5" if mode == "wrongmodel" else "claude-opus-5-5"
+if mode != "notranscript":
+    t = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1 if mode == "resumed" else 0)
+    stamp = t.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    cwd = "/elsewhere" if mode == "elsewhere" else os.getcwd()
+    d = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "".join(c if c.isalnum() else "-" for c in os.getcwd()))
+    os.makedirs(d, exist_ok=True)
+    recs = [{"type": "user", "sessionId": sid, "cwd": cwd, "timestamp": stamp, "message": {"content": prompt}},
+            {"type": "assistant", "sessionId": sid, "cwd": cwd, "timestamp": stamp,
+             "message": {"id": "msg_1", "model": model,
+                         "content": [{"type": "text", "text": "a different message" if mode == "lastmsg" else review}]}}]
+    with open(os.path.join(d, sid + ".jsonl"), "w") as f:
+        f.write("".join(json.dumps(r) + "\\n" for r in recs))
 out = {"type": "result", "subtype": "success", "is_error": False,
        "session_id": "11111111-1111-4111-8111-111111111111" if mode == "othersession" else sid, "result": review,
        "usage": {"input_tokens": 3, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 5, "output_tokens": 7},
-       "modelUsage": {("gpt-5" if mode == "wrongmodel" else "claude-opus-5-5"): {"provider": "firstParty"}}}
+       "modelUsage": {model: {"provider": "firstParty"}}}
 if mode == "error":
     out.update(subtype="error_during_execution", is_error=True)
 print(json.dumps(out))
@@ -142,6 +161,8 @@ class RunnerBase(unittest.TestCase):
         self.claude.chmod(0o755)
         self.codex_home = self.td / "codex-home"
         self.codex_home.mkdir()
+        self.claude_home = self.td / "claude-home"
+        self.claude_home.mkdir()
         self.log = self.td / "codex.log"
         self.store = self.td / "store"
         self.store.mkdir()
@@ -150,7 +171,8 @@ class RunnerBase(unittest.TestCase):
         self.work = self.td / "tmp"  # where review_run makes its temporary directories
         self.work.mkdir()
         self.env = mock.patch.dict(os.environ, {"FAKE_LOG": str(self.log), "FAKE_MODE": "ok",
-                                                "CODEX_HOME": str(self.codex_home), "FAKE_REVIEW": ""})
+                                                "CODEX_HOME": str(self.codex_home), "FAKE_REVIEW": "",
+                                                "CLAUDE_CONFIG_DIR": str(self.claude_home)})
         self.env.start()
         self.tmp = mock.patch.object(rr.tempfile, "tempdir", str(self.work))
         self.tmp.start()
@@ -495,7 +517,7 @@ class Provenance(RunnerBase):
             self.assertNotIn("resume", call["argv"])
 
     def test_an_unattested_codex_session_publishes_nothing(self):
-        for mode, why in (("norollout", "no codex rollout"), ("resumed", "started before this run"),
+        for mode, why in (("norollout", "no single codex-rollout"), ("resumed", "started before this run"),
                           ("elsewhere", "did not start in the fresh workspace"),
                           ("lastmsg", "not the session's last agent message"),
                           ("wrongmodel", "outside the gpt family: llama-3-70b"),
@@ -518,11 +540,35 @@ class Provenance(RunnerBase):
         self.assertEqual(json.loads((self.store / "r1.review.md.run.json").read_text())["reviewer"]["requested_model"],
                          "some-alias")
 
-    def test_an_existing_manifest_refuses_the_run(self):
-        (self.store / "r1.review.md.run.json").write_text("{}")
+    def test_a_manifest_left_without_its_review_is_set_aside_and_a_rerun_works(self):
+        """CL1 F5: a run stopped between the two links leaves only the manifest; the same command reruns."""
+        real = rr.publish
+
+        def stop_after_manifest(data, path):
+            real(data, path)
+            if path.name.endswith(".run.json"):
+                raise SystemExit("killed between the links")
+        with mock.patch.object(rr, "publish", stop_after_manifest), self.assertRaises(SystemExit):
+            self.run_rr()
+        self.assertFalse((self.store / "r1.review.md.run.json").exists(), "an exception between the links removes it")
+        (self.store / "r1.review.md.run.json").write_text("{}")  # as a kill between the links leaves it
+        code, summary, err = self.run_rr()
+        self.assertEqual(code, 0, err)
+        aside = Path(summary["orphan_manifest_set_aside"])
+        self.assertEqual((aside.read_text(), aside.name.startswith("r1.review.md.run.json.orphan-")), ("{}", True))
+        self.assertEqual(self.manifest()["review_sha256"], ca.sha256((self.store / "r1.review.md").read_bytes()))
         code, summary, err = self.run_rr()
         self.assertEqual((code, summary), (2, None))
         self.assertIn("written once", err)
+
+    def test_the_reviewer_runs_without_global_git_config_or_index_writes(self):
+        """CL1 F3: no configured git helper, pager or optional index write reaches the reviewer."""
+        with mock.patch.dict(os.environ, {"GIT_EXTERNAL_DIFF": "/bin/evil", "GIT_DIR": "/elsewhere"}):
+            self.assertEqual(self.run_rr()[0], 0)
+            self.assertEqual(self.run_rr(backend="claude", author="gpt", out="c.review.md")[0], 0)
+        for call in self.calls():
+            self.assertEqual(call["git"], {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+                                           "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"})
 
     def test_session_linking_variables_never_reach_the_reviewer(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "lead-session",
@@ -545,7 +591,7 @@ class ClaudeBackend(RunnerBase):
         a = call["argv"]
         sid = a[a.index("--session-id") + 1]
         self.assertRegex(sid, r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
-        for flag in ("-p", "--no-session-persistence", "--restricted", "--strict-mcp-config", "--disable-slash-commands"):
+        for flag in ("-p", "--restricted", "--strict-mcp-config", "--disable-slash-commands"):
             self.assertIn(flag, a)
         for flag in ("--resume", "-r", "--continue", "-c", "--fork-session", "--dangerously-skip-permissions"):
             self.assertNotIn(flag, a)
@@ -553,6 +599,10 @@ class ClaudeBackend(RunnerBase):
         self.assertEqual(a[a.index("--tools") + 1], "Read,Grep,Glob,Bash")
         allowed = a[a.index("--allowedTools") + 1:a.index("--disallowedTools")]
         self.assertTrue(allowed and all(x.startswith("Bash(git ") for x in allowed), allowed)
+        self.assertNotIn("Bash(git grep *)", allowed, "git grep -O runs a command (CL1 F3)")
+        denied = a[a.index("--disallowedTools") + 1:a.index("--permission-mode")]
+        for opt in ("--output", "--open-files-in-pager", "--ext-diff", "--textconv"):
+            self.assertIn(f"Bash(*{opt}*)", denied)
         self.assertNotIn("Edit", " ".join(a))
         self.assertIn(f"commit {self.commit} (tree {self.tree})", call["prompt"], "the prompt goes in on stdin")
         self.assertNotIn(call["prompt"], a)
@@ -563,7 +613,11 @@ class ClaudeBackend(RunnerBase):
         r = m["reviewer"]
         self.assertEqual((r["backend"], r["provider"], r["family"], r["session_id"], r["models"], r["model_provider"]),
                          ("claude", "anthropic", "claude", sid, ["claude-opus-5-5"], "firstParty"))
-        self.assertEqual((m["author_family"], r["session_log"]["kind"]), ("gpt", "claude-print-json"))
+        self.assertEqual((m["author_family"], r["session_log"]["kind"]), ("gpt", "claude-transcript"))
+        log = Path(r["session_log"]["path"])
+        self.assertEqual((log.name, ca.sha256(log.read_bytes())), (f"{sid}.jsonl", r["session_log"]["sha256"]))
+        self.assertTrue(str(log).startswith(str(self.claude_home / "projects")))
+        self.assertEqual(r["workspace"], call["cwd"])
         self.assertEqual(m["review_sha256"], ca.sha256((self.store / "r1.review.md").read_bytes()))
         self.assertEqual((summary["usage"]["usage_available"], summary["usage"]["total_tokens"]), (True, 25))
         rc.validate_run(m)
@@ -577,6 +631,10 @@ class ClaudeBackend(RunnerBase):
     def test_an_unattested_claude_session_publishes_nothing(self):
         for mode, why in (("othersession", "not the new session the runner chose"),
                           ("wrongmodel", "outside the claude family: gpt-5"),
+                          ("notranscript", "no single claude-transcript"),
+                          ("lastmsg", "not the session's last agent message"),
+                          ("resumed", "started before this run"),
+                          ("elsewhere", "did not run in the fresh workspace"),
                           ("error", "does not start with a review/1 record"),
                           ("nojson", "does not start with a review/1 record"),
                           ("fail", "exited with 1")):
@@ -651,8 +709,8 @@ class Docs(unittest.TestCase):
     def test_the_runner_names_its_backends_and_manifest(self):
         doc = " ".join(rr.__doc__.split())
         for phrase in ("codex (provider openai, family gpt)", "claude (provider anthropic, family claude)",
-                       "--no-session-persistence", "review-run/1 manifest at --out.run.json",
-                       "a same-family reviewer"):
+                       "never --resume or --continue", "review-run/1 manifest at --out.run.json",
+                       "review_check.py re-reads the session log", "a same-family reviewer"):
             self.assertIn(phrase, doc)
 
     def test_the_procedure_names_the_runner_and_its_limits(self):

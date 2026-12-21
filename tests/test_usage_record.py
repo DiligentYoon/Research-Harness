@@ -173,7 +173,11 @@ class Usage(unittest.TestCase):
                     since="2026-12-19T02:00:00Z", until="2026-12-19T02:05:00Z")
         self.record("none", stage="rerun", since="2026-12-19T03:00:00Z", until="2026-12-19T03:01:00Z")
         (self.store / "acceptance").mkdir()
-        (self.store / "acceptance" / "T300.json").write_text("{}")
+        acc = {"schema": "acceptance/1", "task_id": "T300", "task_sha256": "1" * 64, "result_sha256": "2" * 64,
+               "target_commit": "3" * 40, "target_tree": "4" * 40, "contract_sha256": None, "approval_sha256": None,
+               "evidence": [], "reruns": [], "review": None, "verdict": "accepted", "reasons": [],
+               "decided_at": "2026-12-19T03:00:00+09:00"}  # written before D-038: deterministic only
+        (self.store / "acceptance" / "T300.json").write_text(json.dumps(acc))
         (self.store / "reviews").mkdir()
         (self.store / "reviews" / "T300.r1.20261219T020500.abcdef.json").write_text(
             json.dumps({"gate": "pass", "findings": {"total": 2, "confirmed": 1, "false": 1, "unverified": 0}}))
@@ -187,11 +191,11 @@ class Usage(unittest.TestCase):
         self.assertEqual(s["outcome"], {"accepted": True, "final": True, "rejections": 0, "review_gate": "pass",
                                         "findings": {"total": 2, "confirmed": 1, "false": 1, "unverified": 0}})
         (self.store / "acceptance" / "T300.json").write_text(json.dumps(
-            {"tier": "critical", "required_gates": ["deterministic", "cross-family-review"]}))
+            dict(acc, tier="critical", required_gates=["deterministic", "cross-family-review"])))
         self.assertEqual((self.summary()["outcome"]["accepted"], self.summary()["outcome"]["final"]), (True, False))
         (self.store / "completion").mkdir()
-        (self.store / "completion" / "T300.json").write_text("{}")
-        self.assertEqual(self.summary()["outcome"]["final"], True)
+        (self.store / "completion" / "T300.json").write_text("{}")  # CL1 F2: a file is not a completion
+        self.assertEqual(self.summary()["outcome"]["final"], False)
 
     def test_summary_total_is_null_when_any_stage_is_unavailable(self):
         self.record("codex-rollout", self.log(codex_line("r1", "2026-12-19T01:00:00Z")))

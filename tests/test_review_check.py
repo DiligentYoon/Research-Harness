@@ -5,6 +5,7 @@ Run: /usr/bin/python3 -I -S -B -m unittest discover -s tests -t .
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import channel_accept as ca  # noqa: E402
 import review_check as rc  # noqa: E402
 import review_run as rr  # noqa: E402
+import usage_record as ur  # noqa: E402
 from unittest import mock  # noqa: E402
 
 from test_channel_accept import NO_CODEX, TEST_ROOT, Base, sh  # noqa: E402
@@ -32,11 +34,38 @@ def rules_in(text):
 
 SESSIONS = iter(range(1, 10 ** 9))
 MODEL = {"codex": "gpt-6.2-sol", "claude": "claude-opus-5-5"}
+WORKSPACE = "/tmp/review-run-test/workspace"
 
 
-def write_manifest(review_p: Path, edit=None) -> Path:
-    """The review-run/1 manifest review_run.py would have published beside this review (D-038):
-    the backend follows the review's reviewer_family, the previous digests its `previous` field."""
+def log_homes(case, td: Path):
+    """Point both backends' log homes into the test directory for the duration of the test."""
+    env = mock.patch.dict(os.environ, {"CODEX_HOME": str(td / "codex-home"), "CLAUDE_CONFIG_DIR": str(td / "claude-home")})
+    env.start()
+    case.addCleanup(env.stop)
+
+
+def session_log(backend, session, workspace, text, model, started="2026-12-21T01:00:01.000Z") -> Path:
+    """The session log the backend's CLI would have written, under its log home."""
+    if backend == "codex":
+        recs = [{"timestamp": started, "type": "session_meta",
+                 "payload": {"id": session, "timestamp": started, "cwd": workspace, "model_provider": "openai"}},
+                {"timestamp": started, "type": "turn_context", "payload": {"model": model}},
+                {"timestamp": started, "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": text}}]
+        p = rr.log_home("codex") / "2026" / "12" / "21" / f"rollout-2026-12-21T01-00-01-{session}.jsonl"
+    else:
+        recs = [{"type": "user", "sessionId": session, "cwd": workspace, "timestamp": started, "message": {"content": "p"}},
+                {"type": "assistant", "sessionId": session, "cwd": workspace, "timestamp": started,
+                 "message": {"model": model, "content": [{"type": "text", "text": text}]}}]
+        p = rr.log_home("claude") / "-tmp-review-run-test-workspace" / f"{session}.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    return p
+
+
+def write_manifest(review_p: Path, edit=None, tamper=None, log_text=None) -> Path:
+    """The review-run/1 manifest review_run.py would have published beside this review (D-038), and the
+    session log behind it: the backend follows the review's reviewer_family, the previous digests its
+    `previous` field. edit changes the manifest before the log is written, tamper after."""
     try:
         rec = json.loads(review_p.read_text().split("```json\n", 1)[1].split("\n```", 1)[0])
     except (IndexError, ValueError):
@@ -47,8 +76,8 @@ def write_manifest(review_p: Path, edit=None) -> Path:
          "target_tree": rec.get("target_tree"), "author_family": rec.get("author_family"),
          "reviewer": {"backend": backend, **rr.BACKENDS[backend], "executable": f"/usr/bin/{backend}",
                       "requested_model": None, "session_id": f"00000000-0000-4000-8000-{next(SESSIONS):012d}",
-                      "fresh_session": True, "models": [MODEL[backend]], "model_provider": None,
-                      "session_log": {"kind": "codex-rollout", "path": None, "sha256": "e" * 64}},
+                      "fresh_session": True, "workspace": WORKSPACE, "models": [MODEL[backend]], "model_provider": None,
+                      "session_log": None},
          "inputs": {"request_sha256": "a" * 64, "review_format_sha256": "b" * 64, "review_procedure_sha256": "c" * 64,
                     "previous_review_sha256": prev.get("review_sha256"),
                     "previous_disposition_sha256": prev.get("disposition_sha256"), "evidence": []},
@@ -56,6 +85,13 @@ def write_manifest(review_p: Path, edit=None) -> Path:
          "started_at": "2026-12-21T10:00:00+09:00", "finished_at": "2026-12-21T10:05:00+09:00"}
     if edit is not None:
         edit(m)
+    r = m["reviewer"]
+    b = r["backend"] if r["backend"] in rr.BACKENDS else "codex"
+    log = session_log(b, r["session_id"], r["workspace"], review_p.read_text() if log_text is None else log_text,
+                      r["models"][0] if r["models"] else MODEL[b])
+    r["session_log"] = {"kind": rr.LOG_KIND[b], "path": str(log), "sha256": ca.sha256(log.read_bytes())}
+    if tamper is not None:
+        tamper(m)
     p = review_p.with_name(review_p.name + ".run.json")
     p.write_text(json.dumps(m, indent=2))
     return p
@@ -119,6 +155,7 @@ class Gate(unittest.TestCase):
         TEST_ROOT.mkdir(parents=True, exist_ok=True)
         self._td = tempfile.TemporaryDirectory(dir=TEST_ROOT)
         self.r = Repo(Path(self._td.name), self.review_md)
+        log_homes(self, Path(self._td.name))
 
     def tearDown(self):
         self._td.cleanup()
@@ -528,10 +565,19 @@ class RunManifest(Gate):
         self.manifest_case(lambda m: m["reviewer"].update(session_id=""), "session_id")
         r1 = self.round1()
         m1 = write_manifest(r1[0])
-        same = json.loads(m1.read_text())["reviewer"]["session_id"]
+        log1 = json.loads(m1.read_text())["reviewer"]["session_log"]["path"]
+        same, kept = json.loads(m1.read_text())["reviewer"]["session_id"], Path(log1).read_bytes()
         r2 = self.delta(r1, target=self.r.fix)
-        m2 = write_manifest(r2[0], lambda m: m["reviewer"].update(session_id=same))
+
+        def relocate(m):  # the same session's log for round 2 sits beside round 1's, which is restored
+            moved = Path(log1).with_name("rollout-again-" + same + ".jsonl")
+            Path(log1).rename(moved)
+            Path(log1).write_bytes(kept)
+            m["reviewer"]["session_log"].update(path=str(moved))
+        m2 = write_manifest(r2[0], lambda m: m["reviewer"].update(session_id=same), tamper=relocate)
         self.assertRefused(self.gate([(*r1, m1), (*r2, m2)], target=self.r.fix), "reuses an earlier round's reviewer session")
+        m2 = write_manifest(r2[0], lambda m: m["reviewer"].update(session_id=same))  # the usual case: one log, rewritten
+        self.assertRefused(self.gate([(*r1, m1), (*r2, m2)], target=self.r.fix), "session log changed since the run")
 
     def test_a_delta_reviewer_must_have_been_given_the_previous_round(self):
         r1 = self.round1()
@@ -563,6 +609,39 @@ class RunManifest(Gate):
         self.assertPass(d)
         self.assertEqual((d["relation"], d["reviews"][0]["backend"]), ("different-family", "claude"))
 
+    def test_a_manifest_needs_the_backends_own_session_log(self):
+        """CL1 F4: a self-consistent manifest is not enough; the gate re-reads the log the backend's CLI wrote."""
+        def gone(m):
+            Path(m["reviewer"]["session_log"]["path"]).unlink()
+        rv, dp = self.round1()
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=gone))]), "session log cannot be read")
+        elsewhere = Path(self._td.name) / "forged-rollout.jsonl"
+
+        def outside(m):  # a log anywhere but the backend's log home, e.g. a worker-writable directory
+            elsewhere.write_bytes(Path(m["reviewer"]["session_log"]["path"]).read_bytes())
+            m["reviewer"]["session_log"]["path"] = str(elsewhere)
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=outside))]), "is not under the codex log home")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=lambda m: m["reviewer"]["session_log"].update(
+            sha256="0" * 64)))]), "session log changed since the run")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, log_text="```json\n{}\n```\nanother review\n"))]),
+                           "the result is not the session's last agent message")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, edit=lambda m: m.update(
+            started_at="2026-12-22T10:00:00+09:00")))]), "started before this run")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=lambda m: m["reviewer"].update(
+            workspace="/tmp/review-run-other/workspace")))]), "did not start in the fresh workspace")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, edit=lambda m: m["reviewer"].update(
+            workspace="/home/someone/checkout")))]), "review_run.py workspace path")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=lambda m: m["reviewer"].update(
+            models=["gpt-other"])))]), "models are not the session log's")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=lambda m: m["reviewer"]["session_log"].update(
+            kind="claude-transcript")))]), "a codex session log is a codex-rollout")
+
+    def test_a_claude_session_log_is_checked_the_same_way(self):
+        rv, dp = self.round1(author="gpt", reviewer="claude")
+        self.assertPass(self.gate([(rv, dp, write_manifest(rv))]))
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, log_text="something else"))]),
+                           "the result is not the session's last agent message")
+
     def test_cli_needs_the_manifest_as_the_third_file(self):
         rv, dp = self.round1()
         base = ["check", "--repo", str(self.r.repo), "--change-base", self.r.base, "--target-commit", self.r.change]
@@ -577,6 +656,10 @@ class RunManifest(Gate):
 
 class AcceptanceFreshness(Base):
     """--acceptance is checked like `channel_accept.py stale`: a changed result refuses the gate."""
+
+    def setUp(self):
+        super().setUp()
+        log_homes(self, self.e.td)
 
     def test_gate_refuses_a_stale_channel_acceptance(self):
         s, c = self.submit_good()
@@ -674,6 +757,10 @@ class CriticalCompletion(Base):
     """A Critical task is final only when deterministic acceptance and the review gate passed for the
     same commit and tree; acceptance alone never makes it final (D-038)."""
 
+    def setUp(self):
+        super().setUp()
+        log_homes(self, self.e.td)
+
     def accept(self, tier):
         s, c = self.submit_good(tier=tier)
         with mock.patch.object(ca, "sandbox_preflight", lambda codex, scratch: None), \
@@ -730,6 +817,45 @@ class CriticalCompletion(Base):
         self.assertEqual((f["final"], f["pending_gates"], f["problems"]), (True, [], []))
         code, d = self.gate(s, c, "--store", str(self.e.store), "--subject", "T101")
         self.assertEqual((code, d["completion"]["written"]), (0, False), "create-only")
+
+    def test_a_completion_must_name_a_stored_passing_review_decision(self):
+        """CL1 F1/F2: finality needs the stored review-gate decision the completion names, unchanged and passing."""
+        s, c, _ = self.accept("critical")
+        self.assertEqual(self.gate(s, c, "--store", str(self.e.store), "--subject", "T101")[0], 0)
+        p = self.e.store / "completion" / "T101.json"
+        good = json.loads(p.read_text())
+        gate_p = self.e.store / good["review_gate"]["record"]
+        gate_raw = gate_p.read_bytes()
+
+        def summary_final():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ur.main(["summary", "--store", str(self.e.store), "--subject", "T101"])
+            return json.loads(out.getvalue())["outcome"]["final"]
+        self.assertEqual((self.final(c)["final"], summary_final()), (True, True))
+        for name, change, why in (
+                ("null", lambda rec: rec.update(review_gate=None), "does not name a stored review-gate decision"),
+                ("path", lambda rec: rec["review_gate"].update(record="../acceptance/T101.json"), "does not name"),
+                ("digest", lambda rec: rec["review_gate"].update(record_sha256="0" * 64), "changed"),
+                ("rounds", lambda rec: rec["review_gate"].update(rounds=2), "not a passing cross-family review")):
+            with self.subTest(name):
+                rec = json.loads(json.dumps(good))
+                change(rec)
+                p.write_text(json.dumps(rec))
+                f = self.final(c)
+                self.assertEqual(f["final"], False)
+                self.assertIn(why, f["problems"][0])
+                self.assertEqual(summary_final(), False)
+        p.write_text(json.dumps(good))
+        gate_p.unlink()
+        self.assertIn("is missing", self.final(c)["problems"][0])
+        refused = json.loads(gate_raw)
+        refused["gate"] = "refused"
+        gate_p.write_text(json.dumps(refused))
+        p.write_text(json.dumps(dict(good, review_gate=dict(good["review_gate"], record_sha256=ca.sha256(gate_p.read_bytes())))))
+        self.assertIn("not a passing cross-family review", self.final(c)["problems"][0])
+        p.write_text("{}")
+        self.assertEqual((self.final(c)["final"], summary_final()), (False, False))
 
     def test_a_refused_review_gate_completes_nothing(self):
         s, c, _ = self.accept("critical")

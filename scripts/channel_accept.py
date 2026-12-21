@@ -795,10 +795,46 @@ def stale_reasons(store_p: Path, mailbox: Path, checkout: Path, task_id: str, cu
         return [f"cannot verify acceptance: {e}"]
 
 
+GATE_REF_KEYS = {"record", "record_sha256", "rounds", "relation", "author_family", "reviewer_family", "reviews"}
+GATE_RECORD = re.compile(r"reviews/[A-Za-z0-9][A-Za-z0-9._-]*\.json")
+
+
+def completion_problems(st, task_id: str, acc: dict, acc_raw: bytes, gates: list) -> list:
+    """completion/<task>.json must bind this acceptance, its commit and tree, and a stored review-gate
+    record that passed for that same commit and tree with a different-family reviewer."""
+    c = strict_json(read_nofollow(st.completion / f"{task_id}.json", "completion").decode("utf-8"))
+    fields(c, COMPLETION_KEYS, "completion")
+    if c["schema"] != "completion/1" or c["task_id"] != task_id or c["acceptance_sha256"] != sha256(acc_raw) \
+            or (c["target_commit"], c["target_tree"]) != (acc["target_commit"], acc["target_tree"]) \
+            or c["required_gates"] != gates:
+        return ["the completion record does not bind this acceptance, commit and tree"]
+    g = c["review_gate"]
+    if not isinstance(g, dict) or set(g) != GATE_REF_KEYS or not isinstance(g["record"], str) \
+            or not GATE_RECORD.fullmatch(g["record"]):
+        return ["the completion record does not name a stored review-gate decision"]
+    try:
+        raw = read_nofollow(st.root / g["record"], "review gate record")
+    except Reject:
+        return [f"the review-gate decision {g['record']} is missing"]
+    if sha256(raw) != g["record_sha256"]:
+        return [f"the review-gate decision {g['record']} changed"]
+    d = strict_json(raw.decode("utf-8"))
+    digests = [{k: r.get(k) for k in ("review_sha256", "disposition_sha256", "run_sha256", "request_sha256")}
+               for r in d.get("reviews", [])] if isinstance(d, dict) and isinstance(d.get("reviews"), list) else None
+    if not isinstance(d, dict) or d.get("schema") != "review-gate/1" or d.get("gate") != "pass" \
+            or (d.get("target_commit"), d.get("target_tree")) != (acc["target_commit"], acc["target_tree"]) \
+            or d.get("required_gates") != gates or d.get("relation") != "different-family" \
+            or {k: d.get(k) for k in ("rounds", "relation", "author_family", "reviewer_family")} != \
+            {k: g[k] for k in ("rounds", "relation", "author_family", "reviewer_family")} or digests != g["reviews"]:
+        return [f"the review-gate decision {g['record']} is not a passing cross-family review of this commit and tree"]
+    return []
+
+
 def final_state(store_p: Path, task_id: str, stale: list) -> dict:
     """Whether every gate the accepted task requires has passed for its commit and tree (D-038).
     Beyond the acceptance (checked by stale), a Critical task needs completion/<task>.json, written by
-    review_check.py when the review gate passed with this very acceptance."""
+    review_check.py when the review gate passed with this very acceptance, and the stored gate decision
+    it names."""
     try:
         st = StorePaths(Path(store_p))
         raw = read_nofollow(st.acceptance / f"{task_id}.json", "acceptance")
@@ -811,15 +847,10 @@ def final_state(store_p: Path, task_id: str, stale: list) -> dict:
             if not os.path.lexists(p):
                 pending.append("cross-family-review")
             else:
-                c = strict_json(read_nofollow(p, "completion").decode("utf-8"))
-                fields(c, COMPLETION_KEYS, "completion")
-                if c["schema"] != "completion/1" or c["task_id"] != task_id or c["acceptance_sha256"] != sha256(raw) \
-                        or (c["target_commit"], c["target_tree"]) != (acc["target_commit"], acc["target_tree"]) \
-                        or c["required_gates"] != gates:
-                    problems.append("the completion record does not bind this acceptance, commit and tree")
+                problems += completion_problems(st, task_id, acc, raw, gates)
         return {"required_gates": gates, "pending_gates": pending,
                 "final": not stale and not pending and not problems, "problems": problems}
-    except (Reject, OSError, UnicodeDecodeError, KeyError, TypeError) as e:
+    except (Reject, OSError, UnicodeDecodeError, KeyError, TypeError, AttributeError) as e:
         return {"required_gates": None, "pending_gates": None, "final": False, "problems": [f"{e}"]}
 
 

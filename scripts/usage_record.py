@@ -250,10 +250,9 @@ def cmd_summary(ns) -> int:
     rejections = sorted((store / "rejections").glob(f"{ns.subject}.*.json")) if (store / "rejections").is_dir() else []
     gates = sorted((store / "reviews").glob(f"{ns.subject}.*.json")) if (store / "reviews").is_dir() else []
     last_gate = ca.strict_json(ca.read_nofollow(gates[-1], "review gate").decode("utf-8")) if gates else None
-    # final (D-038): accepted, and for a Critical task also the completion record of the review gate
-    acc_rec = ca.strict_json(ca.read_nofollow(acc, "acceptance").decode("utf-8")) if acc.is_file() else {}
-    required = ca.acc_gates(acc_rec) if isinstance(acc_rec, dict) else []
-    final = acc.is_file() and ("cross-family-review" not in required or (store / "completion" / f"{ns.subject}.json").is_file())
+    # final (D-038): every gate the acceptance requires passed, as channel_accept.py stale judges it from the
+    # records (staleness against the checkout is not re-checked here)
+    final = acc.is_file() and ca.final_state(store, ns.subject, [])["final"]
     walls = [r["window"]["wall_seconds"] for r in recs]
     out = {"schema": "usage-summary/1", "subject": ns.subject,
            "tiers": sorted({r["tier"] for r in recs if r["tier"]}),
