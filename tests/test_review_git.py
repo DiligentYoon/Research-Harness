@@ -111,6 +111,27 @@ class ReviewGit(unittest.TestCase):
                 self.assertIn("refused", r.stderr)
         self.assertEqual(self.helpers_ran(), "")
 
+    def test_git_is_never_resolved_inside_the_candidate(self):
+        """V2C1 F1: empty or relative PATH entries, which resolve against the workspace, are ignored."""
+        fake = self.ws / "git"  # what a candidate could commit
+        fake.write_text(HELPER.format(marker=self.marker))
+        fake.chmod(0o755)
+        for path in (f":{self.env['PATH']}", f".:{self.env['PATH']}", f"./:{self.env['PATH']}"):
+            with self.subTest(path):
+                self.env["PATH"] = path
+                r = self.rg("rev-parse", "HEAD")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertRegex(r.stdout.strip(), r"^[0-9a-f]{40}$")
+        self.env["PATH"] = "."
+        r = self.rg("rev-parse", "HEAD")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not on an absolute PATH entry", r.stderr)
+        self.env["PATH"] = str(self.ws)
+        r = self.rg("rev-parse", "HEAD")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("git resolves inside the review workspace", r.stderr)
+        self.assertEqual(self.helpers_ran(), "")
+
     def test_only_the_review_workspace_repository(self):
         """Outside the workspace nothing runs; a repository-shaped directory in the candidate is ignored."""
         r = self.rg("status", cwd=self.ws.parent)

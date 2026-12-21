@@ -585,7 +585,9 @@ class RunManifest(Gate):
             Path(log1).write_bytes(kept)
             m["reviewer"]["session_log"].update(path=str(moved))
         m2 = write_manifest(r2[0], lambda m: m["reviewer"].update(session_id=same), tamper=relocate)
-        self.assertRefused(self.gate([(*r1, m1), (*r2, m2)], target=self.r.fix), "reuses an earlier round's reviewer session")
+        self.assertRefused(self.gate([(*r1, m1), (*r2, m2)], target=self.r.fix),
+                           "not the one log the codex CLI keeps for the session")  # two logs for one session
+        Path(log1).with_name("rollout-again-" + same + ".jsonl").unlink()
         m2 = write_manifest(r2[0], lambda m: m["reviewer"].update(session_id=same))  # the usual case: one log, rewritten
         self.assertRefused(self.gate([(*r1, m1), (*r2, m2)], target=self.r.fix), "session log changed since the run")
 
@@ -624,7 +626,19 @@ class RunManifest(Gate):
         def gone(m):
             Path(m["reviewer"]["session_log"]["path"]).unlink()
         rv, dp = self.round1()
-        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=gone))]), "session log cannot be read")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=gone))]),
+                           "not the one log the codex CLI keeps for the session")
+
+        def archived(m):  # V2C1 F3: an earlier copy under the log home, while the CLI's own log moved on
+            log = Path(m["reviewer"]["session_log"]["path"])
+            copy = rr.log_home("codex") / "archive" / log.name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(log.read_bytes())
+            with open(log, "a") as f:
+                f.write(json.dumps({"type": "event_msg", "payload": {"type": "user_message"}}) + "\n")
+            m["reviewer"]["session_log"]["path"] = str(copy)
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=archived))]),
+                           "not the one log the codex CLI keeps for the session")
         elsewhere = Path(self._td.name) / "forged-rollout.jsonl"
 
         def outside(m):  # a log anywhere but the backend's log home, e.g. a worker-writable directory
@@ -674,6 +688,29 @@ class RunManifest(Gate):
             previous_disposition_sha256=ca.sha256(Path(r1[1]).read_bytes())))
         self.assertRefused(self.gate([(*r1, m1), (*r2, given)], target=self.r.fix),
                            "not given the inputs the manifest names")
+
+    def test_the_result_is_the_one_answer_to_the_prompt(self):
+        """V2C1 F4: one completed turn, nothing the agent says after the result, the prompt before it."""
+        rv, dp = self.round1()
+
+        def rewrite(change):
+            def tamper(m):
+                log = Path(m["reviewer"]["session_log"]["path"])
+                lines = log.read_text().splitlines()
+                log.write_text("\n".join(change(lines)) + "\n")
+                m["reviewer"]["session_log"]["sha256"] = ca.sha256(log.read_bytes())
+            return tamper
+        later = json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                                                                  "content": [{"type": "output_text", "text": "more"}]}})
+        again = json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "x"}})
+        for change, why in ((lambda ls: ls + [later], "the agent spoke after the result"),
+                            (lambda ls: ls[:-1] + [again, ls[-1]], "2 completed turns, not one"),
+                            (lambda ls: [ls[0]] + ls[2:] + [ls[1]], "comes before it")):
+            with self.subTest(why):
+                self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=rewrite(change)))]), why)
+        rv, dp = self.round1(author="gpt", reviewer="claude")
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=rewrite(lambda ls: ls[::-1])))]),
+                           "comes before it")
 
     def test_a_claude_session_log_is_checked_the_same_way(self):
         rv, dp = self.round1(author="gpt", reviewer="claude")
@@ -773,11 +810,13 @@ class AcceptanceFreshness(Base):
         self.assertFalse(tasks.exists(), "the stale check must not create mailbox directories")
 
 
-def channel_review(e, task_sha, commit, acc_p, td: Path):
+def channel_review(e, task_sha, commit, acc_p, td: Path, diff_base=None, bound=True):
     """A clean round-1 review of a channel-accepted commit, its disposition and its runner manifest."""
     rec = {"schema": "review/1", "id": "RV-1", "round": 1, "previous": None, "extra_round_reason": None,
-           "target_commit": commit, "target_tree": sh(e.repo, "rev-parse", f"{commit}^{{tree}}"), "diff_base": e.base,
-           "bindings": {"task_sha256": task_sha, "result_sha256": json.loads(acc_p.read_text())["result_sha256"],
+           "target_commit": commit, "target_tree": sh(e.repo, "rev-parse", f"{commit}^{{tree}}"),
+           "diff_base": diff_base or e.base,
+           "bindings": {"task_sha256": task_sha if bound else None,
+                        "result_sha256": json.loads(acc_p.read_text())["result_sha256"] if bound else None,
                         "acceptance_sha256": ca.sha256(acc_p.read_bytes()), "contract_sha256": None,
                         "approval_sha256": None, "evidence": []},
            "author_family": "gpt", "reviewer_family": "claude", "reviewer_model": "m", "dimensions": ["implementation"],
@@ -950,6 +989,43 @@ class CriticalCompletion(Base):
         del rec["tier"], rec["required_gates"]
         p.write_text(json.dumps(rec, indent=2) + "\n")
         self.assertEqual(self.final(c)["final"], False)
+        out = io.StringIO()  # V2C1 F6: the usage summary reads the issued task's tier too
+        with contextlib.redirect_stdout(out):
+            ur.main(["summary", "--store", str(self.e.store), "--subject", "T101"])
+        self.assertEqual(json.loads(out.getvalue())["outcome"]["final"], False)
+        self.assertIn("gates the issued task's tier requires", ca.final_state(self.e.store, "T101", [])["problems"][0])
+
+    def test_a_critical_review_covers_the_whole_task_and_binds_it(self):
+        """V2C1 F7: completion needs a review from the issued base commit that binds the task and result."""
+        s = self.e.issue(tier="critical")
+        self.e.fix(True)
+        mid = self.e.commit("first part")
+        self.e.write("policy/extra.py", "X = 1\n")
+        c = self.e.commit("second part")
+        self.e.result("T101", s, c)
+        with mock.patch.object(ca, "sandbox_preflight", lambda codex, scratch: None), \
+                mock.patch.object(ca, "sandbox_run", lambda codex, work, argv, timeout=900: 0), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ca.cmd_accept(self.e.store, self.e.mailbox, self.e.repo, "T101", NO_CODEX), 0)
+        acc_p = self.e.store / "acceptance" / "T101.json"
+
+        def gate(base, bound):
+            rv, dp, mf = channel_review(self.e, s, c, acc_p, self.e.td, diff_base=base, bound=bound)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = rc.main(["check", "--repo", str(self.e.repo), "--change-base", base, "--target-commit", c,
+                                "--round", str(rv), str(dp), str(mf), "--acceptance", str(acc_p),
+                                "--mailbox", str(self.e.mailbox), "--store", str(self.e.store), "--subject", "T101"])
+            return code, json.loads(out.getvalue())
+        code, d = gate(mid, True)  # an authentic review of the second commit only
+        self.assertEqual((code, d["completion"]), (1, None))
+        self.assertTrue(any("must start at its issued base commit" in r for r in d["reasons"]), d["reasons"])
+        code, d = gate(self.e.base, False)  # the whole change, but bound to no task or result
+        self.assertEqual((code, d["completion"]), (1, None))
+        self.assertTrue(any("must bind task_sha256" in r for r in d["reasons"]), d["reasons"])
+        self.assertFalse((self.e.store / "completion" / "T101.json").exists())
+        code, d = gate(self.e.base, True)
+        self.assertEqual((code, d["completion"]["written"]), (0, True), d["reasons"])
 
     def test_an_unknown_tier_is_refused_at_issue(self):
         p = self.e.task(tier="urgent")

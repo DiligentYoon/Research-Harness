@@ -84,6 +84,9 @@ if mode != "norollout":
              "last_agent_message": "a different message" if mode == "lastmsg" else msg}}]
     if mode == "twometa":
         recs.append(meta)
+    if mode == "laterturn":
+        recs.append({"timestamp": stamp, "type": "response_item", "payload": {"type": "message", "role": "assistant",
+                     "content": [{"type": "output_text", "text": "one more thing"}]}})
     d = os.path.join(os.environ["CODEX_HOME"], "sessions", t.strftime("%Y"), t.strftime("%m"), t.strftime("%d"))
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "rollout-" + t.strftime("%Y-%m-%dT%H-%M-%S") + "-" + session + ".jsonl"), "w") as f:
@@ -560,11 +563,12 @@ class Provenance(RunnerBase):
         with mock.patch.object(rr, "publish", stop_after_manifest), self.assertRaises(SystemExit):
             self.run_rr()
         self.assertFalse((self.store / "r1.review.md.run.json").exists(), "an exception between the links removes it")
-        (self.store / "r1.review.md.run.json").write_text("{}")  # as a kill between the links leaves it
+        stub = '{"schema": "review-run/1"}'
+        (self.store / "r1.review.md.run.json").write_text(stub)  # as a kill between the links leaves it
         code, summary, err = self.run_rr()
         self.assertEqual(code, 0, err)
         aside = Path(summary["orphan_manifest_set_aside"])
-        self.assertEqual((aside.read_text(), aside.name.startswith("r1.review.md.run.json.orphan-")), ("{}", True))
+        self.assertEqual((aside.read_text(), aside.name.startswith("r1.review.md.run.json.orphan-")), (stub, True))
         self.assertEqual(self.manifest()["review_sha256"], ca.sha256((self.store / "r1.review.md").read_bytes()))
         code, summary, err = self.run_rr()
         self.assertEqual((code, summary), (2, None))
@@ -623,6 +627,20 @@ class Provenance(RunnerBase):
         self.assertEqual(sorted(p.name for p in self.store.iterdir() if p.name.startswith("r1.")),
                          ["r1.review.md", "r1.review.md.run.json"], "no lock file or orphan is left")
 
+    def test_only_a_manifest_is_set_aside_and_sidecar_names_are_not_outputs(self):
+        """V2C1 F5: an --out cannot take another --out's sidecar name, and what is not a manifest stays put."""
+        for name in ("r0.review.md.run.json", "r0.review.md.lock", "r0.review.md.run.json.orphan-1a2b3c4d"):
+            with self.subTest(name):
+                code, summary, err = self.run_rr(out=name)
+                self.assertEqual((code, summary), (2, None))
+                self.assertIn("belong to another --out's manifest and lock", err)
+        (self.store / "r1.review.md.run.json").write_text("a published review, not a manifest\n")
+        code, _, err = self.run_rr()
+        self.assertEqual(code, 2)
+        self.assertIn("is not a review-run/1 manifest; nothing is moved", err)
+        self.assertEqual((self.store / "r1.review.md.run.json").read_text(), "a published review, not a manifest\n")
+        self.assertEqual(self.calls(), [])
+
     def test_a_publisher_in_progress_keeps_its_manifest(self):
         """CL2 F3: a manifest beside a held lock belongs to a run still publishing; no other run moves it."""
         lock = rr.hold(self.store / "r1.review.md")
@@ -645,6 +663,16 @@ class Provenance(RunnerBase):
         code, _, err = self.run_rr()
         self.assertEqual(code, 0, err)
         self.assertFalse((self.store / "r1.review.md.lock").exists())
+
+    def test_the_reviewer_resolves_commands_on_absolute_path_entries_only(self):
+        """V2C1 F1: a relative or empty PATH entry would resolve inside the candidate workspace."""
+        with mock.patch.dict(os.environ, {"PATH": "::.:bin:/usr/bin:./x:/bin"}):
+            self.assertEqual(rr.reviewer_env()["PATH"], "/usr/bin:/bin")
+
+    def test_an_answer_after_the_result_is_not_attested(self):
+        """V2C1 F4: the runner checks the same order the gate checks."""
+        os.environ["FAKE_MODE"] = "laterturn"
+        self.assertNotPublished(self.run_rr(), "the agent spoke after the result")
 
     def test_session_linking_variables_never_reach_the_reviewer(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "lead-session",

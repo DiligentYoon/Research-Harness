@@ -48,8 +48,9 @@ resolves (through other tracked links) outside the workspace root, refuses the r
 Only when the reviewer exits 0 within --timeout (elapsed time), its final message is UTF-8 and
 starts with a ```json block holding a review/1 object, and the session log the backend's CLI wrote
 (codex: the rollout under $CODEX_HOME/sessions; claude: the transcript under
-$CLAUDE_CONFIG_DIR/projects, for the session id the runner chose) shows a new session (only that
-session, in this run's workspace, started after the launch, its last agent message the result)
+$CLAUDE_CONFIG_DIR/projects, for the session id the runner chose; the one log the CLI keeps for
+it) shows a new session (only that session, in this run's workspace, started after the launch,
+one completed turn whose last agent message is the result, after the prompt, nothing said after)
 that used models of the backend's family and was prompted once, with the prompt naming the
 commit, tree, round and every input with its sha256, is anything published: first the review-run/1 manifest
 at --out.run.json, then the review at --out, each by one create-only link; --out must not exist.
@@ -62,8 +63,11 @@ malformed message, an unattested session, an error of this tool, an interrupt be
 publishes no review. One run publishes to an --out at a time: the run holds an exclusive kernel
 advisory lock (flock) on --out.lock from before it checks --out until it exits, and a second run
 on the same --out is refused. The kernel releases the lock when the process ends, however it ends,
-so a stopped run never blocks a later one; a manifest such a run left without its review (stopped
-between the two links) is moved aside to --out.run.json.orphan-<random> by the next run. A reviewer still running at
+so a stopped run never blocks a later one; a review-run/1 manifest such a run left without its
+review (stopped between the two links) is moved aside to --out.run.json.orphan-<random> by the
+next run, and anything else there refuses the run. No --out may end in .run.json or .lock (the
+names of another --out's manifest and lock). Every reviewer command resolves only on absolute PATH
+entries, never inside the candidate workspace. A reviewer still running at
 --timeout is killed (processes it started may outlive it); one whose exit is seen only after
 --timeout of elapsed time is also a timeout, though nothing was killed. The temporary directory
 is removed on the way out, best effort. Prints a JSON summary with the session id, its log and the
@@ -245,7 +249,13 @@ def publish(data: bytes, out: Path) -> None:
 
 def set_aside(man: Path) -> str:
     """Move a manifest left without its review (a run stopped between the two links) to a new name; never
-    overwrite or delete it."""
+    overwrite or delete it. Only a review-run/1 manifest is moved: anything else there is refused."""
+    try:
+        rec = ca.strict_json(read(man, "the existing manifest").decode("utf-8"))
+    except (Refused, UnicodeDecodeError):
+        rec = None
+    if not isinstance(rec, dict) or rec.get("schema") != "review-run/1":
+        raise Refused(f"{man} exists and is not a review-run/1 manifest; nothing is moved")
     while True:
         aside = man.with_name(f"{man.name}.orphan-{os.urandom(4).hex()}")
         try:
@@ -257,10 +267,17 @@ def set_aside(man: Path) -> str:
     return str(aside)
 
 
+def absolute_path(path: str) -> str:
+    """PATH without empty or relative entries, which a shell would resolve against its working directory."""
+    return ":".join(p for p in path.split(":") if os.path.isabs(p))
+
+
 def reviewer_env() -> dict:
-    """The caller's environment without session links, and with git neutralized: no global or system
-    config (so no aliases, pagers, diff drivers or text-conversion helpers) and no optional index writes."""
+    """The caller's environment without session links, with PATH reduced to absolute entries, and with git
+    neutralized: no global or system config (so no aliases, pagers, diff drivers or text-conversion
+    helpers) and no optional index writes."""
     env = {k: v for k, v in os.environ.items() if not SESSION_LINK.fullmatch(k) and not k.startswith("GIT_")}
+    env["PATH"] = absolute_path(env.get("PATH", os.defpath))  # never resolve a command inside the candidate
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat",
                GIT_TERMINAL_PROMPT="0")
     return env
@@ -349,21 +366,32 @@ def session_evidence(backend: str, data: bytes, session: str, workspace: str, re
     `since`, was prompted once as a reviewer, with exactly prompt_text (which names every input and its
     sha256), and its last agent message is the review."""
     problems, models, last, provider, started = [], set(), None, None, None
-    prompts = [t for o in jsonl(data) for t in user_texts(backend, o) if t.startswith(PROMPT_HEAD)]
+    records = list(jsonl(data))
+    prompts = [(n, t) for n, o in enumerate(records) for t in user_texts(backend, o) if t.startswith(PROMPT_HEAD)]
     if len(prompts) != 1:
         problems.append(f"the session holds {len(prompts)} reviewer prompts, not one")
-    elif prompts[0].rstrip("\n") != prompt_text.rstrip("\n"):
+    elif prompts[0][1].rstrip("\n") != prompt_text.rstrip("\n"):
         problems.append("the session was not given the inputs the manifest names")
+    asked = prompts[0][0] if prompts else len(records)
+    answered = -1  # the record holding the result; it must come after the prompt, and nothing the agent says after it
     if backend == "codex":
-        metas = []
-        for o in jsonl(data):
+        metas, completed, spoke = [], [], -1
+        for n, o in enumerate(records):
             p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
             if o.get("type") == "session_meta":
                 metas.append(p)
             elif o.get("type") in ("turn_context", "token_usage_record") and isinstance(p.get("model"), str):
                 models.add(p["model"])
             elif o.get("type") == "event_msg" and p.get("type") == "task_complete":
+                completed.append(n)
                 last = p.get("last_agent_message")
+            elif o.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "assistant":
+                spoke = n
+        if len(completed) != 1:
+            problems.append(f"the rollout holds {len(completed)} completed turns, not one")
+        answered = completed[-1] if completed else -1
+        if spoke > answered:
+            problems.append("the agent spoke after the result")
         if len(metas) != 1:
             problems.append(f"the rollout holds {len(metas)} session_meta records, not one")
         else:
@@ -376,7 +404,7 @@ def session_evidence(backend: str, data: bytes, session: str, workspace: str, re
                 problems.append("the session did not start in the fresh workspace")
     else:
         ids, cwds, texts = set(), set(), []
-        for o in jsonl(data):
+        for n, o in enumerate(records):
             if "sessionId" in o:
                 ids.add(o["sessionId"])
             if "cwd" in o:
@@ -389,13 +417,15 @@ def session_evidence(backend: str, data: bytes, session: str, workspace: str, re
                 if isinstance(m.get("model"), str) and m["model"] != "<synthetic>":
                     models.add(m["model"])
                 if isinstance(m.get("content"), list):
-                    texts += [b["text"] for b in m["content"]
+                    texts += [(n, b["text"]) for b in m["content"]
                               if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
-        last = texts[-1] if texts else None
+        answered, last = texts[-1] if texts else (-1, None)
         if ids != {session}:
             problems.append("the transcript holds records of another session")
         if cwds != {workspace}:
             problems.append("the session did not run in the fresh workspace")
+    if prompts and answered < asked:
+        problems.append("the result does not answer the reviewer prompt (it comes before it)")
     if started is None or (since is not None and started < since - _dt.timedelta(seconds=1)):
         problems.append("the session started before this run (not a new session)")
     if not isinstance(last, str) or last.encode("utf-8").rstrip(b"\n") != review.rstrip(b"\n"):
@@ -547,9 +577,15 @@ def let_go(lock) -> None:
     os.close(fd)
 
 
+SIDECARS = (".run.json", ".lock")  # <--out>.run.json, <--out>.lock: names no --out may take
+
+
 def run(ns) -> int:
     out = Path(os.path.abspath(ns.out))
     try:
+        if out.name.endswith(SIDECARS) or ".run.json.orphan-" in out.name:
+            raise Refused(f"--out may not end in {' or '.join(SIDECARS)} or name a set-aside manifest: "
+                          "those names belong to another --out's manifest and lock")
         ca.real_dir(out.parent, "--out directory")
         lock = hold(out)
     except (Refused, OSError) as e:

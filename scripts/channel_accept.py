@@ -842,6 +842,12 @@ def final_state(store_p: Path, task_id: str, stale: list) -> dict:
         acceptance_fields(acc)
         gates = acc_gates(acc)
         pending, problems = [], []
+        issued = st.issued / f"{task_id}.md"
+        if os.path.lexists(issued):  # the issued task's tier, not the acceptance alone, fixes the gates
+            task, _ = read_record(read_nofollow(issued, "issued task"), "issued task")
+            validate_task(task)
+            if gates != required_gates(task_tier(task)):
+                problems.append("the acceptance does not carry the gates the issued task's tier requires")
         if "cross-family-review" in gates:
             p = st.completion / f"{task_id}.json"
             if not os.path.lexists(p):

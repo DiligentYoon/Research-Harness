@@ -4,8 +4,9 @@ inspection, on the review workspace's own repository, that starts no process but
 
   review_git.py SUBCOMMAND [OPTION]... [REVISION | PATH]... [-- PATH...]
 
-Invariant: whatever the arguments, git runs on <tmp>/review-run-*/workspace/.git (found from the
-working directory; anything else is refused) and starts no helper: no pager, external diff,
+Invariant: whatever the arguments, a git found on an absolute PATH entry outside the workspace runs on
+<tmp>/review-run-*/workspace/.git (found from the working directory; anything else is refused) and
+starts no helper: no pager, external diff,
 text conversion, filter, fsmonitor, hook, credential helper, signature verifier or network
 transport, whether the candidate, the user or the host configured it. That holds because
 - only the subcommands and options listed in ALLOWED run; any other argument starting with "-" is
@@ -120,13 +121,18 @@ def main(argv=None) -> int:
     try:
         ws = workspace(os.getcwd())
         args = check(argv)
-        exe = shutil.which("git", path=os.environ.get("PATH", os.defpath))
+        path = ":".join(p for p in os.environ.get("PATH", os.defpath).split(":") if os.path.isabs(p))
+        exe = shutil.which("git", path=path)  # absolute PATH entries only: never a git from the candidate
         if exe is None:
-            raise Refused("git is not on PATH")
+            raise Refused("git is not on an absolute PATH entry")
+        real = os.path.realpath(exe)
+        if real == ws or real.startswith(ws + os.sep):
+            raise Refused("git resolves inside the review workspace")
     except Refused as e:
         print(f"review_git.py: refused: {e}", file=sys.stderr)
         return 2
     env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
+    env["PATH"] = path
     env.update(GIT_DIR=os.path.join(ws, ".git"), GIT_WORK_TREE=ws, GIT_CONFIG_GLOBAL="/dev/null",
                GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
                GIT_NO_REPLACE_OBJECTS="1", GIT_PAGER="cat", PAGER="cat")

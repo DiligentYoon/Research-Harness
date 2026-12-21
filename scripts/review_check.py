@@ -320,6 +320,9 @@ def check_session(run: dict, review: bytes) -> None:
     path = os.path.abspath(rv["session_log"]["path"])
     if not path.startswith(home + os.sep):
         raise Reject(f"round {n}: the session log is not under the {rv['backend']} log home {home}")
+    own = rr.find_log(rv["backend"], rv["session_id"])
+    if own is None or os.path.abspath(own) != path:
+        raise Reject(f"round {n}: the session log is not the one log the {rv['backend']} CLI keeps for the session")
     try:
         data = ca.read_nofollow(Path(path), "session log")
     except Reject as e:
@@ -538,6 +541,9 @@ def evaluate(repo: Path, change_base: str, target_commit: str, rounds: list, req
                                 acceptance[:2] if acceptance is not None else None, files or {})
     if acceptance is not None:
         reasons += [f"the channel acceptance is stale: {r}" for r in acceptance[2]]
+        if "cross-family-review" in ca.acc_gates(acceptance[0]):
+            reasons += [f"a Critical task's final round must bind {k}" for k in ("task_sha256", "result_sha256")
+                        if last["bindings"][k] is None]
         if acceptance[0].get("target_commit") != target_commit or acceptance[0].get("target_tree") != target_tree:
             reasons.append("the channel acceptance names a different commit or tree than the review")
     counts = {v: sum(1 for _, _, ents, *_ in parsed for e in ents.values() if e["validation"] == v)
@@ -639,6 +645,14 @@ def main(argv=None) -> int:
             decision["reasons"].append("a Critical task's acceptance completes only with --store <its own lead store> "
                                        f"--subject {acc[0]['task_id']}")
             decision["gate"] = "refused"
+        if critical:  # the review covers the whole accepted change: round 1 starts at the issued base commit
+            store = Path(os.path.abspath(ns.acceptance)).parent.parent
+            task, _ = ca.read_record(ca.read_nofollow(store / "issued" / f"{acc[0]['task_id']}.md", "issued task"),
+                                     "issued task")
+            if ns.change_base != task.get("base_commit"):
+                decision["reasons"].append(f"a Critical task's review must start at its issued base commit "
+                                           f"{task.get('base_commit')} (--change-base)")
+                decision["gate"] = "refused"
         if decision["gate"] == "pass":  # inputs may have moved while the rounds were evaluated
             moved = [f"{k.split('_')[0]} file changed" for k, v in hash_files().items() if v != files[k]]
             if acc is not None:
