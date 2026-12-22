@@ -84,7 +84,7 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | target_commit, target_tree, diff_base | 40-hex | Round 1: diff base = the change base the lead names (`--change-base`). Later: the previous round's target (delta review) |
 | bindings | object | `task_sha256`, `result_sha256`, `acceptance_sha256`, `contract_sha256`, `approval_sha256` (hex or null), `evidence` `[{path, sha256}]`. In the final round, evidence is re-hashed from the target tree; task, result and acceptance digests are compared with `--acceptance` (itself stale-checked); contract and approval with `--contract`/`--approval` or the acceptance; a digest nothing confirms refuses the gate |
 | author_family, reviewer_family | strings `[a-z0-9][a-z0-9._-]*` | Family labels (`claude`, `gpt`, ...; `unknown` if not known). The gate requires both to equal what the round's review-run/1 manifest recorded |
-| reviewer_model | string | Model as reported by the reviewer's session (the gate uses the manifest's models) |
+| reviewer_model | string | Model as the reviewer reports it; observational (D-039 Level C). The gate takes the reviewer's family from the backend the lead selected, recorded in the manifest, and compares no model strings |
 | dimensions | list | Distinct values of `implementation` (required), `research-integrity`, `math` |
 | scope | object | `files_inspected` (non-empty), `commands_run`, `not_inspected` |
 | intent | object | `intended_change`, `must_preserve` |

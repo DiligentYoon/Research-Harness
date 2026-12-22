@@ -336,11 +336,11 @@ def session_of(events: bytes):
 def observe_log(obs: dict, backend: str) -> dict:
     """Observational metadata from the session log the CLI keeps for the session, when one is found:
     its path and sha256, the models and provider it names, and (codex) the usage it reports."""
-    log = find_log(backend, obs["session_id"])
-    try:
+    try:  # observational: a log that cannot be found or read (any error) is recorded as absent, never fatal
+        log = find_log(backend, obs["session_id"])
         data = read(log, LOG_KIND[backend]) if log is not None else None
-    except Refused:
-        data = None
+    except (Refused, OSError):
+        log = data = None
     if data is None:
         return obs
     obs["session_log"] = {"kind": LOG_KIND[backend], "path": str(log), "sha256": ca.sha256(data)}

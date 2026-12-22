@@ -540,6 +540,30 @@ class Provenance(RunnerBase):
         for call in self.calls():
             self.assertNotIn("resume", call["argv"])
 
+    def test_an_unreadable_session_log_never_withholds_the_review(self):
+        """V2T1 F1, D-039 Level C: an I/O error while finding or reading the optional session log (EIO here)
+        is recorded as an absent log; the invocation's review and manifest are still published."""
+        real_read = rr.read
+
+        def eio_on_logs(path, what):
+            if what in rr.LOG_KIND.values():
+                raise OSError(5, "Input/output error")
+            return real_read(path, what)
+        cases = (("read", mock.patch.object(rr, "read", side_effect=eio_on_logs)),
+                 ("find", mock.patch.object(rr, "find_log", side_effect=OSError(5, "Input/output error"))))
+        for name, patch in cases:
+            for backend, author in (("codex", "claude"), ("claude", "gpt")):
+                with self.subTest(step=name, backend=backend):
+                    os.environ["FAKE_MODE"] = "ok"
+                    out = f"eio-{name}-{backend}.review.md"
+                    with patch:
+                        code, summary, err = self.run_rr(backend=backend if backend == "claude" else None,
+                                                         author=author, out=out)
+                    self.assertEqual((code, summary["error"]), (0, None), err)
+                    self.assertTrue((self.store / out).exists())
+                    r = json.loads((self.store / (out + ".run.json")).read_text())["reviewer"]
+                    self.assertIsNone(r["session_log"])
+
     def test_codex_session_log_metadata_is_observational(self):
         """D-039 DC-R3/R4/R5: what the rollout shows (its presence, start time, cwd, model and provider,
         internal turns and event order, last message) is recorded, never a reason to withhold the review:
