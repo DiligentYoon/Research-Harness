@@ -121,16 +121,20 @@ def real_dir(p: Path, what: str) -> Path:
 
 
 def read_nofollow(p: Path, what: str) -> bytes:
+    """The bytes of a regular file at p, read without following a symlink at p. The open never waits (a
+    FIFO, socket or device opens or fails at once under O_NONBLOCK), and the file is judged by fstat on
+    the descriptor that is read, so there is no window between the check and the read."""
     real_dir(p.parent, what)
     try:
-        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         raise Reject(f"{what}: missing") from None
     except OSError as e:
         raise Reject(f"{what}: cannot open without following links ({e.strerror})") from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise Reject(f"{what}: not a regular file")
     with os.fdopen(fd, "rb") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise Reject(f"{what}: not a regular file")
         return f.read()
 
 

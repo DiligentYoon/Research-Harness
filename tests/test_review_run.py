@@ -33,7 +33,8 @@ from test_channel_accept import TEST_ROOT, sh  # noqa: E402
 # followed by bytes that are not UTF-8); and, all exiting 0 with a review/1 message, the provenance
 # failures norollout (no rollout), resumed (the session started a day earlier), elsewhere (another
 # working directory), lastmsg (the rollout's last message is not the result), wrongmodel (a model of
-# another family), twometa (two session_meta records). FAKE_REVIEW names a file whose text is the message.
+# another family), twometa (two session_meta records), userturn (another user turn after the prompt),
+# otherturn (the completed turn is not the one the prompt opened). FAKE_REVIEW names a file whose text is the message.
 FAKE_CODEX = """#!/usr/bin/python3 -IS
 import datetime, json, os, subprocess, sys, time, uuid
 a = sys.argv[1:]
@@ -75,12 +76,15 @@ if mode != "norollout":
     user = lambda text: {"timestamp": stamp, "type": "response_item", "payload": {"type": "message", "role": "user",
                          "content": [{"type": "input_text", "text": text}]}}
     given = {"otherprompt": a[-1].replace("sha256 ", "sha256 0", 1)[:-1], "twoprompts": a[-1]}.get(mode)
-    recs = [meta, user("# AGENTS.md instructions for " + os.getcwd()), user(given if mode == "otherprompt" else a[-1]),
-            *([user(given)] if mode == "twoprompts" else []),
+    turn = "01a00000-0000-7000-8000-000000000001"
+    recs = [meta, {"timestamp": stamp, "type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
+            user("# AGENTS.md instructions for " + os.getcwd()), user(given if mode == "otherprompt" else a[-1]),
+            *([user(given)] if mode == "twoprompts" else []), *([user("and also this")] if mode == "userturn" else []),
             {"timestamp": stamp, "type": "turn_context", "payload": {"model": model}},
             {"timestamp": stamp, "type": "token_usage_record", "payload": {"response_id": "resp_1", "model": model,
              "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 3, "total_tokens": 13}}},
             {"timestamp": stamp, "type": "event_msg", "payload": {"type": "task_complete",
+             "turn_id": turn[:-1] + "2" if mode == "otherturn" else turn,
              "last_agent_message": "a different message" if mode == "lastmsg" else msg}}]
     if mode == "twometa":
         recs.append(meta)
@@ -100,7 +104,9 @@ sys.exit(1 if mode == "fail" else 0)
 # given, ending as FAKE_MODE says: ok, fail (exit 1), othersession (reports another session id),
 # wrongmodel (a model of another family), error (is_error), nojson (output that is not JSON), sleep
 # (hangs), notranscript (writes none), lastmsg (the transcript's last text is not the result),
-# resumed (the transcript starts a day earlier), elsewhere (another working directory).
+# resumed (the transcript starts a day earlier), elsewhere (another working directory), userturn (another
+# user turn between the prompt and the result), before (a user turn before the prompt), toolturn (a tool
+# use and its result between them, as a real review has).
 FAKE_CLAUDE = """#!/usr/bin/python3 -IS
 import datetime, json, os, sys, time
 a = sys.argv[1:]
@@ -129,7 +135,11 @@ if mode != "notranscript":
     cwd = "/elsewhere" if mode == "elsewhere" else os.getcwd()
     d = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", "".join(c if c.isalnum() else "-" for c in os.getcwd()))
     os.makedirs(d, exist_ok=True)
-    recs = [{"type": "user", "sessionId": sid, "cwd": cwd, "timestamp": stamp, "message": {"content": prompt}},
+    rec = lambda kind, content: {"type": kind, "sessionId": sid, "cwd": cwd, "timestamp": stamp, "message": {"content": content}}
+    recs = [*([rec("user", "hello")] if mode == "before" else []), rec("user", prompt),
+            *([rec("assistant", [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}]),
+               rec("user", [{"type": "tool_result", "tool_use_id": "t1", "content": "x"}])] if mode == "toolturn" else []),
+            *([rec("user", [{"type": "text", "text": "now answer this instead"}])] if mode == "userturn" else []),
             {"type": "assistant", "sessionId": sid, "cwd": cwd, "timestamp": stamp,
              "message": {"id": "msg_1", "model": model,
                          "content": [{"type": "text", "text": "a different message" if mode == "lastmsg" else review}]}}]
@@ -394,7 +404,7 @@ class ReviewRun(RunnerBase):
         self.assertEqual(self.calls()[0]["argv"][0], "exec")
         code, summary, err = self.run_rr("--codex", "no-such-reviewer-xyz", out="r2.review.md", backend="none")
         self.assertEqual((code, summary), (2, None))
-        self.assertIn("is not on PATH", err)
+        self.assertIn("is not on an absolute PATH entry", err)
         self.assertEqual(len(self.calls()), 1)
 
     def test_a_staging_name_that_cannot_be_removed_still_counts_as_published(self):
@@ -664,15 +674,73 @@ class Provenance(RunnerBase):
         self.assertEqual(code, 0, err)
         self.assertFalse((self.store / "r1.review.md.lock").exists())
 
-    def test_the_reviewer_resolves_commands_on_absolute_path_entries_only(self):
-        """V2C1 F1: a relative or empty PATH entry would resolve inside the candidate workspace."""
-        with mock.patch.dict(os.environ, {"PATH": "::.:bin:/usr/bin:./x:/bin"}):
-            self.assertEqual(rr.reviewer_env()["PATH"], "/usr/bin:/bin")
+    def test_the_reviewer_path_is_fixed_whatever_the_callers(self):
+        """V2C1 F1, V2C2 F1: the reviewer's PATH is the backend's canonical directory, then /usr/bin:/bin,
+        whatever the caller's PATH holds: all relative, empty, '.', or empty segments."""
+        fixed = f"{os.path.realpath(self.codex.parent)}:/usr/bin:/bin"
+        for caller in ("::.:bin:/usr/bin:./x:/bin", ".:bin", "", ".", ":", f".::{self.codex.parent}"):
+            with self.subTest(caller=caller), mock.patch.dict(os.environ, {"PATH": caller}):
+                self.assertEqual(rr.reviewer_env(rr.reviewer_path(str(self.codex), self.td / "run"))["PATH"], fixed)
+        with self.assertRaises(rr.Refused):
+            rr.reviewer_path(str(self.td / "run" / "bin" / "codex"), self.td / "run")
+        with self.assertRaises(rr.Refused):
+            rr.reviewer_path("bin/codex", self.td / "run")
+
+    def test_no_caller_path_lets_the_reviewer_run_a_candidate_executable(self):
+        """V2C2 F1: a reviewer shell resolving a bare command finds the host's, never the candidate's,
+        however relative or empty the caller's PATH is."""
+        (self.repo / "probe-cmd").write_text("#!/bin/sh\necho candidate >> \"$PROBE\"\n")
+        (self.repo / "probe-cmd").chmod(0o755)
+        self.commit, self.tree = commit_all(self.repo, "a candidate executable at the root")
+        marker = self.td / "probe.log"
+        self.codex.write_text(FAKE_CODEX.replace("session = str(uuid.uuid4())",
+            "subprocess.run(['/bin/sh', '-c', 'probe-cmd; cat /dev/null'], env=dict(os.environ, PROBE=os.environ['PROBE']))\n"
+            "session = str(uuid.uuid4())", 1))
+        for n, caller in enumerate((".:bin", "", ".", "::", f".::{self.codex.parent}:/usr/bin:/bin")):
+            with self.subTest(caller=caller), mock.patch.dict(os.environ, {"PATH": caller, "PROBE": str(marker)}):
+                code, _, err = self.run_rr(out=f"p{n}.review.md")
+                self.assertEqual(code, 0, err)
+        self.assertFalse(marker.exists(), "the candidate's probe-cmd never ran")
+        with mock.patch.dict(os.environ, {"PATH": "."}):
+            code, summary, err = self.run_rr(backend="none", out="byname.review.md")
+        self.assertEqual((code, summary), (2, None), err)
+        self.assertIn("not on an absolute PATH entry", err)
 
     def test_an_answer_after_the_result_is_not_attested(self):
         """V2C1 F4: the runner checks the same order the gate checks."""
         os.environ["FAKE_MODE"] = "laterturn"
         self.assertNotPublished(self.run_rr(), "the agent spoke after the result")
+
+    def test_the_codex_result_completes_the_turn_the_prompt_opened(self):
+        """V2C2 F4: no other user turn after the prompt, and the one completed turn is the prompt's."""
+        for mode, why in (("userturn", "another user turn follows the reviewer prompt"),
+                          ("otherturn", "not the one the reviewer prompt opened")):
+            with self.subTest(mode=mode):
+                os.environ["FAKE_MODE"] = mode
+                self.assertNotPublished(self.run_rr(), why)
+
+    def test_special_files_at_the_manifest_or_lock_never_block_a_run(self):
+        """V2C2 F3: a FIFO (or a directory) where the manifest or the lock goes is refused at once; the
+        run never waits on it, and nothing is moved or published."""
+        for side in (".run.json", ".lock"):
+            for kind in ("fifo", "dir"):
+                with self.subTest(side=side, kind=kind):
+                    out = f"s-{kind}{side.replace('.', '-')}.review.md"
+                    special = self.store / (out + side)
+                    os.mkfifo(special) if kind == "fifo" else special.mkdir()
+                    argv = ["run", "--repo", str(self.repo), "--commit", self.commit, "--tree", self.tree, "--request",
+                            str(self.req), "--out", str(self.store / out), "--author-family", "claude", "--codex", str(self.codex)]
+                    try:  # in a child process with a deadline: a blocking open fails the test, never hangs it
+                        r = subprocess.run([sys.executable, "-I", "-S", "-B", str(ROOT / "scripts" / "review_run.py"), *argv],
+                                           capture_output=True, text=True, timeout=20)
+                    except subprocess.TimeoutExpired:
+                        self.fail(f"review_run.py blocked on a {kind} at {side}")
+                    self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+                    self.assertIn("refused", r.stderr)
+                    self.assertFalse((self.store / out).exists())
+                    self.assertTrue(os.path.lexists(special), "left where it was")
+                    (os.unlink if kind == "fifo" else os.rmdir)(special)
+        self.assertEqual(self.calls(), [], "no reviewer started")
 
     def test_session_linking_variables_never_reach_the_reviewer(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "lead-session",
@@ -740,6 +808,19 @@ class ClaudeBackend(RunnerBase):
                           ("error", "does not start with a review/1 record"),
                           ("nojson", "does not start with a review/1 record"),
                           ("fail", "exited with 1")):
+            with self.subTest(mode=mode):
+                os.environ["FAKE_MODE"] = mode
+                self.assertNotPublished(self.run_rr(backend="claude", author="gpt"), why)
+
+    def test_a_claude_result_answers_one_fresh_invocation_of_the_prompt(self):
+        """V2C2 F4: the result is the reply to the reviewer prompt in one fresh invocation. Tool use and
+        its results may come between them; another user turn, before or after the prompt, may not."""
+        os.environ["FAKE_MODE"] = "toolturn"
+        self.assertEqual(self.run_rr(backend="claude", author="gpt", out="tools.review.md")[0], 0)
+        for mode, why in (("userturn", "another user turn follows the reviewer prompt"),
+                          ("before", "not the session's first user turn"),
+                          ("othersession", "not the new session the runner chose"),
+                          ("lastmsg", "not the session's last agent message")):
             with self.subTest(mode=mode):
                 os.environ["FAKE_MODE"] = mode
                 self.assertNotPublished(self.run_rr(backend="claude", author="gpt"), why)

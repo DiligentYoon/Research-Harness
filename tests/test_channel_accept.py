@@ -313,6 +313,44 @@ class StaticChecks(Base):
         self.assertEqual((out / "subst.txt").read_text(), "$Format:%H$\n")
 
 
+class ReadNoFollow(unittest.TestCase):
+    """V2C2 F3: the safe-read primitive accepts a regular file only, and never waits on a special file."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.d = Path(self._td.name)
+        self.addCleanup(self._td.cleanup)
+
+    def read(self, p):
+        """read_nofollow in a child process with a deadline, so a hang fails the test instead of the suite."""
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import channel_accept as ca; from pathlib import Path\n"
+                "try:\n    sys.stdout.write(ca.read_nofollow(Path(sys.argv[2]), 'x').decode())\n"
+                "except ca.Reject as e:\n    sys.stdout.write('REJECT ' + str(e))\n")
+        return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code, str(ROOT / "scripts"), str(p)],
+                              capture_output=True, text=True, timeout=10).stdout
+
+    def test_regular_file_passes(self):
+        (self.d / "f").write_text("data")
+        self.assertEqual(self.read(self.d / "f"), "data")
+
+    def test_symlink_fifo_directory_socket_device_are_rejected_at_once(self):
+        import socket
+        (self.d / "f").write_text("data")
+        (self.d / "link").symlink_to(self.d / "f")
+        os.mkfifo(self.d / "fifo")
+        (self.d / "dir").mkdir()
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        sock.bind(str(self.d / "sock"))
+        for p, why in ((self.d / "link", "cannot open without following links"), (self.d / "fifo", "not a regular file"),
+                       (self.d / "dir", "not a regular file"), (self.d / "sock", "cannot open"),
+                       (Path("/dev/null"), "not a regular file")):
+            with self.subTest(p.name):
+                out = self.read(p)  # a blocking open would hit the timeout and raise
+                self.assertTrue(out.startswith("REJECT"), out)
+                self.assertIn(why, out)
+
+
 class StrictJson(unittest.TestCase):
     def test_duplicate_key_and_nonfinite_rejected(self):
         for bad in ('{"a": 1, "a": 2}', '{"a": NaN}', '{"a": Infinity}'):

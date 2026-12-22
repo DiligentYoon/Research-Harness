@@ -50,7 +50,8 @@ starts with a ```json block holding a review/1 object, and the session log the b
 (codex: the rollout under $CODEX_HOME/sessions; claude: the transcript under
 $CLAUDE_CONFIG_DIR/projects, for the session id the runner chose; the one log the CLI keeps for
 it) shows a new session (only that session, in this run's workspace, started after the launch,
-one completed turn whose last agent message is the result, after the prompt, nothing said after)
+prompted first (claude) and answered with the result in reply to that prompt: no other user turn
+after it, one completed turn (codex: the turn the prompt opened), nothing said after the result)
 that used models of the backend's family and was prompted once, with the prompt naming the
 commit, tree, round and every input with its sha256, is anything published: first the review-run/1 manifest
 at --out.run.json, then the review at --out, each by one create-only link; --out must not exist.
@@ -66,15 +67,17 @@ on the same --out is refused. The kernel releases the lock when the process ends
 so a stopped run never blocks a later one; a review-run/1 manifest such a run left without its
 review (stopped between the two links) is moved aside to --out.run.json.orphan-<random> by the
 next run, and anything else there refuses the run. No --out may end in .run.json or .lock (the
-names of another --out's manifest and lock). Every reviewer command resolves only on absolute PATH
-entries, never inside the candidate workspace. A reviewer still running at
+names of another --out's manifest and lock); a FIFO, device or directory at either name refuses the
+run at once (opened non-blocking, judged by fstat). The reviewer runs with a fixed PATH: the
+canonical directory of the backend executable, then /usr/bin:/bin, never the caller's PATH, so no
+empty, relative or candidate entry takes part in its command search. A reviewer still running at
 --timeout is killed (processes it started may outlive it); one whose exit is seen only after
 --timeout of elapsed time is also a timeout, though nothing was killed. The temporary directory
 is removed on the way out, best effort. Prints a JSON summary with the session id, its log and the
 usage the backend reports; exits 0 when --out was published, 2 when the run was refused before its
 temporary directory was made (options, identity, symlinks, input files, the reviewer executable,
 a same-family reviewer, another run publishing to --out), 1 for every other ending. A relative --exe is resolved against the
-caller's directory and a bare name on PATH, and must be an executable regular file (a symlink to
+caller's directory and a bare name on the caller's absolute PATH entries only, and must be an executable regular file (a symlink to
 one counts), before the run.
 """
 import argparse
@@ -85,6 +88,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -272,12 +276,25 @@ def absolute_path(path: str) -> str:
     return ":".join(p for p in path.split(":") if os.path.isabs(p))
 
 
-def reviewer_env() -> dict:
-    """The caller's environment without session links, with PATH reduced to absolute entries, and with git
-    neutralized: no global or system config (so no aliases, pagers, diff drivers or text-conversion
-    helpers) and no optional index writes."""
+SAFE_PATH = ca.GIT_ENV["PATH"]  # /usr/bin:/bin
+
+
+def reviewer_path(exe: str, root: Path) -> str:
+    """The reviewer's fixed command search path: the canonical directory the backend executable was found
+    in (its runtime, such as node, sits beside it), then /usr/bin:/bin. Built from absolute paths the
+    runner resolved, never from the caller's PATH: no empty, relative or candidate entry can take part."""
+    d, r = os.path.realpath(os.path.dirname(exe)), os.path.realpath(root)
+    if not os.path.isabs(exe) or ":" in d or d == r or d.startswith(r + os.sep):
+        raise Refused(f"the reviewer executable's directory {d} cannot be the reviewer's PATH")
+    return ":".join(dict.fromkeys([d, *SAFE_PATH.split(":")]))
+
+
+def reviewer_env(path: str) -> dict:
+    """The caller's environment without session links, with the fixed PATH from reviewer_path() in place
+    of the caller's, and with git neutralized: no global or system config (so no aliases, pagers, diff
+    drivers or text-conversion helpers) and no optional index writes."""
     env = {k: v for k, v in os.environ.items() if not SESSION_LINK.fullmatch(k) and not k.startswith("GIT_")}
-    env["PATH"] = absolute_path(env.get("PATH", os.defpath))  # never resolve a command inside the candidate
+    env["PATH"] = path  # never resolve a command inside the candidate, nor through a relative entry
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat",
                GIT_TERMINAL_PROMPT="0")
     return env
@@ -359,12 +376,26 @@ def user_texts(backend: str, o: dict) -> list:
     return []
 
 
+def user_turn(backend: str, o: dict) -> bool:
+    """Whether one session-log record is a user turn of any form (a prompt, not a tool result)."""
+    if backend == "codex":
+        p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+        return o.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "user"
+    m = o.get("message")
+    if o.get("type") != "user" or o.get("isMeta") or not isinstance(m, dict):
+        return False
+    c = m.get("content")
+    return not (isinstance(c, list) and c and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in c))
+
+
 def session_evidence(backend: str, data: bytes, session: str, workspace: str, review: bytes, since,
                      prompt_text: str) -> dict:
     """What the session log shows: {"problems": [...], "models": [...], "provider": str or None}. A new
     session of this run names only this session, ran in this run's workspace, started at or after
     `since`, was prompted once as a reviewer, with exactly prompt_text (which names every input and its
-    sha256), and its last agent message is the review."""
+    sha256), and its last agent message is the review, given in answer to that prompt: no other user
+    turn follows the prompt, and for codex the one completed turn is the turn the prompt opened; for
+    claude the prompt is the session's first user turn."""
     problems, models, last, provider, started = [], set(), None, None, None
     records = list(jsonl(data))
     prompts = [(n, t) for n, o in enumerate(records) for t in user_texts(backend, o) if t.startswith(PROMPT_HEAD)]
@@ -373,23 +404,31 @@ def session_evidence(backend: str, data: bytes, session: str, workspace: str, re
     elif prompts[0][1].rstrip("\n") != prompt_text.rstrip("\n"):
         problems.append("the session was not given the inputs the manifest names")
     asked = prompts[0][0] if prompts else len(records)
+    turns = [n for n, o in enumerate(records) if user_turn(backend, o)]
+    if any(n > asked for n in turns):
+        problems.append("another user turn follows the reviewer prompt")
     answered = -1  # the record holding the result; it must come after the prompt, and nothing the agent says after it
     if backend == "codex":
-        metas, completed, spoke = [], [], -1
+        metas, completed, spoke, opened = [], [], -1, []
         for n, o in enumerate(records):
             p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
             if o.get("type") == "session_meta":
                 metas.append(p)
             elif o.get("type") in ("turn_context", "token_usage_record") and isinstance(p.get("model"), str):
                 models.add(p["model"])
+            elif o.get("type") == "event_msg" and p.get("type") == "task_started":
+                opened.append((n, p.get("turn_id")))
             elif o.get("type") == "event_msg" and p.get("type") == "task_complete":
-                completed.append(n)
+                completed.append((n, p.get("turn_id")))
                 last = p.get("last_agent_message")
             elif o.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "assistant":
                 spoke = n
         if len(completed) != 1:
             problems.append(f"the rollout holds {len(completed)} completed turns, not one")
-        answered = completed[-1] if completed else -1
+        answered = completed[-1][0] if completed else -1
+        if len(opened) != 1 or not completed or not isinstance(opened[0][1], str) \
+                or completed[-1][1] != opened[0][1] or not opened[0][0] < asked:
+            problems.append("the completed turn is not the one the reviewer prompt opened")
         if spoke > answered:
             problems.append("the agent spoke after the result")
         if len(metas) != 1:
@@ -424,6 +463,8 @@ def session_evidence(backend: str, data: bytes, session: str, workspace: str, re
             problems.append("the transcript holds records of another session")
         if cwds != {workspace}:
             problems.append("the session did not run in the fresh workspace")
+        if any(n < asked for n in turns):
+            problems.append("the reviewer prompt is not the session's first user turn")
     if prompts and answered < asked:
         problems.append("the result does not answer the reviewer prompt (it comes before it)")
     if started is None or (since is not None and started < since - _dt.timedelta(seconds=1)):
@@ -523,9 +564,9 @@ def remove(root: Path):
 
 
 def resolve_exe(name: str) -> str:
-    exe = name if "/" in name else shutil.which(name)
+    exe = name if "/" in name else shutil.which(name, path=absolute_path(os.environ.get("PATH", os.defpath)))
     if not exe:
-        raise Refused(f"the reviewer executable {name} is not on PATH")
+        raise Refused(f"the reviewer executable {name} is not on an absolute PATH entry")
     exe = os.path.abspath(exe)  # resolved here, never inside the candidate's workspace
     if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):  # isfile follows a symlink to its target
         raise Refused(f"the reviewer executable {exe} is not an executable file")
@@ -554,7 +595,10 @@ def hold(out: Path):
     the file is removed while still held, and a lock on a file that is no longer <out>.lock is retried."""
     path = out.with_name(out.name + ".lock")
     while True:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):  # never waits on, nor locks, a FIFO or device there
+            os.close(fd)
+            raise Refused(f"{path} is not a regular file")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -634,6 +678,11 @@ def run_held(ns) -> int:
         exe = resolve_exe(ns.exe or backend)
         orphan = set_aside(man) if os.path.lexists(man) else None  # a stopped run's: no publisher holds the lock
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
+        try:
+            env = reviewer_env(reviewer_path(exe, root))
+        except Refused:
+            remove(root)
+            raise
     except (Refused, OSError) as e:
         print(json.dumps({"refused": str(e)}), file=sys.stderr)
         return 2
@@ -660,7 +709,7 @@ def run_held(ns) -> int:
         with open(events, "xb") as ev:
             try:
                 code = subprocess.run(cmd, cwd=ws, input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
-                                      stdout=ev, stderr=subprocess.DEVNULL, env=reviewer_env(),
+                                      stdout=ev, stderr=subprocess.DEVNULL, env=env,
                                       timeout=ns.timeout, check=False).returncode
             except subprocess.TimeoutExpired:
                 error = "timeout"

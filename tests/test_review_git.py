@@ -112,25 +112,21 @@ class ReviewGit(unittest.TestCase):
         self.assertEqual(self.helpers_ran(), "")
 
     def test_git_is_never_resolved_inside_the_candidate(self):
-        """V2C1 F1: empty or relative PATH entries, which resolve against the workspace, are ignored."""
+        """V2C1 F1, V2C2 F1: the wrapper runs /usr/bin/git by its canonical path, never a command search, so
+        no caller PATH (empty, relative, '.', empty segments, the workspace itself) can pick a candidate git."""
         fake = self.ws / "git"  # what a candidate could commit
         fake.write_text(HELPER.format(marker=self.marker))
         fake.chmod(0o755)
-        for path in (f":{self.env['PATH']}", f".:{self.env['PATH']}", f"./:{self.env['PATH']}"):
-            with self.subTest(path):
+        rest = self.env["PATH"]
+        for path in (f":{rest}", f".:{rest}", f"./:{rest}", ".", "", ":", "::", str(self.ws), f"{self.ws}:{rest}"):
+            with self.subTest(path=path):
                 self.env["PATH"] = path
                 r = self.rg("rev-parse", "HEAD")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertRegex(r.stdout.strip(), r"^[0-9a-f]{40}$")
-        self.env["PATH"] = "."
-        r = self.rg("rev-parse", "HEAD")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("not on an absolute PATH entry", r.stderr)
-        self.env["PATH"] = str(self.ws)
-        r = self.rg("rev-parse", "HEAD")
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("git resolves inside the review workspace", r.stderr)
-        self.assertEqual(self.helpers_ran(), "")
+        del self.env["PATH"]
+        self.assertEqual(self.rg("rev-parse", "HEAD").returncode, 0, "no PATH at all")
+        self.assertEqual(self.helpers_ran(), "", "the candidate's git never ran")
 
     def test_only_the_review_workspace_repository(self):
         """Outside the workspace nothing runs; a repository-shaped directory in the candidate is ignored."""

@@ -50,10 +50,12 @@ def session_log(backend, session, workspace, text, model, given, started="2026-1
     if backend == "codex":
         recs = [{"timestamp": started, "type": "session_meta",
                  "payload": {"id": session, "timestamp": started, "cwd": workspace, "model_provider": "openai"}},
+                {"timestamp": started, "type": "event_msg", "payload": {"type": "task_started", "turn_id": "turn-1"}},
                 {"timestamp": started, "type": "response_item", "payload": {"type": "message", "role": "user",
                  "content": [{"type": "input_text", "text": given}]}},
                 {"timestamp": started, "type": "turn_context", "payload": {"model": model}},
-                {"timestamp": started, "type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": text}}]
+                {"timestamp": started, "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "turn-1",
+                                                                       "last_agent_message": text}}]
         p = rr.log_home("codex") / "2026" / "12" / "21" / f"rollout-2026-12-21T01-00-01-{session}.jsonl"
     else:
         recs = [{"type": "user", "sessionId": session, "cwd": workspace, "timestamp": started, "message": {"content": given}},
@@ -705,12 +707,49 @@ class RunManifest(Gate):
         again = json.dumps({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "x"}})
         for change, why in ((lambda ls: ls + [later], "the agent spoke after the result"),
                             (lambda ls: ls[:-1] + [again, ls[-1]], "2 completed turns, not one"),
-                            (lambda ls: [ls[0]] + ls[2:] + [ls[1]], "comes before it")):
+                            (lambda ls: ls[:2] + ls[3:] + [ls[2]], "comes before it")):
             with self.subTest(why):
                 self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=rewrite(change)))]), why)
         rv, dp = self.round1(author="gpt", reviewer="claude")
         self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=rewrite(lambda ls: ls[::-1])))]),
                            "comes before it")
+
+    def test_a_claude_result_is_the_direct_reply_in_one_fresh_invocation(self):
+        """V2C2 F4: the gate binds the review to the reply to the exact prompt, in the exact session, with
+        no other user turn before or after the prompt; a tool use and its result between them are fine."""
+        rv, dp = self.round1(author="gpt", reviewer="claude")
+
+        def rewrite(change):
+            def tamper(m):
+                log = Path(m["reviewer"]["session_log"]["path"])
+                log.write_text("".join(json.dumps(o) + "\n" for o in change([json.loads(x) for x in log.read_text().splitlines()])))
+                m["reviewer"]["session_log"]["sha256"] = ca.sha256(log.read_bytes())
+            return tamper
+
+        def turn(o, content, kind="user"):
+            return dict(o, type=kind, message={"content": content})
+        tools = lambda rs: [rs[0], turn(rs[0], [{"type": "tool_use", "id": "t", "name": "Read", "input": {}}], "assistant"),
+                            turn(rs[0], [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]), rs[1]]
+        self.assertPass(self.gate([(rv, dp, write_manifest(rv, tamper=rewrite(tools)))]))
+        other = "22222222-2222-4222-8222-222222222222"
+        for change, why in (
+                (lambda rs: [rs[0], turn(rs[0], "answer this instead"), rs[1]], "another user turn follows the reviewer prompt"),
+                (lambda rs: [rs[0], turn(rs[0], [{"type": "text", "text": "and this"}, {"type": "image"}]), rs[1]],
+                 "another user turn follows the reviewer prompt"),
+                (lambda rs: [turn(rs[0], "hello"), *rs], "not the session's first user turn"),
+                (lambda rs: [rs[0], dict(rs[1], sessionId=other)], "holds records of another session")):
+            with self.subTest(why):
+                self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=rewrite(change)))]), why)
+
+        def elsewhere(m):  # another session's log, holding this very review, named in the manifest
+            log = Path(m["reviewer"]["session_log"]["path"])
+            moved = log.with_name(f"{other}.jsonl")
+            moved.write_text(log.read_text().replace(m["reviewer"]["session_id"], other))
+            m["reviewer"]["session_log"].update(path=str(moved), sha256=ca.sha256(moved.read_bytes()))
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, tamper=elsewhere))]), "not the one log")
+        sub = '```json\n{"schema": "review/1", "id": "RV-other"}\n```\nanother review\n'
+        self.assertRefused(self.gate([(rv, dp, write_manifest(rv, log_text=sub))]),
+                           "the result is not the session's last agent message")
 
     def test_a_claude_session_log_is_checked_the_same_way(self):
         rv, dp = self.round1(author="gpt", reviewer="claude")
