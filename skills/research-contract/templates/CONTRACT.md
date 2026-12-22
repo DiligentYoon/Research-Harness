@@ -32,3 +32,15 @@
 ## 5. Safety and integrity
 - Hardware: none. Any sim-to-real step is offline analysis plus a human-only handoff.
 - What would change this contract (→ new approval):
+
+## 6. Autonomous campaign (D-040; write "N/A — Human-directed" otherwise)
+- Campaign id and objective; research questions the campaign explores:
+- Primary metrics (frozen for the campaign; computed by the frozen evaluator on the validation split): decision metric:  ; guardrail metrics and their limits:
+- Diagnostic metrics: free for the lead (not frozen); may be added per iteration.
+- Seeds per candidate:  ; noise rule (e.g. baseline replicates in the first iteration, band = <k> × seed SD):
+- Adoption rule (when a candidate becomes the incumbent):
+- Kinds of change allowed inside the editable prefixes (or "any"):
+- Held-out test: not used by the campaign (Human-directed only). The approval's argv template reaches it only through slot values the grant excludes:
+- Stop rules: max_iterations:  ; consecutive infrastructure failures k:  ; stagnation rule (optional):  ; deadline:
+- Discussion limits: one round per iteration with run results, at most one follow-up round; campaign-wide cap (optional):
+- Grant values (written into autonomy/1): RUN range; runs and GPU-hours; max_wall_s; kill_grace_s; kinds; slot narrowing; sandbox extras (writable caches, extra devices); gpu_shared:

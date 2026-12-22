@@ -7,6 +7,8 @@ description: Use when running a research iteration under an approved contract, p
 
 **Agents never launch simulator, GPU, or budgeted runs in V1.** They prepare packets; the human seals, reserves, and launches (docs/PROTECTED_OPS.md §3).
 
+Autonomous campaigns (D-040; `docs/AUTONOMOUS.md`) use skill `autonomous-research` instead, once the researcher has approved the campaign and installed its grant.
+
 ## One iteration
 1. **EXP note:** `experiments/notes/EXP-<n>.md` from `templates/EXP.md`, linking the approval sha256 and the hypothesis.
 1a. **Math (before implementation):** if a derivation, gradient, stability or safety condition is involved, run W3 (`math-verification`) first. A non-VERIFIED step blocks the claim that depends on it.

@@ -101,10 +101,11 @@ Rules:
 ```
 Research_harness/
   README.md  AGENTS.md  CLAUDE.md (@AGENTS.md + Claude notes)
-  docs/      ARCHITECTURE · DECISIONS · USAGE · SETUP · PROTECTED_OPS
+  docs/      ARCHITECTURE · DECISIONS · USAGE · SETUP · PROTECTED_OPS · AUTONOMOUS (D-040)
   schemas/   record formats (task, result, acceptance, approval, run, budget, ...) + examples
   skills/    implementation · cross-model-review · file-channel ·
              research-contract · experiment-loop · math-verification ·
+             autonomous-research (D-040) ·
              vendor/ (pinned third-party skills, INVENTORY.jsonl)
   scripts/   channel_accept.py (lead acceptance) · review_run.py (one review round) · review_check.py (review gate) ·
              usage_record.py ·
@@ -164,6 +165,8 @@ Read-only. Rejects: a missing or expired approval, digest mismatches, bad or sym
 Dependencies outside the snapshot (interpreters, frameworks, submodules managed by the researcher) are trusted and recorded, not sealed (D-027). A direct launch that bypasses these steps is an accepted residual risk.
 
 **Long-term direction (human, 2026-12-14):** human-operated launches are an initial restriction. Budget-constrained agent-launched experiments need an isolated runner with no hardware access and passing fixtures first, and a separate human decision. Not implemented.
+
+**Autonomous Research Mode (D-040, accepted 2026-12-22; `docs/AUTONOMOUS.md`):** a researcher-approved campaign (contract §6, approval, `autonomy/1` grant) inside which the lead runs the research loop and launches single-GPU jobs through `auto_launch.py` in a no-network job sandbox. Threat model A (trusted lead). This section describes Human-directed Mode, which applies outside a campaign.
 
 ### Recovery
 A RUN reserved but without a job identity is **ambiguous**. It is held for the human; budget is never reclaimed on a missing PID alone.
@@ -257,4 +260,4 @@ Each item is a question with a test pattern. Projects pick the relevant ones; th
 Fixture specs: `evals/fixtures/README.md`. The single-agent vs multi-agent comparison (`evals/README.md`) is separate from the gate and assumes no superiority.
 
 ## 13. Deliberately absent
-No custom orchestrator, scheduler, DB, tracker, dashboard, MCP server, auto-retry daemon, signatures, theorem-prover toolchain, or experiment-tracking server (D-009). No agent-launched research runs (D-012).
+No custom orchestrator, scheduler, DB, tracker, dashboard, MCP server, auto-retry daemon, signatures, theorem-prover toolchain, or experiment-tracking server (D-009). No agent-launched research runs outside an autonomous campaign (D-012, D-040; `docs/AUTONOMOUS.md`).

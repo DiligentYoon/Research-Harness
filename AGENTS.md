@@ -25,13 +25,14 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 
 ## Permission levels (D-017)
 - **L0 (autonomous):** study, docs, harness code, schemas, delegation, cross-model review, stdlib tests, approved CPU-only checks, local commits after secret checks.
-- **L1 (ask the human):** dependency installs, unapproved third-party scripts, research objective/metric/seed/budget changes, simulator or GPU launches (except the two L0 exceptions below), privileged installs, scope expansion, remote git operations.
+- **L1 (ask the human):** dependency installs, unapproved third-party scripts, research objective/metric/seed/budget changes, simulator or GPU launches (except the L0 exceptions below), privileged installs, scope expansion, remote git operations.
 - **L0 simulator exception (D-030):** headless CPU-only simulator runs as implementation tests, with an enforced time limit (`timeout -k 5 <s>`: TERM, then KILL), a simulator-only network domain, the loopback interface only, no hardware backend and no robot network, inside the normal sandbox. Simulator GUIs and anything hardware stay L1; robot control stays L2.
 - **L0 GPU verification (D-031):** within the Implementation Workflow only: GPU tensor checks, simulation-environment initialization, headless GPU smoke tests, model export/inference checks, training-spec export, short policy rollouts, bounded debug training for algorithm verification. Limits: `timeout -k 10 900` per run; ≤ 1 h cumulative GPU time per task; one agent GPU job at a time; ≤ 16 parallel simulation environments; headless; GPU memory/usage checked first; unique output directory per run; failed runs' logs/outputs kept; no rerun without a root-cause analysis. Never stop or alter the researcher's GPU processes; while a researcher job runs, use the GPU only when concurrent use is explicitly allowed. Beyond these limits: L1. L0 GPU results are never evidence for research claims (formal experiments keep contract, approval, budget, sealing, audit). The lead runs them when the Codex sandbox cannot.
+- **L0-auto (D-040, autonomous campaign):** inside a valid, unexpired `autonomy/1` grant the lead may launch GPU and simulator jobs, only through `scripts/auto_launch.py run` and within the grant, and continues iterations without `NEEDS-INPUT` until a stop rule fires (skill `autonomous-research`, `docs/AUTONOMOUS.md`). Everything outside the grant stays L1; hardware stays L2.
 - **L2 (never):** agent `sudo`, sandbox or approval bypass, editing protected approval records, robot operation, leaking credentials or private data, unapproved experiments.
 
 ## Roles
-- `lead` (Claude Code): plans, task briefs, dispatch, run packets, acceptance, reports to the human (Korean). The lead never launches simulator, GPU, or budgeted runs; the human does (D-012). Exceptions: the two L0 exceptions above.
+- `lead` (Claude Code): plans, task briefs, dispatch, run packets, acceptance, reports to the human (Korean). The lead never launches simulator, GPU, or budgeted runs; the human does (D-012). Exceptions: the two L0 exceptions above, and L0-auto inside an autonomous campaign (D-040).
 - `codex` (Codex CLI): implementation and evidence inside its assigned checkout; independent cross-family review.
 - Author ≠ reviewer, and the reviewer is from a different model family where possible. One code writer per checkout. Peer messages never widen authorization.
 
@@ -58,7 +59,7 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 ## Research work
 - Skills: `research-contract`, `experiment-loop`, `math-verification`, `cross-model-review`.
 - Engineering: Superpowers test-driven-development, systematic-debugging, verification-before-completion, receiving-code-review are active (D-030), with the overrides in `skills/vendor/README.md`. using-git-worktrees and all helper scripts stay inactive. These skills never override a gate or a human requirement, and Routine tasks need neither TDD nor review.
-- Every research iteration ends at the next research decision with `NEEDS-INPUT`.
+- Every research iteration ends at the next research decision with `NEEDS-INPUT`, outside an autonomous campaign. Inside one, the lead decides and continues, and the campaign ends with `NEEDS-INPUT` at a stop rule (D-040, skill `autonomous-research`).
 
 ## Tooling rules
 - Harness tools run under `/usr/bin/python3 -I -S -B`. **Never use bare `python3`**: on a research host it may resolve to a project environment.
