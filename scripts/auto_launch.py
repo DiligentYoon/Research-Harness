@@ -364,8 +364,31 @@ def ledger_line(kind, run_id, a_sha, r_sha, units_) -> str:
                       separators=(",", ":"))
 
 
+def live_jobs() -> list[str]:
+    """Processes of this user that belong to a harness job (their environment carries RESEARCH_RUN_ID, which
+    only run_sandboxed sets): a job whose supervisor is gone, still ending, in any campaign or exec."""
+    found, me = [], os.getuid()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            if os.stat(f"/proc/{entry}").st_uid != me:
+                continue
+            with open(f"/proc/{entry}/environ", "rb") as f:
+                env = f.read()
+        except OSError:
+            continue
+        for item in env.split(b"\0"):
+            if item.startswith(b"RESEARCH_RUN_ID="):
+                found.append(f"{entry}:{item[16:].decode('utf-8', 'replace')}")
+                break
+    return found
+
+
 def gpu_lock(cfg: Config, block=False):
-    """The host GPU lock (an fd holding an exclusive flock), or Busy."""
+    """The host GPU lock (an fd holding an exclusive flock), or Busy. The lock is free only when no supervisor
+    holds it and no process of an earlier harness job is still alive (a job that closed its inherited lock
+    fd, or whose supervisor died); with block, wait for both."""
     cfg.gpu_lock.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(cfg.gpu_lock, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     try:
@@ -373,6 +396,11 @@ def gpu_lock(cfg: Config, block=False):
     except BlockingIOError:
         os.close(fd)
         raise Busy("gpu busy: a harness GPU job is running") from None
+    while (left := live_jobs()):
+        if not block:
+            os.close(fd)
+            raise Busy(f"gpu busy: an earlier harness job is still ending ({', '.join(left[:3])})")
+        time.sleep(1)
     return fd
 
 
@@ -414,7 +442,8 @@ def sandbox_argv(job_dir: str, rw_extra, devices_extra, env: dict, info_fd: int,
 
 
 def under_masked(path: str) -> bool:
-    return any(path == m or path.startswith(m + "/") for m in MASKED)
+    """True if the path, as spelled or as resolved through links, lies under a tree masked in the sandbox."""
+    return any(p == m or p.startswith(m + "/") for p in (path, os.path.realpath(path)) for m in MASKED)
 
 
 def pid_namespace(pid: int):
@@ -424,23 +453,13 @@ def pid_namespace(pid: int):
         return None
 
 
-def namespace_alive(inode: int) -> bool:
-    """True if any process of ours is still in the pid namespace with this inode (a job still ending)."""
-    for entry in os.listdir("/proc"):
-        if entry.isdigit() and pid_namespace(int(entry)) == inode:
-            return True
-    return False
-
-
-def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, log_path, lock_fd=None,
-                  on_start=None) -> dict:
+def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, log_path, lock_fd=None) -> dict:
     """Run argv in the sandbox under the wall-time limit, on absolute deadlines from the start: SIGTERM to the
     job at wall_s, SIGKILL at wall_s + grace_s - KILL_MARGIN_S (sandbox setup counts). Signals go through a
     pidfd of the job, opened and then checked to be in the pid namespace bwrap reported, so they never
     reach a recycled pid. The job is the namespace's first process; the kernel ends every other process of
     the namespace before the first one exits, so waiting for it on the pidfd means the whole sandbox has
-    ended before the time is measured. on_start(info) records the namespace for recovery. The GPU lock
-    (lock_fd) is also inherited by the job. Returns the finish fields (state exited | timeout |
+    ended before the time is measured. The GPU lock (lock_fd) is also inherited by the job. Returns the finish fields (state exited | timeout |
     sandbox-failed, exit code, measured wall time, unrounded)."""
     r, w = os.pipe()
     started = stamp()
@@ -467,8 +486,6 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
         if pid_namespace(child) != ns_inode:  # exited and recycled before the open: not our job
             os.close(pidfd)
             pidfd = None
-        elif on_start is not None:
-            on_start({"child_pid": child, "pid_namespace": ns_inode})
     except (ValueError, KeyError, TypeError, ProcessLookupError):
         pass
     timed_out = False
@@ -490,7 +507,7 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
                 continue
         code = p.wait()
         if pidfd is not None:  # bwrap may have been killed first: wait for the namespace's first process itself
-            select.select([pidfd], [], [], 60)
+            select.select([pidfd], [], [])
     finally:
         if pidfd is not None:
             os.close(pidfd)
@@ -540,11 +557,6 @@ def finalize_open(ctx: dict, runs_dir: Path) -> list[str]:
                 led.append(ledger_line("consume", rid, res["approval_sha256"], res["run_sha256"], units_))
                 done.append(f"{rid}: consume recorded from finish.json")
             elif launch_p.exists():
-                sbx = rdir / "sandbox.json"
-                if sbx.exists():
-                    ns_inode = cc.loads(cc.read_plain(sbx, "sandbox.json").decode("utf-8")).get("pid_namespace")
-                    if cc.is_int(ns_inode) and namespace_alive(ns_inode):
-                        raise Busy(f"gpu busy: {rid}'s job is still ending (its supervisor is gone)")
                 write_new(fin_p, jbytes({"schema": "finish/1", "run_id": rid, "run_sha256": res["run_sha256"],
                                          "state": "interrupted", "exit_code": None, "wall_s": None,
                                          "started_at": None, "ended_at": None, "finalized_at": stamp()}))
@@ -599,10 +611,14 @@ def runs_dir_of(ns, ctx: dict) -> Path:
     pin = ctx["camp"] / "runs_root"
     given = Path(os.path.abspath(os.path.expanduser(ns.runs_root))) if ns.runs_root else None
     if pin.exists():
-        rec = cc.loads(cc.read_plain(pin, "runs_root").decode("utf-8"))
-        if not isinstance(rec, dict) or not isinstance(rec.get("runs_root"), str):
-            raise Refused(f"{pin} is malformed")
-        root = Path(rec["runs_root"])
+        text = cc.read_plain(pin, "runs_root").decode("utf-8")
+        if text.startswith("{"):
+            rec = cc.loads(text)
+            if not isinstance(rec, dict) or not isinstance(rec.get("runs_root"), str):
+                raise Refused(f"{pin} is malformed")
+            root = Path(rec["runs_root"])
+        else:  # the earlier plain form: the path and one newline
+            root = Path(text[:-1] if text.endswith("\n") else text)
         if given is not None and given != root:
             raise Refused(f"this campaign's runs root is {root}; --runs-root {given} differs")
     else:
@@ -737,8 +753,7 @@ def supervise(rdir: Path, lock_fd: int) -> int:
         "env_names": sorted(spec["env"]), "pid": os.getpid(), "host": socket.gethostname(), "started_at": stamp()}),
         mode=0o644)
     fin = run_sandboxed(spec["argv"], spec["env"], spec["job_dir"], spec["rw_extra"], spec["devices_extra"],
-                        spec["wall_s"], spec["kill_grace_s"], rdir / "output.log", lock_fd=lock_fd,
-                        on_start=lambda info: write_new(rdir / "sandbox.json", jbytes(info), mode=0o644))
+                        spec["wall_s"], spec["kill_grace_s"], rdir / "output.log", lock_fd=lock_fd)
     write_new(rdir / "finish.json", jbytes({"schema": "finish/1", "run_id": spec["run_id"],
                                             "run_sha256": spec["run_sha256"], **fin}))
     with Appender(Path(spec["ledger"])) as led:

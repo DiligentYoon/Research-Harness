@@ -243,6 +243,17 @@ class Run(AutoBase):
         self.assertEqual(code, 1)
         self.assertIn("runs root", err["refused"])
 
+    def test_plain_runs_root_pin_is_read(self):  # AU3 F6: the earlier plain-text pin
+        self.camp.mkdir(parents=True, exist_ok=True)
+        (self.camp / "runs_root").write_text(str(self.runs_root) + "\n")
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 0, out)
+        self.finish(out["run_id"])
+        args = self.campaign_args()
+        i = args.index("--runs-root")
+        code, st = self.call("status", *(args[:i] + args[i + 2:]))
+        self.assertEqual((code, st["runs"][0]["state"]), (0, "finished"))
+
     def test_runs_root_rules(self):  # AU2 F5 (exact path kept), F7 (never under a masked tree)
         self.runs_root = self.td / "runs "
         code, out = self.run_job("ok")
@@ -254,6 +265,11 @@ class Run(AutoBase):
         code, st = self.call("status", *(args[:i] + args[i + 2:]))
         self.assertEqual((code, st["runs"][0]["state"]), (0, "finished"))
         (self.camp / "runs_root").unlink()
+        (self.td / "runs-alias").symlink_to("/var/tmp")  # AU3 F5: an alias into a masked tree
+        self.runs_root = self.td / "runs-alias"
+        code, out = self.run_job("ok", seed=2)
+        self.assertEqual(code, 1)
+        self.assertIn("masked", out["refused"])
         self.runs_root = Path("/var/tmp/autotest-runs")
         code, out = self.run_job("ok", seed=2)
         self.assertEqual(code, 1)
@@ -369,6 +385,8 @@ class Gate(AutoBase):
         self.assertEqual(runs_after, runs_before)
 
     def test_grant_problems(self):  # F-AUTO-GATE-1
+        self.alias = self.td / "cache-alias"
+        self.alias.symlink_to("/run")  # AU3 F3: an alias into a masked tree
         cases = [({"approval_sha256": "0" * 64}, "bound to another approval", 1),
                  ({"expires": (NOW - dt.timedelta(minutes=1)).isoformat(timespec="seconds")}, "expired", 4),
                  ({"budget": {"runs": 21, "gpu_hours": 0.5}}, "exceeds the approval budget", 1),
@@ -376,7 +394,8 @@ class Gate(AutoBase):
                  ({"slots": {"nope": "x"}}, "narrows slots", 1),
                  ({"campaign": "C002"}, "must be named C002", 1),
                  ({"kill_grace_s": 1}, "kill_grace_s", 1),
-                 ({"sandbox": {"rw_extra": ["/run/user/x"], "devices_extra": []}}, "masked", 1)]
+                 ({"sandbox": {"rw_extra": ["/run/user/x"], "devices_extra": []}}, "masked", 1),
+                 ({"sandbox": {"rw_extra": [str(self.alias)], "devices_extra": []}}, "masked", 1)]
         original = dict(self.grant)
         for change, expect, code in cases:
             with self.subTest(change=change):
@@ -464,10 +483,11 @@ class Recovery(AutoBase):
         self.assertEqual((code, out2["run_id"]), (0, "R002"))
         self.finish("R002")
 
-    def test_a_job_still_ending_blocks_recovery(self):  # AU2 F2: the namespace must be empty first
+    def test_a_job_still_ending_blocks_every_launch(self):  # AU2 F2, AU3 F2: no receipt needed, host-wide
         r, w = os.pipe()
         sleeper = subprocess.Popen([al.BWRAP, "--unshare-all", "--as-pid-1", "--ro-bind", "/", "/", "--proc", "/proc",
-                                    "--dev", "/dev", "--info-fd", str(w), "--", "/bin/sleep", "30"], pass_fds=(w,))
+                                    "--dev", "/dev", "--info-fd", str(w), "--clearenv", "--setenv", "RESEARCH_RUN_ID",
+                                    "R001", "--", "/bin/sleep", "30"], pass_fds=(w,))
         os.close(w)
         raw = b""
         while not raw.rstrip().endswith(b"}"):
@@ -480,9 +500,7 @@ class Recovery(AutoBase):
         try:
             rdir = self.runs_root / "toy" / "R001"
             rdir.mkdir(parents=True)
-            (rdir / "launch.json").write_text("{}")
-            (rdir / "sandbox.json").write_text(json.dumps({"child_pid": info["child-pid"],
-                                                           "pid_namespace": info["pid-namespace"]}))
+            (rdir / "launch.json").write_text("{}")  # its supervisor died before writing anything else
             line = {"schema": "budget/1", "kind": "reserve", "run_id": "R001", "approval_sha256": self.a_sha,
                     "run_sha256": "4" * 64, "runs": 1, "gpu_hours": 0.01, "at": NOW.isoformat(timespec="seconds")}
             (self.camp / "budget.jsonl").write_text(json.dumps(line, separators=(",", ":")) + "\n")
@@ -492,6 +510,9 @@ class Recovery(AutoBase):
             self.assertIn("still ending", out["busy"])
             code, st = self.call("status", *self.campaign_args())
             self.assertEqual((code, st["gpu_job_running"]), (0, True))
+            self.assertFalse((rdir / "finish.json").exists())
+            code, out = self.call("exec", "--rw", str(self.td / "x"), "--wall-s", "5", "--", "/bin/true")
+            self.assertEqual(code, 3, out)
         finally:
             os.kill(info["child-pid"], signal.SIGKILL)  # the namespace's first process: the namespace ends
             sleeper.wait()

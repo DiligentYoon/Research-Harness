@@ -186,8 +186,8 @@ The supervisor builds a fixed `bwrap` command. The lead does not supply sandbox 
 Whether a project's simulator runs under this profile is a project fact. Probe it once per project (F-AUTO-ISO-1). Network access for a job is out of scope.
 
 ### 5.4 Sequencing, concurrency and recovery
-- One GPU job at a time on the host. The supervisor holds the lock until the job's whole sandbox has ended: the job is the first process of its pid namespace, the kernel ends every other process of the namespace before the first one exits, and the supervisor waits for that exit on a pidfd. The supervisor records the namespace (`<RUN>/sandbox.json`); if a supervisor is killed, recovery refuses (`gpu busy`) while any process of that namespace is still alive, so the next job starts only after the previous one has ended. Timeout signals go through a pidfd checked against that namespace, never to a recycled pid.
-- The first `run` pins the runs root in `<campaign>/runs_root` (never under a masked tree); later calls use it and refuse a different `--runs-root`, so recovery never looks in the wrong place. `STOP` is checked after the export, right before the reservation, and once more by the supervisor right before the job starts (then the reservation is released and no `launch.json` is written).
+- One GPU job at a time on the host. The supervisor holds the lock until the job's whole sandbox has ended: the job is the first process of its pid namespace, the kernel ends every other process of the namespace before the first one exits, and the supervisor waits for that exit on a pidfd. Every job process carries `RESEARCH_RUN_ID` in its environment; the lock counts as free only when no supervisor holds it and no such process of this user is alive anywhere on the host. So if a supervisor is killed (or a job closes its inherited lock fd), every `run`, `exec` and recovery in any campaign answers `gpu busy` until the old job has ended. Timeout signals go through a pidfd checked against that namespace, never to a recycled pid.
+- The first `run` pins the runs root in `<campaign>/runs_root` (never under a masked tree); later calls use it and refuse a different `--runs-root`, so recovery never looks in the wrong place. `STOP` is checked after the export, right before the reservation, and once more by the supervisor right before it writes `launch.json` and starts the job (then the reservation is released). `STOP` created after that last check lets that one run go ahead; the run is then the "current run" that finishes.
 - Without `gpu_shared`, a GPU host without `nvidia-smi` refuses: the launcher cannot verify that no other process uses the GPU.
 - While a job runs, the lead works on CPU only: analysis of earlier runs, records, the next design, code and CPU tests on another candidate branch. Lead GPU checks (D-031) go through `auto_launch.py exec`, which takes the same lock, so they can never overlap a run.
 - **RUN states**, derived from the ledger, receipts and the lock:
@@ -243,7 +243,7 @@ Plots are used whenever a curve or a time series is part of the evidence: the le
 - the contract's `max_iterations` is reached;
 - `k` consecutive *infrastructure* failures (crash, launch failure, interruption) occur. A refuted hypothesis is a valid result and never counts;
 - the optional stagnation rule from contract §6 fires;
-- the researcher creates `<campaign dir>/STOP`. The current run finishes; no new run starts.
+- the researcher creates `<campaign dir>/STOP`. The current run finishes; no new run starts (a run whose supervisor already passed its last `STOP` check counts as current).
 
 **Boundary stop** (report the reason, then `NEEDS-INPUT`):
 - continuing would require changing a primary metric, the evaluator, a frozen file, seeds, the split, the budget or a safety limit;
