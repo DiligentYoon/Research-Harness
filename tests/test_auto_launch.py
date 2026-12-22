@@ -243,6 +243,22 @@ class Run(AutoBase):
         self.assertEqual(code, 1)
         self.assertIn("runs root", err["refused"])
 
+    def test_runs_root_rules(self):  # AU2 F5 (exact path kept), F7 (never under a masked tree)
+        self.runs_root = self.td / "runs "
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 0, out)
+        self.finish(out["run_id"])
+        self.assertEqual(json.loads((self.camp / "runs_root").read_text())["runs_root"], str(self.td / "runs "))
+        args = self.campaign_args()
+        i = args.index("--runs-root")
+        code, st = self.call("status", *(args[:i] + args[i + 2:]))
+        self.assertEqual((code, st["runs"][0]["state"]), (0, "finished"))
+        (self.camp / "runs_root").unlink()
+        self.runs_root = Path("/var/tmp/autotest-runs")
+        code, out = self.run_job("ok", seed=2)
+        self.assertEqual(code, 1)
+        self.assertIn("masked", out["refused"])
+
     def test_stop_during_the_export_starts_nothing(self):  # F9: STOP is checked again before reserving
         real = al.cc.export_commit
 
@@ -359,7 +375,8 @@ class Gate(AutoBase):
                  ({"approved_by": "PENDING-HUMAN"}, "not signed off", 1),
                  ({"slots": {"nope": "x"}}, "narrows slots", 1),
                  ({"campaign": "C002"}, "must be named C002", 1),
-                 ({"kill_grace_s": 1}, "kill_grace_s", 1)]
+                 ({"kill_grace_s": 1}, "kill_grace_s", 1),
+                 ({"sandbox": {"rw_extra": ["/run/user/x"], "devices_extra": []}}, "masked", 1)]
         original = dict(self.grant)
         for change, expect, code in cases:
             with self.subTest(change=change):
@@ -446,6 +463,59 @@ class Recovery(AutoBase):
         code, out2 = self.run_job("ok", seed=2)
         self.assertEqual((code, out2["run_id"]), (0, "R002"))
         self.finish("R002")
+
+    def test_a_job_still_ending_blocks_recovery(self):  # AU2 F2: the namespace must be empty first
+        r, w = os.pipe()
+        sleeper = subprocess.Popen([al.BWRAP, "--unshare-all", "--as-pid-1", "--ro-bind", "/", "/", "--proc", "/proc",
+                                    "--dev", "/dev", "--info-fd", str(w), "--", "/bin/sleep", "30"], pass_fds=(w,))
+        os.close(w)
+        raw = b""
+        while not raw.rstrip().endswith(b"}"):
+            chunk = os.read(r, 4096)
+            if not chunk:
+                break
+            raw += chunk
+        os.close(r)
+        info = json.loads(raw)
+        try:
+            rdir = self.runs_root / "toy" / "R001"
+            rdir.mkdir(parents=True)
+            (rdir / "launch.json").write_text("{}")
+            (rdir / "sandbox.json").write_text(json.dumps({"child_pid": info["child-pid"],
+                                                           "pid_namespace": info["pid-namespace"]}))
+            line = {"schema": "budget/1", "kind": "reserve", "run_id": "R001", "approval_sha256": self.a_sha,
+                    "run_sha256": "4" * 64, "runs": 1, "gpu_hours": 0.01, "at": NOW.isoformat(timespec="seconds")}
+            (self.camp / "budget.jsonl").write_text(json.dumps(line, separators=(",", ":")) + "\n")
+            (self.camp / "runs_root").write_text(json.dumps({"runs_root": str(self.runs_root)}))
+            code, out = self.run_job("ok")
+            self.assertEqual(code, 3)
+            self.assertIn("still ending", out["busy"])
+            code, st = self.call("status", *self.campaign_args())
+            self.assertEqual((code, st["gpu_job_running"]), (0, True))
+        finally:
+            os.kill(info["child-pid"], signal.SIGKILL)  # the namespace's first process: the namespace ends
+            sleeper.wait()
+        code, out = self.run_job("ok")
+        self.assertEqual((code, out["run_id"]), (0, "R002"), out)
+        self.finish("R002")
+        self.assertEqual(json.loads((rdir / "finish.json").read_text())["state"], "interrupted")
+
+    def test_stop_before_the_job_starts_releases(self):  # AU2 F6: the supervisor checks STOP last
+        real = al.subprocess.Popen
+
+        def stop_then_spawn(*a, **k):
+            if "_supervise" in a[0]:
+                (self.camp / "STOP").write_text("")
+            return real(*a, **k)
+        al.subprocess.Popen = stop_then_spawn
+        try:
+            code, out = self.run_job("ok")
+        finally:
+            al.subprocess.Popen = real
+        self.assertEqual(code, 0)
+        self.call("wait")
+        self.assertEqual([e["kind"] for e in self.ledger()], ["reserve", "release"])
+        self.assertFalse((self.runs_root / "toy" / out["run_id"] / "launch.json").exists())
 
     def test_reservation_without_launch_is_released(self):  # F-AUTO-REC-1 (b)
         line = {"schema": "budget/1", "kind": "reserve", "run_id": "R001", "approval_sha256": self.a_sha,
