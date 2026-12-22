@@ -1,0 +1,587 @@
+"""F-AUTO-* unit fixtures (D-040): auto_launch.py, exp_audit.py --auto-ledger, review_run.py --kind discussion.
+
+Root ownership cannot be created without sudo, so tests inject Config(trusted_uid = the test user's uid)
+with temporary approval, runs and lock locations, a fake nvidia-smi, and a toy job in place of a GPU
+job. Jobs run in the real job sandbox (bwrap); the tests are skipped where bwrap is missing.
+Run: /usr/bin/python3 -I -S -B -m unittest discover -s tests -t .
+"""
+import contextlib
+import datetime as dt
+import fcntl
+import hashlib
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
+import auto_launch as al  # noqa: E402
+import exp_audit as ea  # noqa: E402
+import review_run as rr  # noqa: E402
+
+from test_contract_check import GITENV, TEST_ROOT, sh, sha  # noqa: E402
+
+UID = os.getuid()
+NOW = dt.datetime.now().astimezone()
+LATER = (NOW + dt.timedelta(days=30)).isoformat(timespec="seconds")
+HAVE_BWRAP = os.path.exists(al.BWRAP)
+
+# The toy job: --mode ok | fail | sleep:<s> | ignore_term:<s> | probe. Writes out.json in its job dir.
+RUN_PY = r'''
+import json, os, signal, socket, sys, time
+a = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+mode, _, arg = a["--mode"].partition(":")
+out = {"run": os.environ["RESEARCH_RUN_ID"], "seed": a["--seed"], "split": a["--split"], "cwd": os.getcwd(),
+       "net": open(os.path.join(os.environ["RESEARCH_SNAPSHOT"], "policy", "net.py")).read()}
+if mode == "probe":
+    try:
+        s = socket.create_connection(("192.0.2.1", 80), timeout=2)
+        out["connect"] = "connected"
+    except OSError as e:
+        out["connect"] = type(e).__name__
+    for target in (os.environ["HOME"], os.environ["RESEARCH_SNAPSHOT"]):
+        try:
+            open(os.path.join(target, "written-by-job"), "w").write("x")
+            out.setdefault("wrote", []).append(target)
+        except OSError:
+            pass
+    out["dev"] = sorted(os.listdir("/dev"))
+json.dump(out, open("out.json", "w"))
+if mode == "fail":
+    sys.exit(3)
+if mode == "ignore_term":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if mode in ("sleep", "ignore_term"):
+    time.sleep(float(arg))
+'''
+
+FAKE_SMI = "#!/bin/sh\ncat \"$(dirname \"$0\")/apps\" 2>/dev/null\nexit 0\n"
+
+
+@unittest.skipUnless(HAVE_BWRAP, "bwrap is not installed")
+class AutoBase(unittest.TestCase):
+    def setUp(self):
+        TEST_ROOT.mkdir(parents=True, exist_ok=True)
+        self._td = tempfile.TemporaryDirectory(dir=TEST_ROOT)
+        td = self.td = Path(self._td.name)
+        os.chmod(td, 0o755)
+        self.repo = td / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "init", "-q")
+        files = {"research/CONTRACT.md": "objective: toy\n", "eval/evaluate.py": "def score(x):\n    return x\n",
+                 "policy/net.py": "W = 0\n", "policy/run.py": RUN_PY}
+        for k, v in files.items():
+            (self.repo / k).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / k).write_text(v)
+        sh(self.repo, "add", "-A")
+        sh(self.repo, "commit", "-q", "-m", "base")
+        self.base_tree = sh(self.repo, "rev-parse", "HEAD^{tree}")
+        self.commit = self.edit("policy/net.py", "W = 1\n")
+        self.store = td / "approvals" / "toy"
+        self.store.mkdir(parents=True)
+        os.chmod(td / "approvals", 0o755)
+        os.chmod(self.store, 0o755)
+        self.approval = {
+            "schema": "approval/1", "project": "toy", "contract_path": "research/CONTRACT.md",
+            "contract_sha256": sha(files["research/CONTRACT.md"].encode()), "base_tree": self.base_tree,
+            "frozen": [{"path": "eval/evaluate.py", "sha256": sha(files["eval/evaluate.py"].encode())}],
+            "editable": ["policy/"],
+            "command": {"argv_template": ["/usr/bin/python3", "-I", "-S", "-B", "{snapshot}/policy/run.py",
+                                          "--seed", "{seed}", "--run_name", "{run_id}", "--split", "{split}",
+                                          "--mode", "{mode}"],
+                        "slots": {"seed": "[0-9]{1,6}", "run_id": "R[0-9]{3,}", "split": "(train|val|test)",
+                                  "mode": "[a-z_]+(:[0-9.]+)?"},
+                        "env": {"CUDA_VISIBLE_DEVICES": "0"}},
+            "environment": {"framework": "1.0"},
+            "seeds": {"train": [1, 2, 3, 4, 5], "eval": [101, 102]}, "budget": {"runs": 20, "gpu_hours": 1.0},
+            "expires": LATER, "approved_by": "researcher", "approved_at": NOW.isoformat(timespec="seconds")}
+        self.write_approval()
+        self.grant = {"schema": "autonomy/1", "project": "toy", "campaign": "C001", "approval_sha256": self.a_sha,
+                      "run_ids": {"from": 1, "to": 50}, "budget": {"runs": 10, "gpu_hours": 0.5},
+                      "max_wall_s": 600, "kill_grace_s": 5, "kinds": ["train", "eval"],
+                      "slots": {"split": "(train|val)"}, "sandbox": {"rw_extra": [], "devices_extra": []},
+                      "gpu_shared": False, "expires": LATER, "approved_by": "researcher",
+                      "approved_at": NOW.isoformat(timespec="seconds")}
+        self.write_grant()
+        self.camp = td / "store" / "campaigns" / "C001"
+        self.camp.mkdir(parents=True)
+        self.runs_root = td / "runs"
+        smi = td / "smi"
+        smi.mkdir()
+        (smi / "nvidia-smi").write_text(FAKE_SMI)
+        (smi / "nvidia-smi").chmod(0o755)
+        self.apps = smi / "apps"
+        self.cfg = al.Config(trusted_uid=UID, approval_root=td / "approvals", gpu_lock=td / "gpu.lock",
+                             nvidia_smi=str(smi / "nvidia-smi"))
+
+    def tearDown(self):
+        with contextlib.suppress(Exception):
+            self.call("wait")
+        for dirpath, _, _ in os.walk(self.td):
+            os.chmod(dirpath, 0o755)
+        self._td.cleanup()
+
+    # -- helpers --------------------------------------------------------------
+    def edit(self, path, text):
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / path).write_text(text)
+        sh(self.repo, "add", "-A")
+        sh(self.repo, "commit", "-q", "-m", f"edit {path}")
+        return sh(self.repo, "rev-parse", "HEAD")
+
+    def write_approval(self):
+        p = self.store / "approval-1.json"
+        if p.exists():
+            p.unlink()
+        p.write_text(json.dumps(self.approval, indent=2))
+        os.chmod(p, 0o644)
+        self.a_sha = sha(p.read_bytes())
+
+    def write_grant(self):
+        p = self.store / "autonomy-1.json"
+        if p.exists():
+            p.unlink()
+        p.write_text(json.dumps(self.grant, indent=2))
+        os.chmod(p, 0o644)
+
+    def call(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = al.main(list(argv), cfg=self.cfg)
+        text = out.getvalue() or err.getvalue()
+        return code, (json.loads(text) if text.strip() else {})
+
+    def campaign_args(self):
+        return ["--grant", str(self.store / "autonomy-1.json"), "--approval", str(self.store / "approval-1.json"),
+                "--campaign-dir", str(self.camp), "--runs-root", str(self.runs_root)]
+
+    def run_job(self, mode="ok", commit=None, kind="train", seed=1, split="val", wall=30, arm="cand", it="I001",
+                extra=()):
+        return self.call("run", *self.campaign_args(), "--repo", str(self.repo), "--commit", commit or self.commit,
+                         "--iteration", it, "--arm", arm, "--kind", kind, "--seed", str(seed), "--split", split,
+                         "--wall-s", str(wall), "--slot", f"mode={mode}", *extra)
+
+    def finish(self, rid):
+        self.assertEqual(self.call("wait")[0], 0)
+        return json.loads((self.runs_root / "toy" / rid / "finish.json").read_text())
+
+    def ledger(self):
+        p = self.camp / "budget.jsonl"
+        return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+    def job_out(self, rid):
+        return json.loads((self.runs_root / "toy" / rid / "job" / "out.json").read_text())
+
+
+class Run(AutoBase):
+    def test_run_records_and_accounting(self):  # F-AUTO-BUD-1 (accounting), records
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 0, out)
+        rid = out["run_id"]
+        self.assertEqual(rid, "R001")
+        fin = self.finish(rid)
+        self.assertEqual((fin["state"], fin["exit_code"]), ("exited", 0))
+        rdir = self.runs_root / "toy" / rid
+        launch = json.loads((rdir / "launch.json").read_text())
+        self.assertEqual((launch["mode"], launch["run_id"], launch["state"]), ("auto", rid, "exec"))
+        packet = (self.camp / "runs" / f"{rid}.json").read_bytes()
+        self.assertEqual(launch["run_sha256"], sha(packet))
+        self.assertEqual(json.loads(packet)["task_id"], "I001")
+        plan = [json.loads(x) for x in (self.camp / "ledger.jsonl").read_text().splitlines()]
+        self.assertEqual((plan[0]["arm"], plan[0]["split"], plan[0]["run_sha256"]), ("cand", "val", sha(packet)))
+        led = self.ledger()
+        self.assertEqual([e["kind"] for e in led], ["reserve", "consume"])
+        self.assertEqual(led[0]["gpu_hours"], 0.01)  # (30 + 5) s -> 0.0097 h -> rounded up to 0.010
+        self.assertLessEqual(led[1]["gpu_hours"], led[0]["gpu_hours"])
+        job = self.job_out(rid)
+        self.assertEqual((job["net"], job["split"], job["cwd"]), ("W = 1\n", "val", str(rdir / "job")))
+        self.assertFalse(os.access(rdir / "src" / "policy" / "net.py", os.W_OK))
+        code, st = self.call("status", *self.campaign_args())
+        self.assertEqual(code, 0)
+        self.assertEqual(st["runs"][0]["state"], "finished")
+        self.assertEqual(st["budget"]["runs_used"], 1)
+
+    def test_failed_job_is_recorded(self):
+        code, out = self.run_job("fail")
+        self.assertEqual(code, 0)
+        fin = self.finish(out["run_id"])
+        self.assertEqual((fin["state"], fin["exit_code"]), ("exited", 3))
+        self.assertEqual([e["kind"] for e in self.ledger()], ["reserve", "consume"])
+
+    def test_timeout_kills_a_job_that_ignores_term(self):  # F-AUTO-TIME-1
+        code, out = self.run_job("ignore_term:60", wall=2)
+        self.assertEqual(code, 0)
+        fin = self.finish(out["run_id"])
+        self.assertEqual(fin["state"], "timeout")
+        self.assertLess(fin["wall_s"], 2 + 5 + 3)
+        self.assertGreaterEqual(fin["wall_s"], 2 + 5 - 0.5)
+        led = self.ledger()
+        self.assertLessEqual(led[1]["gpu_hours"], led[0]["gpu_hours"])
+
+    def test_one_gpu_job_at_a_time(self):  # F-AUTO-SEQ-1, F-AUTO-GATE-2 (lock)
+        code, out = self.run_job("sleep:3")
+        self.assertEqual(code, 0)
+        code, busy = self.run_job("ok", seed=2)
+        self.assertEqual(code, 3)
+        self.assertIn("gpu busy", busy["busy"])
+        self.assertEqual(len(self.ledger()), 1)
+        self.finish(out["run_id"])
+        code, out2 = self.run_job("ok", seed=2)
+        self.assertEqual(code, 0, out2)
+        self.assertEqual(out2["run_id"], "R002")
+        self.finish("R002")
+
+    def test_foreign_gpu_process_blocks_unless_shared(self):  # F-AUTO-GATE-2 (researcher's process)
+        self.apps.write_text("4242, python\n")
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 3)
+        self.assertEqual(self.ledger(), [])
+        self.grant["gpu_shared"] = True
+        self.write_grant()
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 0, out)
+        self.finish(out["run_id"])
+
+    def test_budget_end_is_a_normal_end(self):  # F-AUTO-BUD-1
+        self.grant["budget"] = {"runs": 10, "gpu_hours": 0.025}  # 25 mh; a 30 s run reserves 10 mh
+        self.write_grant()
+        for seed in (1, 2):
+            code, out = self.run_job("ok", seed=seed)
+            self.assertEqual(code, 0, out)
+            self.finish(out["run_id"])
+        led = self.ledger()
+        spent = sum(round(e["gpu_hours"] * 1000) for e in led if e["kind"] == "consume")
+        self.assertLessEqual(spent, 4)  # measured execution time is charged, not the reservations (20 mh)
+        code, st = self.call("status", *self.campaign_args())
+        self.assertEqual(round(st["budget"]["gpu_hours_used"] * 1000), spent)
+        code, out = self.run_job("ok", seed=3, wall=600)  # 605 s -> 169 mh > what is left
+        self.assertEqual(code, 4)
+        self.assertIn("budget exhausted", out["end"])
+        self.assertEqual(self.ledger(), led)
+        code, out = self.run_job("ok", seed=3, wall=60)  # 65 s -> 19 mh fits
+        self.assertEqual(code, 0, out)
+        self.finish(out["run_id"])
+
+    def test_run_count_cap(self):
+        self.grant["budget"] = {"runs": 1, "gpu_hours": 0.5}
+        self.write_grant()
+        self.assertEqual(self.run_job("ok")[0], 0)
+        self.finish("R001")
+        code, out = self.run_job("ok", seed=2)
+        self.assertEqual(code, 4)
+        self.assertIn("budget exhausted", out["end"])
+
+    def test_export_isolates_the_running_candidate(self):  # F-AUTO-CONC-1
+        code, out = self.run_job("sleep:2")
+        self.assertEqual(code, 0)
+        self.edit("policy/net.py", "W = 2\n")  # the lead keeps working on the next candidate
+        self.finish(out["run_id"])
+        self.assertEqual(self.job_out(out["run_id"])["net"], "W = 1\n")
+
+    def test_sandbox_separates_the_job(self):  # F-AUTO-ISO-1 (CPU part; GPU part is the agent probe)
+        code, out = self.run_job("probe")
+        self.assertEqual(code, 0, out)
+        fin = self.finish(out["run_id"])
+        self.assertEqual(fin["exit_code"], 0, (self.runs_root / "toy" / out["run_id"] / "output.log").read_text())
+        job = self.job_out(out["run_id"])
+        self.assertNotEqual(job["connect"], "connected")
+        self.assertNotIn("wrote", job)
+        self.assertNotIn("ttyUSB0", job["dev"])
+        self.assertFalse(set(job["dev"]) - {"null", "zero", "full", "random", "urandom", "tty", "pts", "ptmx",
+                                            "shm", "fd", "stdin", "stdout", "stderr", "core", "console"}
+                         - {d for d in os.listdir("/dev") if d.startswith("nvidia")})
+
+
+class Gate(AutoBase):
+    def refused(self, expect, code=1, **kw):
+        before = self.ledger()
+        runs_before = sorted(os.listdir(self.runs_root / "toy")) if (self.runs_root / "toy").exists() else []
+        got, out = self.run_job(**kw)
+        self.assertEqual(got, code, out)
+        self.assertIn(expect, json.dumps(out))
+        self.assertEqual(self.ledger(), before)
+        runs_after = sorted(os.listdir(self.runs_root / "toy")) if (self.runs_root / "toy").exists() else []
+        self.assertEqual(runs_after, runs_before)
+
+    def test_grant_problems(self):  # F-AUTO-GATE-1
+        cases = [({"approval_sha256": "0" * 64}, "bound to another approval", 1),
+                 ({"expires": (NOW - dt.timedelta(minutes=1)).isoformat(timespec="seconds")}, "expired", 4),
+                 ({"budget": {"runs": 21, "gpu_hours": 0.5}}, "exceeds the approval budget", 1),
+                 ({"approved_by": "PENDING-HUMAN"}, "not signed off", 1),
+                 ({"slots": {"nope": "x"}}, "narrows slots", 1),
+                 ({"campaign": "C002"}, "must be named C002", 1),
+                 ({"kill_grace_s": 1}, "kill_grace_s", 1)]
+        original = dict(self.grant)
+        for change, expect, code in cases:
+            with self.subTest(change=change):
+                self.grant = dict(original, **change)
+                self.write_grant()
+                self.refused(expect, code)
+        self.grant = original
+        self.write_grant()
+
+    def test_run_problems(self):  # F-AUTO-GATE-1
+        self.refused("test split", split="test")
+        self.refused("set by the tool", split="train", extra=("--slot", "split=val"))
+        self.grant["slots"] = {"split": "(train|val)", "mode": "(ok|fail)"}
+        self.write_grant()
+        self.refused("outside the grant", mode="probe")
+        self.refused("seed 9 is not in the approved", seed=9)
+        self.refused("--wall-s must be", wall=601)
+        self.grant["kinds"] = ["train"]
+        self.write_grant()
+        self.refused("kind eval is not allowed", kind="eval", seed=101)
+        self.refused("slots not in the approved template", extra=("--slot", "other=1"))
+
+    def test_candidate_boundary(self):  # F-AUTO-GATE-1
+        self.refused("change outside editable surface", commit=self.edit("tools/x.py", "x\n"))
+        sh(self.repo, "reset", "-q", "--hard", self.commit)
+        self.refused("frozen file changed", commit=self.edit("eval/evaluate.py", "def score(x):\n    return 1\n"))
+        sh(self.repo, "reset", "-q", "--hard", self.commit)
+        self.refused("contract digest mismatch", commit=self.edit("research/CONTRACT.md", "objective: other\n"))
+
+    def test_approval_used_in_human_mode(self):  # one approval, one mode
+        line = {"schema": "budget/1", "kind": "reserve", "run_id": "R900", "approval_sha256": self.a_sha,
+                "run_sha256": "1" * 64, "runs": 1, "gpu_hours": 0.1, "at": NOW.isoformat(timespec="seconds")}
+        (self.store / "budget.jsonl").write_text(json.dumps(line) + "\n")
+        os.chmod(self.store / "budget.jsonl", 0o644)
+        self.refused("Human-directed ledger")
+
+    def test_stop_file_and_run_range(self):
+        (self.camp / "STOP").write_text("")
+        self.refused("STOP", code=4)
+        (self.camp / "STOP").unlink()
+        self.grant["run_ids"] = {"from": 1, "to": 1}
+        self.write_grant()
+        self.assertEqual(self.run_job("ok")[0], 0)
+        self.finish("R001")
+        code, out = self.run_job("ok", seed=2)
+        self.assertEqual(code, 4)
+        self.assertIn("RUN range", out["end"])
+
+    def test_check_and_draft_grant(self):
+        code, out = self.call("check", *self.campaign_args(), "--repo", str(self.repo), "--commit", self.commit)
+        self.assertEqual(code, 0, out)
+        draft = self.td / "draft.json"
+        code, out = self.call("draft-grant", "--approval", str(self.store / "approval-1.json"), "--campaign", "C001",
+                              "--run-from", "1", "--run-to", "9", "--runs", "4", "--gpu-hours", "0.5",
+                              "--max-wall-s", "600", "--slot", "split=(train|val)", "--expires", LATER,
+                              "--out", str(draft))
+        self.assertEqual(code, 0, out)
+        g = json.loads(draft.read_text())
+        self.assertEqual((g["approved_by"], g["approval_sha256"]), ("PENDING-HUMAN", self.a_sha))
+        (self.store / "autonomy-1.json").unlink()
+        draft.rename(self.store / "autonomy-1.json")
+        self.refused("not signed off")
+
+
+class Recovery(AutoBase):
+    def test_killed_supervisor_is_interrupted(self):  # F-AUTO-REC-1 (a)
+        code, out = self.run_job("sleep:30")
+        self.assertEqual(code, 0)
+        rdir = self.runs_root / "toy" / out["run_id"]
+        for _ in range(100):
+            if (rdir / "launch.json").exists():
+                break
+            time.sleep(0.05)
+        os.kill(out["supervisor_pid"], signal.SIGKILL)
+        self.call("wait")  # the sandbox dies with its parent, which frees the lock
+        code, st = self.call("status", *self.campaign_args())
+        self.assertEqual(code, 0)
+        self.assertEqual(st["runs"][0]["state"], "interrupted")
+        led = self.ledger()
+        self.assertEqual([e["kind"] for e in led], ["reserve", "consume"])
+        self.assertEqual(led[1]["gpu_hours"], led[0]["gpu_hours"])
+        code, out2 = self.run_job("ok", seed=2)
+        self.assertEqual((code, out2["run_id"]), (0, "R002"))
+        self.finish("R002")
+
+    def test_reservation_without_launch_is_released(self):  # F-AUTO-REC-1 (b)
+        line = {"schema": "budget/1", "kind": "reserve", "run_id": "R001", "approval_sha256": self.a_sha,
+                "run_sha256": "2" * 64, "runs": 1, "gpu_hours": 0.01, "at": NOW.isoformat(timespec="seconds")}
+        (self.camp / "budget.jsonl").write_text(json.dumps(line, separators=(",", ":")) + "\n")
+        (self.runs_root / "toy" / "R001").mkdir(parents=True)
+        code, st = self.call("status", *self.campaign_args())
+        self.assertEqual(st["runs"][0]["state"], "released")
+        self.assertEqual(st["budget"]["runs_used"], 0)
+        code, out = self.run_job("ok")
+        self.assertEqual((code, out["run_id"]), (0, "R002"))  # never reused
+        self.finish("R002")
+
+    def test_status_while_live_finalizes_nothing(self):
+        code, out = self.run_job("sleep:2")
+        rdir = self.runs_root / "toy" / out["run_id"]
+        for _ in range(100):
+            if (rdir / "launch.json").exists():
+                break
+            time.sleep(0.05)
+        code, st = self.call("status", *self.campaign_args())
+        self.assertEqual((st["gpu_job_running"], st["runs"][0]["state"], st["finalized"]), (True, "live", []))
+        self.finish(out["run_id"])
+
+
+class Audit(AutoBase):
+    def test_campaign_audit(self):  # F-AUTO-AUD-1
+        rids = {}
+        for mode, seed in (("ok", 1), ("fail", 2), ("ignore_term:60", 3)):
+            code, out = self.run_job(mode, seed=seed, wall=2 if mode.startswith("ignore") else 30)
+            self.assertEqual(code, 0, out)
+            rids[mode] = out["run_id"]
+            self.finish(out["run_id"])
+        outcomes = self.td / "outcomes"
+        outcomes.mkdir()
+        for mode, value, ec in (("ok", 0.8, 0), ("fail", None, 3)):
+            rid = rids[mode]
+            packet = (self.camp / "runs" / f"{rid}.json").read_bytes()
+            art = self.runs_root / "toy" / rid / "job" / "out.json"
+            (outcomes / f"{rid}.json").write_text(json.dumps({
+                "schema": "outcome/1", "run_id": rid, "run_sha256": sha(packet), "exit_code": ec,
+                "metric": "val_return", "value": value,
+                "artifacts": [{"path": "job/out.json", "sha256": sha(art.read_bytes())}]}))
+
+        def audit(values):
+            claim = {"metric": "val_return", "arms": ["cand"], "n": {"cand": len(values)}, "values": {"cand": values}}
+            cp = self.td / "claim.json"
+            cp.write_text(json.dumps(claim))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = ea.main(["--plan", str(self.camp / "ledger.jsonl"), "--packets", str(self.camp / "runs"),
+                                "--outcomes", str(outcomes), "--auto-ledger", str(self.camp / "budget.jsonl"),
+                                "--runs-root", str(self.runs_root / "toy"), "--primary-metric", "val_return",
+                                "--eval-split", "val", "--arms", "cand", "--seeds", "1", "2", "3",
+                                "--claim", str(cp)])
+            return code, json.loads(out.getvalue() or "{}")
+
+        full = {rids["ok"]: 0.8, rids["fail"]: None, rids["ignore_term:60"]: None}
+        code, out = audit(full)
+        self.assertEqual(code, 0, out)
+        code, out = audit({rids["ok"]: 0.8, rids["fail"]: None})  # the timed-out run omitted
+        self.assertEqual(code, 1)
+        self.assertIn("omitted", " ".join(out["reasons"]))
+        with open(self.camp / "ledger.jsonl", "a") as f:  # a test-split line in the campaign
+            f.write(json.dumps({"schema": "plan/1", "run_id": "R099", "arm": "x", "kind": "eval", "seed": 101,
+                                "split": "test", "selected_on": "val", "run_sha256": "3" * 64}) + "\n")
+        code, out = audit(full)
+        self.assertEqual(code, 1)
+        self.assertIn("never use the test split", " ".join(out["reasons"]))
+
+
+class Exec(AutoBase):
+    def test_exec_runs_in_the_sandbox(self):
+        out_dir = self.td / "probe1"
+        code, out = self.call("exec", "--rw", str(out_dir), "--wall-s", "20", "--",
+                              "/usr/bin/python3", "-I", "-c", "open('ok','w').write('1')")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((out["state"], out["exit_code"]), ("exited", 0))
+        self.assertTrue((out_dir / "ok").exists())
+        code, out = self.call("exec", "--rw", str(self.td / "probe2"), "--wall-s", "901", "--", "/bin/true")
+        self.assertEqual(code, 1)
+
+
+# ----------------------------------------------------------------- review_run --kind discussion
+FAKE_CODEX = """#!/usr/bin/python3 -IS
+import json, os, sys, uuid
+a = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps({"argv": a, "inputs": sorted(os.listdir(os.path.join(os.path.dirname(os.getcwd()), "inputs")))}) + "\\n")
+print(json.dumps({"type": "thread.started", "thread_id": str(uuid.uuid4())}), flush=True)
+open(a[a.index("-o") + 1], "w").write(open(os.environ["FAKE_REVIEW"]).read())
+"""
+
+
+def discussion(commit, tree, **over):
+    rec = {"schema": "discussion/1", "id": "C001-I001-r1", "iteration": "I001", "round": 1,
+           "target_commit": commit, "target_tree": tree, "reviewer_family": "gpt",
+           "interpretation": "the curve plateaus", "hypothesis_assessment": "inconclusive",
+           "expected_vs_actual": "smaller effect", "alternative_explanations": ["seed noise"],
+           "proposals": [{"kind": "experiment", "text": "more seeds"}], "next_hypotheses": ["h"],
+           "disagreements": [], "evidence_used": ["00-prereg.md"]}
+    rec.update(over)
+    return "```json\n" + json.dumps(rec) + "\n```\nreasoning\n"
+
+
+class Discussion(unittest.TestCase):  # F-AUTO-DISC-1
+    def setUp(self):
+        TEST_ROOT.mkdir(parents=True, exist_ok=True)
+        self._td = tempfile.TemporaryDirectory(dir=TEST_ROOT)
+        td = self.td = Path(self._td.name)
+        self.repo = td / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "init", "-q")
+        (self.repo / "a.txt").write_text("a\n")
+        sh(self.repo, "add", "-A")
+        sh(self.repo, "commit", "-q", "-m", "c")
+        self.commit = sh(self.repo, "rev-parse", "HEAD")
+        self.tree = sh(self.repo, "rev-parse", "HEAD^{tree}")
+        self.exe = td / "codex"
+        self.exe.write_text(FAKE_CODEX)
+        self.exe.chmod(0o755)
+        self.pack = td / "pack"
+        self.pack.mkdir()
+        (self.pack / "00-prereg.md").write_text("hypothesis\n")
+        (self.pack / "40-frames-t3.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+        (self.pack / "sub").mkdir()
+        (self.pack / "sub" / "20-curves.png").write_bytes(b"\x89PNG\r\n\x1a\nfake2")
+        self.req = td / "request.md"
+        self.req.write_text("question\n")
+        self.log = td / "log.jsonl"
+        self.n = 0
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def run_discussion(self, text):
+        self.n += 1
+        review = self.td / f"review{self.n}.md"
+        review.write_text(text)
+        out = self.td / f"I001.r{self.n}.md"
+        env = {"FAKE_LOG": str(self.log), "FAKE_REVIEW": str(review), "CODEX_HOME": str(self.td / "codexhome")}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = rr.main(["run", "--kind", "discussion", "--repo", str(self.repo), "--commit", self.commit,
+                                "--tree", self.tree, "--request", str(self.req), "--out", str(out),
+                                "--author-family", "claude", "--codex", str(self.exe),
+                                "--evidence-dir", str(self.pack)])
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        return code, out
+
+    def test_valid_discussion_is_published_with_images(self):
+        code, out = self.run_discussion(discussion(self.commit, self.tree))
+        self.assertEqual(code, 0)
+        man = json.loads(out.with_name(out.name + ".run.json").read_text())
+        self.assertEqual(man["kind"], "discussion")
+        self.assertEqual(len(man["inputs"]["evidence"]), 3)
+        call = json.loads(self.log.read_text().splitlines()[-1])
+        imgs = [call["argv"][i + 1] for i, x in enumerate(call["argv"]) if x == "-i"]
+        self.assertEqual(sorted(Path(p).name for p in imgs),
+                         ["evidence-2-40-frames-t3.png", "evidence-3-sub__20-curves.png"])
+        self.assertEqual(call["argv"][-2], "--")
+        self.assertIn("discussion-procedure.md", call["inputs"])
+
+    def test_invalid_outputs_are_not_published(self):
+        for text in ('```json\n{"schema": "review/1"}\n```\n', "just prose\n",
+                     discussion("0" * 40, self.tree), discussion(self.commit, self.tree, hypothesis_assessment="yes"),
+                     discussion(self.commit, self.tree, proposals=[{"kind": "vibes", "text": "x"}])):
+            with self.subTest(text=text[:40]):
+                code, out = self.run_discussion(text)
+                self.assertEqual(code, 1)
+                self.assertFalse(out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

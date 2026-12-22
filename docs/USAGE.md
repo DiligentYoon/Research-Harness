@@ -42,9 +42,17 @@ Runbook: `docs/PROTECTED_OPS.md` §2–§3.
 4. **After the run:** the lead runs `scripts/exp_audit.py` on the receipts, metrics, and ledger. Only an `admissible` claim is reported.
 5. **Limits** (`docs/PROTECTED_OPS.md` §4, D-027): dependencies and environments are trusted, not sealed; checks are point-in-time; `imports.json` is same-user evidence.
 
+## 4b. Autonomous research campaign (D-040; `docs/AUTONOMOUS.md`, skill `autonomous-research`)
+1. **Contract:** as in §4, with §6 Autonomous campaign filled in (objective, primary metrics on val, seeds and noise rule, adoption rule, stop rules, discussion limits, grant values).
+2. **Approval and grant:** the approval is installed as in §4 and used only for this campaign. The lead drafts the grant (`scripts/auto_launch.py draft-grant`); the researcher reviews, signs and installs it (`docs/PROTECTED_OPS.md` §2b).
+3. **Sandbox probe (once per project):** the lead runs F-AUTO-ISO-1 with `auto_launch.py exec` (D-031 limits) to confirm the project's job runs in the job sandbox.
+4. **Campaign:** the lead runs the loop without asking between iterations: design → build → `auto_launch.py run` → analysis in the project environment → cross-model discussion (`review_run.py --kind discussion`) → decision. GPU jobs run one at a time; the researcher's own GPU processes are never touched (the launcher waits).
+5. **End:** at a stop rule the lead writes `REPORT.md`, runs `exp_audit.py --auto-ledger`, copies the records into the target repository (`experiments/auto/<C>/`, local commit) and stops with `NEEDS-INPUT`. Results are exploratory (validation split); a held-out test evaluation is a Human-directed run (§4).
+6. **Progress and stopping:** `auto_launch.py status` shows every RUN and the remaining budget. `touch <campaign dir>/STOP` ends the campaign after the current job.
+
 ## 5. End a session and recover
 - **End:** let both agents reach `idle`. Make sure every task has a result and a lead decision. Commit locally (never push without approval), then exit the agents.
 - **Resume:** Claude: `claude --resume <id>` (or `/resume`). Codex: `herdr agent start codex --kind codex --pane <pane> -- resume <SESSION_ID>`, with the id printed on exit, not `--last`.
 - **Re-orient:** read the target repository's own records (e.g. `impl/<UNIT>/IMPL.md`), then the open tasks and results in its `.harness/channel/` and the lead store.
 - **On a timeout or a lost reply:** inspect the pane (`herdr agent read`), the mailbox, and any run directory first. A retry is a new task, never a blind resend.
-- **A reserved but unlaunched run** is held as ambiguous by `exp_audit.py` (F-REC-1). The human decides; agents never release a reservation.
+- **A reserved but unlaunched run** is held as ambiguous by `exp_audit.py` (F-REC-1). The human decides; agents never release a reservation. Inside an autonomous campaign, `auto_launch.py status` finalizes its own open RUNs instead (D-040).

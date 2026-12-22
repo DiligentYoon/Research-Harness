@@ -4,7 +4,18 @@
   review_run.py run --repo DIR --commit OID --tree OID --request FILE --out FILE --author-family LABEL
                     (--codex PATH | --claude PATH | [--backend B] --exe PATH) [--model NAME] [--round N]
                     [--previous-review FILE SHA256] [--previous-disposition FILE SHA256]
-                    [--evidence FILE SHA256]... [--timeout S]
+                    [--evidence FILE SHA256]... [--evidence-dir DIR] [--timeout S]
+                    [--kind review|discussion]
+
+--kind discussion (D-040) runs a research discussion instead of a code review, with the same runner
+guarantees: the reviewer gets the discussion procedure (skills/autonomous-research/DISCUSSION.md)
+and format (schemas/README.md), must answer with a discussion/1 record for exactly --commit and
+--tree, and the manifest carries "kind": "discussion". Image evidence (.png, .jpg, .jpeg, .webp) is
+also attached to the codex prompt with -i; the claude backend reads images from inputs/ itself.
+review_check.py never consumes a discussion: it is advisory (D-039 Level B/C).
+--evidence-dir DIR adds every regular file under DIR (no symlinks; at most 300 files, 512 MiB) as
+evidence, named by its relative path; the runner reads each file once and binds its sha256 in the
+prompt and the manifest.
 
 Identity comes only from --commit and --tree, full 40-hex object ids: --commit must be a commit of
 --repo whose tree is --tree. The request is content for the reviewer; nothing in it is parsed.
@@ -212,6 +223,73 @@ def materialize(repo: Path, commit: str, tree: str, ws: Path) -> None:
         raise Refused("the workspace is not at the candidate commit and tree")
 
 
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+EVIDENCE_DIR_MAX_FILES = 300
+EVIDENCE_DIR_MAX_BYTES = 512 << 20
+DISCUSSION_KEYS = {"schema", "id", "iteration", "round", "target_commit", "target_tree", "reviewer_family",
+                   "interpretation", "hypothesis_assessment", "expected_vs_actual", "alternative_explanations",
+                   "proposals", "next_hypotheses", "disagreements", "evidence_used"}
+ASSESSMENTS = ("supported", "refuted", "inconclusive", "cannot-tell")
+PROPOSAL_KINDS = ("reward", "algorithm", "analysis", "experiment")
+
+
+def evidence_dir(root, start: int) -> dict:
+    """{name: bytes} for every regular file under root (relative path, '/' as '__'), read without
+    following links; the digest bound is the digest of the bytes read here."""
+    root = Path(os.path.abspath(root))
+    ca.real_dir(root, "--evidence-dir")
+    out, total = {}, 0
+    for d, dirs, names in os.walk(root, followlinks=False):
+        dirs.sort()
+        for n in sorted(names):
+            rel = os.path.relpath(os.path.join(d, n), root)
+            data = read(os.path.join(d, n), f"--evidence-dir file {rel}")
+            total += len(data)
+            if len(out) >= EVIDENCE_DIR_MAX_FILES or total > EVIDENCE_DIR_MAX_BYTES:
+                raise Refused(f"--evidence-dir holds more than {EVIDENCE_DIR_MAX_FILES} files or "
+                              f"{EVIDENCE_DIR_MAX_BYTES >> 20} MiB")
+            out[f"evidence-{start + len(out)}-{rel.replace('/', '__')}"] = data
+        for sub in dirs:
+            if os.path.islink(os.path.join(d, sub)):
+                raise Refused(f"--evidence-dir has a symlinked directory: {os.path.relpath(os.path.join(d, sub), root)}")
+    return out
+
+
+def is_discussion(data: bytes, commit: str, tree: str) -> bool:
+    """A first ```json block holding a discussion/1 record for exactly this commit and tree."""
+    try:
+        rec, _ = ca.read_record(data, "discussion")
+    except (Refused, ValueError):
+        return False
+    if not isinstance(rec, dict) or set(rec) != DISCUSSION_KEYS or rec["schema"] != "discussion/1":
+        return False
+    lists = ("alternative_explanations", "next_hypotheses", "disagreements", "evidence_used")
+    return (rec["target_commit"] == commit and rec["target_tree"] == tree
+            and rec["round"] in (1, 2) and rec["hypothesis_assessment"] in ASSESSMENTS
+            and all(isinstance(rec[k], str) for k in ("id", "iteration", "reviewer_family", "interpretation",
+                                                      "expected_vs_actual"))
+            and all(isinstance(rec[k], list) and all(isinstance(x, str) for x in rec[k]) for k in lists)
+            and isinstance(rec["proposals"], list)
+            and all(isinstance(x, dict) and set(x) == {"kind", "text"} and x["kind"] in PROPOSAL_KINDS
+                    and isinstance(x["text"], str) for x in rec["proposals"]))
+
+
+def discussion_prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
+    return "\n".join([
+        f"You are an independent research colleague from another model family, in research discussion round {rnd}. "
+        f"This is not a code review. Your working directory is a fresh checkout of the candidate commit {commit} "
+        f"(tree {tree}); check it with git rev-parse.",
+        "Your inputs are read-only files outside the checkout, each checked against the sha256 shown:",
+        *(f"- {path} sha256 {digest}" for path, digest in listed),
+        "discussion-procedure.md says how to work, discussion-format.md (section discussion/1) what to return, "
+        "request.md what this discussion is about. Image inputs are attached to this prompt as well.",
+        "Form your own reading of the raw evidence (curves, metrics, time series, frames, code) before you read the "
+        "lead's draft analysis.",
+        "Do not modify any file. Do not request approval for any command.",
+        "Your final message is the result: a discussion/1 record as the first ```json block, then free text.",
+    ])
+
+
 def prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
     return "\n".join([
         f"You are the independent reviewer of review round {rnd}. Your working directory is a fresh checkout of "
@@ -320,9 +398,10 @@ def find_log(backend: str, session):
 # ---------------------------------------------------------------- backends
 # command(exe, ws, inputs, result, prompt, session, model) -> (argv, stdin bytes or None)
 # observe(events bytes, result path, session) -> observation dict (see run_held())
-def codex_command(exe, ws, inputs, result, text, session, model):
+def codex_command(exe, ws, inputs, result, text, session, model, images=()):
+    attach = [a for img in images for a in ("-i", str(img))]
     return [exe, "exec", "-C", str(ws), "-s", "read-only", "--json", "-o", str(result),
-            *(["-m", model] if model else []), text], None
+            *(["-m", model] if model else []), *attach, *(["--"] if attach else []), text], None
 
 
 def session_of(events: bytes):
@@ -377,7 +456,7 @@ def codex_observe(events: bytes, result: Path, session_hint):
     return observe_log(obs, "codex")
 
 
-def claude_command(exe, ws, inputs, result, text, session, model):
+def claude_command(exe, ws, inputs, result, text, session, model, images=()):
     git = " ".join(REVIEW_GIT)
     return [exe, "-p", "--output-format", "json", "--session-id", session,
             "--restricted", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", f"Bash({git} *)",
@@ -444,17 +523,25 @@ def resolve_exe(given: str) -> str:
 
 def manifest(ns, backend, exe, files, obs, ws: Path, review: bytes, code, started) -> dict:
     sha = {name: ca.sha256(data) for name, data in files.items()}
-    return {"schema": "review-run/1", "round": ns.round, "target_commit": ns.commit, "target_tree": ns.tree,
+    if ns.kind == "discussion":
+        inputs = {"request_sha256": sha["request.md"], "format_sha256": sha["discussion-format.md"],
+                  "procedure_sha256": sha["discussion-procedure.md"],
+                  "previous_round_sha256": sha.get("previous-review.md"),
+                  "evidence": [{"name": n, "sha256": s} for n, s in sha.items() if n.startswith("evidence-")]}
+    else:
+        inputs = {"request_sha256": sha["request.md"], "review_format_sha256": sha["review-format.md"],
+                  "review_procedure_sha256": sha["review-procedure.md"],
+                  "previous_review_sha256": sha.get("previous-review.md"),
+                  "previous_disposition_sha256": sha.get("previous-disposition.md"),
+                  "evidence": [{"name": n, "sha256": s} for n, s in sha.items() if n.startswith("evidence-")]}
+    head = {"schema": "review-run/1", **({"kind": "discussion"} if ns.kind == "discussion" else {})}
+    return {**head, "round": ns.round, "target_commit": ns.commit, "target_tree": ns.tree,
             "author_family": ns.author_family,
             "reviewer": {"backend": backend, **BACKENDS[backend], "executable": exe, "requested_model": ns.model,
                          "session_id": obs["session_id"], "fresh_session": True, "workspace": str(ws),
                          "models": obs["models"],
                          "model_provider": obs["model_provider"], "session_log": obs["session_log"]},
-            "inputs": {"request_sha256": sha["request.md"], "review_format_sha256": sha["review-format.md"],
-                       "review_procedure_sha256": sha["review-procedure.md"],
-                       "previous_review_sha256": sha.get("previous-review.md"),
-                       "previous_disposition_sha256": sha.get("previous-disposition.md"),
-                       "evidence": [{"name": n, "sha256": s} for n, s in sha.items() if n.startswith("evidence-")]},
+            "inputs": inputs,
             "review_sha256": ca.sha256(review), "exit_code": code, "started_at": started, "finished_at": ca.now()}
 
 
@@ -536,15 +623,26 @@ def run_held(ns) -> int:
         ca.real_dir(out.parent, "--out directory")
         check_identity(repo, ns.commit, ns.tree)
         check_links(repo, ns.commit)
-        files = {"request.md": read(ns.request, "--request"),
-                 "review-format.md": read(HARNESS / "schemas" / "README.md", "review format"),
-                 "review-procedure.md": read(HARNESS / "skills" / "cross-model-review" / "SKILL.md", "review procedure")}
+        if ns.kind == "discussion":
+            if ns.previous_disposition:
+                raise Refused("a discussion has no disposition; give the earlier round with --previous-review")
+            files = {"request.md": read(ns.request, "--request"),
+                     "discussion-format.md": read(HARNESS / "schemas" / "README.md", "discussion format"),
+                     "discussion-procedure.md": read(HARNESS / "skills" / "autonomous-research" / "DISCUSSION.md",
+                                                     "discussion procedure")}
+        else:
+            files = {"request.md": read(ns.request, "--request"),
+                     "review-format.md": read(HARNESS / "schemas" / "README.md", "review format"),
+                     "review-procedure.md": read(HARNESS / "skills" / "cross-model-review" / "SKILL.md",
+                                                 "review procedure")}
         if ns.previous_review:
             files.update(given("previous-review.md", ns.previous_review, "--previous-review"))
         if ns.previous_disposition:
             files.update(given("previous-disposition.md", ns.previous_disposition, "--previous-disposition"))
         for n, pair in enumerate(ns.evidence or [], 1):
             files.update(given(f"evidence-{n}-{Path(pair[0]).name}", pair, f"--evidence {n}"))
+        if ns.evidence_dir:
+            files.update(evidence_dir(ns.evidence_dir, len(ns.evidence or []) + 1))
         exe = resolve_exe(given_exe)
         orphan = set_aside(man) if os.path.lexists(man) else None  # a stopped run's: no publisher holds the lock
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
@@ -567,8 +665,11 @@ def run_held(ns) -> int:
         inputs.chmod(0o500)
         listed = [(str(inputs / name), ca.sha256(data)) for name, data in files.items()]
         session = str(uuid.uuid4())  # the claude backend's new session; codex reports its own
-        text = prompt(ns.commit, ns.tree, ns.round, listed)
-        cmd, stdin = command(exe, ws, inputs, result, text, session, ns.model)
+        discussion = ns.kind == "discussion"
+        text = (discussion_prompt if discussion else prompt)(ns.commit, ns.tree, ns.round, listed)
+        images = [inputs / n for n in files if discussion and n.startswith("evidence-")
+                  and n.lower().endswith(IMAGE_SUFFIXES)]
+        cmd, stdin = command(exe, ws, inputs, result, text, session, ns.model, images)
         launched = time.monotonic()
         with open(events, "xb") as ev:
             try:
@@ -585,7 +686,10 @@ def run_held(ns) -> int:
             obs["problems"].append("no session id was observed")
         if code == 0 and error is None:
             data = obs["message"] or b""
-            if not is_review(data):
+            if discussion and not is_discussion(data, ns.commit, ns.tree):
+                error = ("the final message is missing or does not start with a discussion/1 record for this "
+                         "commit and tree")
+            elif not discussion and not is_review(data):
                 error = "the reviewer's final message is missing or does not start with a review/1 record"
             elif obs["problems"]:
                 error = "the reviewer invocation is not the fresh session the runner started: " + "; ".join(obs["problems"])
@@ -641,6 +745,8 @@ def main(argv=None) -> int:
     r.add_argument("--previous-disposition", nargs=2, metavar=("FILE", "SHA256"))
     r.add_argument("--evidence", nargs=2, action="append", metavar=("FILE", "SHA256"))
     r.add_argument("--timeout", type=int, default=1800)
+    r.add_argument("--kind", choices=["review", "discussion"], default="review")
+    r.add_argument("--evidence-dir")
     return run(ap.parse_args(argv))
 
 

@@ -109,7 +109,7 @@ Research_harness/
              vendor/ (pinned third-party skills, INVENTORY.jsonl)
   scripts/   channel_accept.py (lead acceptance) · review_run.py (one review round) · review_check.py (review gate) ·
              usage_record.py ·
-             exp_audit.py · redact.py ·
+             exp_audit.py · redact.py · auto_launch.py (autonomous campaign jobs, D-040) ·
              draft_approval.py · protected: contract_check.py, research_launch.py, sealed_entry.py
   templates/ project-overlay/ (placeholder files for a target repository) · status line
   envs/      the CPU analysis environment for math checks (resolution + self-check)
