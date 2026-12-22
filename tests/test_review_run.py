@@ -541,28 +541,49 @@ class Provenance(RunnerBase):
             self.assertNotIn("resume", call["argv"])
 
     def test_an_unreadable_session_log_never_withholds_the_review(self):
-        """V2T1 F1, D-039 Level C: an I/O error while finding or reading the optional session log (EIO here)
-        is recorded as an absent log; the invocation's review and manifest are still published."""
+        """V2T1 F1, V2T2 F1, D-039 Level C: any exception while locating, reading or parsing the optional
+        session log is recorded as an absent log; the invocation's review and manifest are still published."""
         real_read = rr.read
+
+        class Odd(Exception):
+            pass
 
         def eio_on_logs(path, what):
             if what in rr.LOG_KIND.values():
                 raise OSError(5, "Input/output error")
             return real_read(path, what)
-        cases = (("read", mock.patch.object(rr, "read", side_effect=eio_on_logs)),
-                 ("find", mock.patch.object(rr, "find_log", side_effect=OSError(5, "Input/output error"))))
+
+        def no_home():  # Path.home() with neither HOME nor a passwd entry
+            raise RuntimeError("Could not determine home directory.")
+        real_build = rr.ur.build
+
+        def odd_rollout(source, data, *rest):  # parsing a log that was found and read fails
+            if data is not None:
+                raise ValueError("odd rollout")
+            return real_build(source, data, *rest)
+        cases = (("read EIO", lambda: mock.patch.object(rr, "read", side_effect=eio_on_logs)),
+                 ("find EIO", lambda: mock.patch.object(rr, "find_log", side_effect=OSError(5, "Input/output error"))),
+                 # the lookup without CODEX_HOME/CLAUDE_CONFIG_DIR falls back to Path.home() (the fake CLIs still
+                 # get their own log homes from the environment)
+                 ("no home", lambda: mock.patch.object(rr, "log_home", side_effect=lambda b: no_home())),
+                 ("parse", lambda: mock.patch.object(rr.ur, "build", side_effect=odd_rollout)),
+                 ("any", lambda: mock.patch.object(rr, "log_metadata", side_effect=Odd("anything"))))
         for name, patch in cases:
             for backend, author in (("codex", "claude"), ("claude", "gpt")):
+                if name == "parse" and backend == "claude":
+                    continue  # only the codex rollout is parsed; claude's usage comes from its CLI output
                 with self.subTest(step=name, backend=backend):
                     os.environ["FAKE_MODE"] = "ok"
-                    out = f"eio-{name}-{backend}.review.md"
-                    with patch:
+                    out = f"obs-{name.replace(' ', '-')}-{backend}.review.md"
+                    with patch():
                         code, summary, err = self.run_rr(backend=backend if backend == "claude" else None,
                                                          author=author, out=out)
                     self.assertEqual((code, summary["error"]), (0, None), err)
                     self.assertTrue((self.store / out).exists())
                     r = json.loads((self.store / (out + ".run.json")).read_text())["reviewer"]
                     self.assertIsNone(r["session_log"])
+                    if backend == "claude":
+                        self.assertTrue(r["models"], "the CLI's own report is kept")
 
     def test_codex_session_log_metadata_is_observational(self):
         """D-039 DC-R3/R4/R5: what the rollout shows (its presence, start time, cwd, model and provider,

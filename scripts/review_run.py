@@ -335,26 +335,37 @@ def session_of(events: bytes):
 
 def observe_log(obs: dict, backend: str) -> dict:
     """Observational metadata from the session log the CLI keeps for the session, when one is found:
-    its path and sha256, the models and provider it names, and (codex) the usage it reports."""
-    try:  # observational: a log that cannot be found or read (any error) is recorded as absent, never fatal
-        log = find_log(backend, obs["session_id"])
-        data = read(log, LOG_KIND[backend]) if log is not None else None
-    except (Refused, OSError):
-        log = data = None
-    if data is None:
-        return obs
-    obs["session_log"] = {"kind": LOG_KIND[backend], "path": str(log), "sha256": ca.sha256(data)}
+    its path and sha256, the models and provider it names, and (codex) the usage it reports. This whole
+    path is Level C (D-039): any exception while locating, reading or parsing the log (no home
+    directory, I/O error, odd content, ...) leaves the observation as it was (session_log null) and is
+    never a reason to withhold the review. Publication is decided only by the invocation's own output."""
+    try:
+        found = log_metadata(backend, obs["session_id"], obs["model_provider"])
+    except Exception:  # noqa: BLE001 - observational metadata must never be fatal
+        found = None
+    if found is not None:
+        obs.update(found)
+    return obs
+
+
+def log_metadata(backend: str, session, provider):
+    """The observational fields from the session's log, or None when there is no single log for it."""
+    log = find_log(backend, session)
+    if log is None:
+        return None
+    data = read(log, LOG_KIND[backend])
+    found = {"session_log": {"kind": LOG_KIND[backend], "path": str(log), "sha256": ca.sha256(data)}}
     if backend == "codex":
         models = set()
         for o in jsonl(data):
             p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
             if o.get("type") == "session_meta" and isinstance(p.get("model_provider"), str):
-                obs["model_provider"] = obs["model_provider"] or p["model_provider"]
+                provider = provider or p["model_provider"]
             elif o.get("type") in ("turn_context", "token_usage_record") and isinstance(p.get("model"), str):
                 models.add(p["model"])
-        obs["models"] = sorted(models)
-        obs["usage"] = ur.build("codex-rollout", data, None, None, None)
-    return obs
+        found.update(models=sorted(models), model_provider=provider,
+                     usage=ur.build("codex-rollout", data, None, None, None))
+    return found
 
 
 def codex_observe(events: bytes, result: Path, session_hint):
