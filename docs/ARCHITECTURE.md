@@ -214,7 +214,7 @@ Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tre
 Neither waits for the other; the lead starts the review as soon as the candidate exists. Checks with an existing deterministic verifier (tests, builds, static checks, smoke tests) are processes, never agents.
 
 ### Token usage (D-036)
-After each stage (implementation, each review round, other agent work) the lead records the usage that stage's interface reported with `usage_record.py record`; re-runs and other model-free stages are `--source none`. `usage_record.py summary` gives totals per stage, the review share, wall time, and the subject's acceptance and review outcome. Usage is observed only; nothing in the harness changes context, prompts, models, or agent counts based on it.
+After each stage (implementation, each review round, other agent work) the lead records the usage that stage's interface reported with `usage_record.py record`; re-runs and other model-free stages are `--source none`. `usage_record.py summary` gives totals per stage, the review share, wall time, and which acceptance, rejection and review-gate records it observed. The usage summary is observational and must never be used as completion authority; only `completion/<TASK>.json` makes a Critical task final. Usage is observed only; nothing in the harness changes context, prompts, models, or agent counts based on it.
 
 ## 10. Domain check catalog (optional per project, algorithm-free)
 

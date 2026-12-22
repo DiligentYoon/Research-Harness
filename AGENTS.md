@@ -51,7 +51,7 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 ## Review (skill `cross-model-review`, D-034)
 - Review one bound commit and tree in five passes; apply the target repository's `REVIEW.md` rules when it has one, citing `[R-NN]`.
 - A finding is a claim to validate. The lead checks each against the source (CONFIRMED / FALSE / UNVERIFIED) and records the disposition; only CONFIRMED findings are fixed.
-- Each round is a fresh reviewer process on a fresh workspace of the exact candidate (`scripts/review_run.py`); earlier rounds reach it only as files (D-037). Claude-authored work: `--backend codex`; Codex-authored work: `--backend claude`. The gate trusts the runner's `review-run/1` manifest, not the review's own family claim (D-038).
+- Each round is a fresh reviewer process on a fresh workspace of the exact candidate (`scripts/review_run.py`); earlier rounds reach it only as files (D-037). Claude-authored work: `--codex <path>`; Codex-authored work: `--claude <path>` (absolute path of the backend executable). The gate trusts the runner's `review-run/1` manifest, not the review's own family claim (D-038).
 - Round 2 is a delta review of the fix. No automatic third round.
 - Review and the deterministic re-runs are independent and may run at the same time.
 

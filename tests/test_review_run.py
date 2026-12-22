@@ -78,7 +78,7 @@ if mode != "norollout":
     given = {"otherprompt": a[-1].replace("sha256 ", "sha256 0", 1)[:-1], "twoprompts": a[-1]}.get(mode)
     turn = "01a00000-0000-7000-8000-000000000001"
     recs = [meta, {"timestamp": stamp, "type": "event_msg", "payload": {"type": "task_started", "turn_id": turn}},
-            user("# AGENTS.md instructions for " + os.getcwd()), user(given if mode == "otherprompt" else a[-1]),
+            user("# AGENTS.md instructions for " + os.getcwd() + "\\n\\n<INSTRUCTIONS>\\ntracked instructions\\n</INSTRUCTIONS>"), user(given if mode == "otherprompt" else a[-1]),
             *([user(given)] if mode == "twoprompts" else []), *([user("and also this")] if mode == "userturn" else []),
             {"timestamp": stamp, "type": "turn_context", "payload": {"model": model}},
             {"timestamp": stamp, "type": "token_usage_record", "payload": {"response_id": "resp_1", "model": model,
@@ -205,7 +205,7 @@ class RunnerBase(unittest.TestCase):
         self._td.cleanup()
 
     def run_rr(self, *args, commit=None, tree=None, out="r1.review.md", repo=None, backend=None, author="claude"):
-        exe = ["--backend", "claude", "--exe", str(self.claude)] if backend == "claude" else \
+        exe = ["--claude", str(self.claude)] if backend == "claude" else \
             [] if backend == "none" else ["--codex", str(self.codex)]
         argv = ["run", "--repo", str(repo or self.repo), "--commit", commit or self.commit, "--tree", tree or self.tree,
                 "--request", str(self.req), "--out", str(self.store / out), "--author-family", author, *exe, *args]
@@ -388,24 +388,26 @@ class ReviewRun(RunnerBase):
         with mock.patch.object(rr.subprocess, "run", finishes_late):
             self.assertNotPublished(self.run_rr("--timeout", "1"), "timeout")
 
-    def test_a_relative_codex_never_resolves_inside_the_candidate(self):
+    def test_the_reviewer_executable_is_named_by_absolute_path_only(self):
+        """V2F1 F1: no command search and no working directory: a bare name or a relative path is refused
+        before anything runs, whatever the caller's PATH or directory holds."""
         bad = self.repo / "codex"
         bad.write_text("#!/bin/sh\ntouch \"$FAKE_LOG.candidate\"\n")
         bad.chmod(0o755)
         commit, tree = commit_all(self.repo, "a codex in the candidate")
         here = os.getcwd()
-        os.chdir(self.td)  # ./codex here is the fake reviewer
+        os.chdir(self.repo)
         try:
-            code, _, err = self.run_rr("--codex", "./codex", commit=commit, tree=tree, backend="none")
+            with mock.patch.dict(os.environ, {"PATH": f"{self.repo}:.:"}):
+                for given in ("./codex", "codex", "no-such-reviewer-xyz"):
+                    with self.subTest(given=given):
+                        code, summary, err = self.run_rr("--codex", given, commit=commit, tree=tree, backend="none")
+                        self.assertEqual((code, summary), (2, None), err)
+                        self.assertIn("must be an absolute path", err)
         finally:
             os.chdir(here)
-        self.assertEqual(code, 0, err)
         self.assertFalse(Path(f"{self.log}.candidate").exists(), "the candidate's codex never ran")
-        self.assertEqual(self.calls()[0]["argv"][0], "exec")
-        code, summary, err = self.run_rr("--codex", "no-such-reviewer-xyz", out="r2.review.md", backend="none")
-        self.assertEqual((code, summary), (2, None))
-        self.assertIn("is not on an absolute PATH entry", err)
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.calls(), [])
 
     def test_a_staging_name_that_cannot_be_removed_still_counts_as_published(self):
         real = os.unlink
@@ -555,8 +557,10 @@ class Provenance(RunnerBase):
         self.assertRefused(self.run_rr(author="Claude"), "known lowercase family label")
 
     def test_backend_options_must_agree(self):
-        self.assertRefused(self.run_rr("--backend", "claude"), "older spelling")
-        self.assertRefused(self.run_rr("--exe", str(self.codex)), "older spelling")
+        self.assertRefused(self.run_rr("--backend", "claude"), "name the reviewer executable once")
+        self.assertRefused(self.run_rr("--exe", str(self.codex)), "name the reviewer executable once")
+        self.assertRefused(self.run_rr("--claude", str(self.claude)), "name the reviewer executable once")
+        self.assertRefused(self.run_rr(backend="none"), "name the reviewer executable once")
         self.assertEqual(self.run_rr("--model", "some-alias")[0], 0, "a requested model is passed on; the observed ones count")
         self.assertEqual(self.calls()[-1]["argv"][self.calls()[-1]["argv"].index("-m") + 1], "some-alias")
         self.assertEqual(json.loads((self.store / "r1.review.md.run.json").read_text())["reviewer"]["requested_model"],
@@ -596,7 +600,7 @@ class Provenance(RunnerBase):
     def test_the_session_must_have_been_given_exactly_the_bound_inputs(self):
         """CL2 F1: the runner publishes only when the session log holds the one prompt it gave."""
         for mode, why in (("otherprompt", "not given the inputs the manifest names"),
-                          ("twoprompts", "2 reviewer prompts, not one")):
+                          ("twoprompts", "2 user turns besides the CLI's own context, not one")):
             with self.subTest(mode):
                 os.environ["FAKE_MODE"] = mode
                 self.assertNotPublished(self.run_rr(), why)
@@ -675,16 +679,37 @@ class Provenance(RunnerBase):
         self.assertFalse((self.store / "r1.review.md.lock").exists())
 
     def test_the_reviewer_path_is_fixed_whatever_the_callers(self):
-        """V2C1 F1, V2C2 F1: the reviewer's PATH is the backend's canonical directory, then /usr/bin:/bin,
-        whatever the caller's PATH holds: all relative, empty, '.', or empty segments."""
-        fixed = f"{os.path.realpath(self.codex.parent)}:/usr/bin:/bin"
-        for caller in ("::.:bin:/usr/bin:./x:/bin", ".:bin", "", ".", ":", f".::{self.codex.parent}"):
+        """V2C1 F1, V2C2 F1, V2F1 F1: the reviewer's PATH is /usr/bin:/bin whatever the caller's PATH holds:
+        all relative, empty, '.', empty segments, or an absolute entry in the source checkout."""
+        for caller in ("::.:bin:/usr/bin:./x:/bin", ".:bin", "", ".", ":", f".::{self.codex.parent}", f"{self.repo}:/usr/bin"):
             with self.subTest(caller=caller), mock.patch.dict(os.environ, {"PATH": caller}):
-                self.assertEqual(rr.reviewer_env(rr.reviewer_path(str(self.codex), self.td / "run"))["PATH"], fixed)
-        with self.assertRaises(rr.Refused):
-            rr.reviewer_path(str(self.td / "run" / "bin" / "codex"), self.td / "run")
-        with self.assertRaises(rr.Refused):
-            rr.reviewer_path("bin/codex", self.td / "run")
+                self.assertEqual(rr.reviewer_env()["PATH"], "/usr/bin:/bin")
+
+    def test_the_backend_is_the_canonical_executable_named_and_never_the_candidates(self):
+        """V2F1 F1: the backend that runs, and that the manifest records, is the realpath of the absolute path
+        the caller named; a caller PATH entry in the source checkout holding a backend of the same name
+        changes nothing, and an executable inside the source repository is refused."""
+        cand = self.repo / "bin"
+        cand.mkdir()
+        (cand / "codex").write_text("#!/bin/sh\ntouch \"$FAKE_LOG.candidate\"\n")
+        (cand / "codex").chmod(0o755)
+        link = self.td / "links" / "codex"
+        link.parent.mkdir()
+        link.symlink_to(self.codex)
+        with mock.patch.dict(os.environ, {"PATH": f"{cand}:.:"}):
+            code, _, err = self.run_rr("--codex", str(link), backend="none")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(Path(f"{self.log}.candidate").exists(), "the candidate's codex never ran")
+        self.assertEqual(self.manifest()["reviewer"]["executable"], os.path.realpath(self.codex))
+        code, summary, err = self.run_rr("--codex", str(cand / "codex"), backend="none", out="in-repo.review.md")
+        self.assertEqual((code, summary), (2, None), err)
+        self.assertIn("inside the source repository", err)
+        inner = self.td / "inner-link"
+        inner.symlink_to(cand / "codex")  # a link outside whose target is inside
+        code, _, err = self.run_rr("--codex", str(inner), backend="none", out="in-repo2.review.md")
+        self.assertIn("inside the source repository", err)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertFalse(Path(f"{self.log}.candidate").exists())
 
     def test_no_caller_path_lets_the_reviewer_run_a_candidate_executable(self):
         """V2C2 F1: a reviewer shell resolving a bare command finds the host's, never the candidate's,
@@ -696,15 +721,11 @@ class Provenance(RunnerBase):
         self.codex.write_text(FAKE_CODEX.replace("session = str(uuid.uuid4())",
             "subprocess.run(['/bin/sh', '-c', 'probe-cmd; cat /dev/null'], env=dict(os.environ, PROBE=os.environ['PROBE']))\n"
             "session = str(uuid.uuid4())", 1))
-        for n, caller in enumerate((".:bin", "", ".", "::", f".::{self.codex.parent}:/usr/bin:/bin")):
+        for n, caller in enumerate((".:bin", "", ".", "::", f".::{self.codex.parent}:/usr/bin:/bin", f"{self.repo}:/usr/bin")):
             with self.subTest(caller=caller), mock.patch.dict(os.environ, {"PATH": caller, "PROBE": str(marker)}):
                 code, _, err = self.run_rr(out=f"p{n}.review.md")
                 self.assertEqual(code, 0, err)
         self.assertFalse(marker.exists(), "the candidate's probe-cmd never ran")
-        with mock.patch.dict(os.environ, {"PATH": "."}):
-            code, summary, err = self.run_rr(backend="none", out="byname.review.md")
-        self.assertEqual((code, summary), (2, None), err)
-        self.assertIn("not on an absolute PATH entry", err)
 
     def test_an_answer_after_the_result_is_not_attested(self):
         """V2C1 F4: the runner checks the same order the gate checks."""
@@ -713,7 +734,7 @@ class Provenance(RunnerBase):
 
     def test_the_codex_result_completes_the_turn_the_prompt_opened(self):
         """V2C2 F4: no other user turn after the prompt, and the one completed turn is the prompt's."""
-        for mode, why in (("userturn", "another user turn follows the reviewer prompt"),
+        for mode, why in (("userturn", "2 user turns besides the CLI's own context, not one"),
                           ("otherturn", "not the one the reviewer prompt opened")):
             with self.subTest(mode=mode):
                 os.environ["FAKE_MODE"] = mode
@@ -817,8 +838,8 @@ class ClaudeBackend(RunnerBase):
         its results may come between them; another user turn, before or after the prompt, may not."""
         os.environ["FAKE_MODE"] = "toolturn"
         self.assertEqual(self.run_rr(backend="claude", author="gpt", out="tools.review.md")[0], 0)
-        for mode, why in (("userturn", "another user turn follows the reviewer prompt"),
-                          ("before", "not the session's first user turn"),
+        for mode, why in (("userturn", "2 user turns besides the CLI's own context, not one"),
+                          ("before", "2 user turns besides the CLI's own context, not one"),
                           ("othersession", "not the new session the runner chose"),
                           ("lastmsg", "not the session's last agent message")):
             with self.subTest(mode=mode):

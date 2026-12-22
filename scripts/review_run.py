@@ -2,7 +2,7 @@
 """Run one review round: a fresh reviewer process on a fresh copy of the exact candidate (D-037, D-038).
 
   review_run.py run --repo DIR --commit OID --tree OID --request FILE --out FILE --author-family LABEL
-                    [--backend codex|claude] [--exe PATH] [--model NAME] [--round N]
+                    (--codex PATH | --claude PATH | [--backend B] --exe PATH) [--model NAME] [--round N]
                     [--previous-review FILE SHA256] [--previous-disposition FILE SHA256]
                     [--evidence FILE SHA256]... [--timeout S]
 
@@ -25,8 +25,10 @@ never from what the review says about itself):
 The codex reviewer's commands are bounded by its OS sandbox (read-only, no network) instead. Every
 reviewer process starts without global or system git config and without optional git locks.
 --author-family names the author's family; a backend of the same family refuses the run.
---exe is the backend's executable (default: the backend's name on PATH); --codex PATH is the
-older spelling of --backend codex --exe PATH.
+The backend executable is named explicitly, once, by an absolute path: --codex PATH (the native
+codex binary, not its node launcher), --claude PATH, or --backend B --exe PATH. There is no command
+search: its realpath, which must be an executable regular file outside the source repository, is
+what runs (exec'd directly) and what the manifest records. The reviewer's PATH is /usr/bin:/bin.
 
 Each run makes a new temporary directory (mkdtemp), so nothing a stopped run left behind can block
 a later one. In it:
@@ -50,10 +52,11 @@ starts with a ```json block holding a review/1 object, and the session log the b
 (codex: the rollout under $CODEX_HOME/sessions; claude: the transcript under
 $CLAUDE_CONFIG_DIR/projects, for the session id the runner chose; the one log the CLI keeps for
 it) shows a new session (only that session, in this run's workspace, started after the launch,
-prompted first (claude) and answered with the result in reply to that prompt: no other user turn
-after it, one completed turn (codex: the turn the prompt opened), nothing said after the result)
-that used models of the backend's family and was prompted once, with the prompt naming the
-commit, tree, round and every input with its sha256, is anything published: first the review-run/1 manifest
+exactly one user turn besides the codex CLI's own context records before it, and that turn is the
+runner's prompt exactly: one text unit, no prefix, suffix or second block, only trailing newlines
+ignored; the result answers it: one completed turn (codex: the turn the prompt opened), nothing said
+after the result) that used models of the backend's family, the prompt naming the commit, tree,
+round and every input with its sha256, is anything published: first the review-run/1 manifest
 at --out.run.json, then the review at --out, each by one create-only link; --out must not exist.
 The manifest binds the target commit and tree, the backend, provider, family, workspace, session
 id, models and session log (path and sha256), the sha256 of the request, review format and
@@ -68,17 +71,15 @@ so a stopped run never blocks a later one; a review-run/1 manifest such a run le
 review (stopped between the two links) is moved aside to --out.run.json.orphan-<random> by the
 next run, and anything else there refuses the run. No --out may end in .run.json or .lock (the
 names of another --out's manifest and lock); a FIFO, device or directory at either name refuses the
-run at once (opened non-blocking, judged by fstat). The reviewer runs with a fixed PATH: the
-canonical directory of the backend executable, then /usr/bin:/bin, never the caller's PATH, so no
-empty, relative or candidate entry takes part in its command search. A reviewer still running at
+run at once (opened non-blocking, judged by fstat). The reviewer runs with PATH=/usr/bin:/bin, never
+the caller's PATH, so no empty, relative, caller or candidate entry takes part in its command search.
+A reviewer still running at
 --timeout is killed (processes it started may outlive it); one whose exit is seen only after
 --timeout of elapsed time is also a timeout, though nothing was killed. The temporary directory
 is removed on the way out, best effort. Prints a JSON summary with the session id, its log and the
 usage the backend reports; exits 0 when --out was published, 2 when the run was refused before its
 temporary directory was made (options, identity, symlinks, input files, the reviewer executable,
-a same-family reviewer, another run publishing to --out), 1 for every other ending. A relative --exe is resolved against the
-caller's directory and a bare name on the caller's absolute PATH entries only, and must be an executable regular file (a symlink to
-one counts), before the run.
+a same-family reviewer, another run publishing to --out), 1 for every other ending.
 """
 import argparse
 import contextlib
@@ -271,30 +272,16 @@ def set_aside(man: Path) -> str:
     return str(aside)
 
 
-def absolute_path(path: str) -> str:
-    """PATH without empty or relative entries, which a shell would resolve against its working directory."""
-    return ":".join(p for p in path.split(":") if os.path.isabs(p))
+SAFE_PATH = ca.GIT_ENV["PATH"]  # /usr/bin:/bin: the reviewer's whole command search path
 
 
-SAFE_PATH = ca.GIT_ENV["PATH"]  # /usr/bin:/bin
-
-
-def reviewer_path(exe: str, root: Path) -> str:
-    """The reviewer's fixed command search path: the canonical directory the backend executable was found
-    in (its runtime, such as node, sits beside it), then /usr/bin:/bin. Built from absolute paths the
-    runner resolved, never from the caller's PATH: no empty, relative or candidate entry can take part."""
-    d, r = os.path.realpath(os.path.dirname(exe)), os.path.realpath(root)
-    if not os.path.isabs(exe) or ":" in d or d == r or d.startswith(r + os.sep):
-        raise Refused(f"the reviewer executable's directory {d} cannot be the reviewer's PATH")
-    return ":".join(dict.fromkeys([d, *SAFE_PATH.split(":")]))
-
-
-def reviewer_env(path: str) -> dict:
-    """The caller's environment without session links, with the fixed PATH from reviewer_path() in place
-    of the caller's, and with git neutralized: no global or system config (so no aliases, pagers, diff
-    drivers or text-conversion helpers) and no optional index writes."""
+def reviewer_env() -> dict:
+    """The caller's environment without session links, with PATH fixed to /usr/bin:/bin (the caller's PATH
+    never reaches the reviewer, so no empty, relative, caller or candidate entry takes part in its command
+    search), and with git neutralized: no global or system config (so no aliases, pagers, diff drivers or
+    text-conversion helpers) and no optional index writes."""
     env = {k: v for k, v in os.environ.items() if not SESSION_LINK.fullmatch(k) and not k.startswith("GIT_")}
-    env["PATH"] = path  # never resolve a command inside the candidate, nor through a relative entry
+    env["PATH"] = SAFE_PATH
     env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat",
                GIT_TERMINAL_PROMPT="0")
     return env
@@ -340,9 +327,6 @@ def find_log(backend: str, session):
     return found[0] if len(found) == 1 else None
 
 
-PROMPT_HEAD = "You are the independent reviewer of review round "
-
-
 def expected_prompt(m: dict) -> str:
     """The prompt review_run.py gave the reviewer whose review-run/1 manifest is m: its commit, tree,
     round, and every input it was given, by path and sha256 (the inputs directory beside the workspace)."""
@@ -356,24 +340,34 @@ def expected_prompt(m: dict) -> str:
     return prompt(m["target_commit"], m["target_tree"], m["round"], [(str(inputs / n), d) for n, d in listed])
 
 
-def user_texts(backend: str, o: dict) -> list:
-    """The user-turn texts of one session-log record (prompts, not tool results)."""
+def turn_text(backend: str, o: dict):
+    """The text of a user turn that is exactly one text unit (codex: one input_text block; claude: a string,
+    or one text block), else None: a turn with a second block, an image or anything else is not one text."""
     if backend == "codex":
-        p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
-        if o.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "user" \
-                and isinstance(p.get("content"), list):
-            return [b["text"] for b in p["content"] if isinstance(b, dict) and b.get("type") == "input_text"
-                    and isinstance(b.get("text"), str)]
-        return []
-    m = o.get("message")
-    if o.get("type") != "user" or o.get("isMeta") or not isinstance(m, dict):
-        return []
-    c = m.get("content")
+        c = (o.get("payload") or {}).get("content") if isinstance(o.get("payload"), dict) else None
+        ok = isinstance(c, list) and len(c) == 1 and isinstance(c[0], dict) and set(c[0]) == {"type", "text"} \
+            and c[0]["type"] == "input_text"
+        return c[0]["text"] if ok and isinstance(c[0]["text"], str) else None
+    c = o.get("message", {}).get("content") if isinstance(o.get("message"), dict) else None
     if isinstance(c, str):
-        return [c]
-    if isinstance(c, list) and c and all(isinstance(b, dict) and b.get("type") == "text" for b in c):
-        return ["".join(b.get("text", "") for b in c)]
-    return []
+        return c
+    ok = isinstance(c, list) and len(c) == 1 and isinstance(c[0], dict) and set(c[0]) == {"type", "text"} \
+        and c[0]["type"] == "text"
+    return c[0]["text"] if ok and isinstance(c[0]["text"], str) else None
+
+
+CODEX_CONTEXT = ("# AGENTS.md instructions for {workspace}\n", "<environment_context>")
+
+
+def cli_context(backend: str, o: dict, workspace: str) -> bool:
+    """A user record the codex CLI writes itself before the prompt: the workspace's AGENTS.md and the
+    environment context, each block an input_text with that exact opening. Claude writes none."""
+    p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+    c = p.get("content")
+    heads = tuple(h.format(workspace=workspace) for h in CODEX_CONTEXT)
+    return backend == "codex" and isinstance(c, list) and bool(c) and all(
+        isinstance(b, dict) and b.get("type") == "input_text" and isinstance(b.get("text"), str)
+        and b["text"].startswith(heads) for b in c)
 
 
 def user_turn(backend: str, o: dict) -> bool:
@@ -392,21 +386,27 @@ def session_evidence(backend: str, data: bytes, session: str, workspace: str, re
                      prompt_text: str) -> dict:
     """What the session log shows: {"problems": [...], "models": [...], "provider": str or None}. A new
     session of this run names only this session, ran in this run's workspace, started at or after
-    `since`, was prompted once as a reviewer, with exactly prompt_text (which names every input and its
-    sha256), and its last agent message is the review, given in answer to that prompt: no other user
-    turn follows the prompt, and for codex the one completed turn is the turn the prompt opened; for
-    claude the prompt is the session's first user turn."""
+    `since`, and holds exactly one user turn besides the codex CLI's own context records (which come
+    before it): one text unit equal to prompt_text (which names every input and its sha256; only trailing
+    newlines are ignored), with no prefix, suffix or second block. Its last agent message is the review,
+    given in answer to that turn; for codex the one completed turn is the turn the prompt opened."""
     problems, models, last, provider, started = [], set(), None, None, None
     records = list(jsonl(data))
-    prompts = [(n, t) for n, o in enumerate(records) for t in user_texts(backend, o) if t.startswith(PROMPT_HEAD)]
+    context = [n for n, o in enumerate(records) if user_turn(backend, o) and cli_context(backend, o, workspace)]
+    prompts = [n for n, o in enumerate(records) if user_turn(backend, o) and n not in context]
     if len(prompts) != 1:
-        problems.append(f"the session holds {len(prompts)} reviewer prompts, not one")
-    elif prompts[0][1].rstrip("\n") != prompt_text.rstrip("\n"):
-        problems.append("the session was not given the inputs the manifest names")
-    asked = prompts[0][0] if prompts else len(records)
-    turns = [n for n, o in enumerate(records) if user_turn(backend, o)]
-    if any(n > asked for n in turns):
-        problems.append("another user turn follows the reviewer prompt")
+        problems.append(f"the session holds {len(prompts)} user turns besides the CLI's own context, not one "
+                        "(the reviewer prompt alone)")
+    else:
+        text = turn_text(backend, records[prompts[0]])
+        if text is None:
+            problems.append("the reviewer's user turn holds more than the prompt (a second block or non-text content)")
+        elif text.rstrip("\n") != prompt_text.rstrip("\n"):
+            problems.append("the reviewer's user turn is not exactly the runner's prompt: the session was not given "
+                            "the inputs the manifest names")
+    asked = prompts[0] if prompts else len(records)
+    if any(n > asked for n in context):
+        problems.append("a user turn follows the reviewer prompt")
     answered = -1  # the record holding the result; it must come after the prompt, and nothing the agent says after it
     if backend == "codex":
         metas, completed, spoke, opened = [], [], -1, []
@@ -463,8 +463,6 @@ def session_evidence(backend: str, data: bytes, session: str, workspace: str, re
             problems.append("the transcript holds records of another session")
         if cwds != {workspace}:
             problems.append("the session did not run in the fresh workspace")
-        if any(n < asked for n in turns):
-            problems.append("the reviewer prompt is not the session's first user turn")
     if prompts and answered < asked:
         problems.append("the result does not answer the reviewer prompt (it comes before it)")
     if started is None or (since is not None and started < since - _dt.timedelta(seconds=1)):
@@ -563,13 +561,18 @@ def remove(root: Path):
     return str(root) if os.path.lexists(root) else None
 
 
-def resolve_exe(name: str) -> str:
-    exe = name if "/" in name else shutil.which(name, path=absolute_path(os.environ.get("PATH", os.defpath)))
-    if not exe:
-        raise Refused(f"the reviewer executable {name} is not on an absolute PATH entry")
-    exe = os.path.abspath(exe)  # resolved here, never inside the candidate's workspace
-    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):  # isfile follows a symlink to its target
+def resolve_exe(given: str, repo: Path) -> str:
+    """The backend executable's canonical identity: the caller names it by an absolute path (never a
+    command search, never the caller's working directory); its realpath, which must be an executable
+    regular file outside the source repository, is what runs and what the manifest records."""
+    if not os.path.isabs(given):
+        raise Refused(f"the reviewer executable must be an absolute path, not {given}")
+    exe = os.path.realpath(given)
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
         raise Refused(f"the reviewer executable {exe} is not an executable file")
+    r = os.path.realpath(repo)
+    if exe.startswith(r + os.sep):
+        raise Refused(f"the reviewer executable {exe} is inside the source repository {r}")
     return exe
 
 
@@ -648,10 +651,11 @@ def run_held(ns) -> int:
     man = manifest_path(out)
     backend = ns.backend or "codex"
     try:
-        if ns.codex is not None:
-            if backend != "codex" or ns.exe is not None:
-                raise Refused("--codex is the older spelling of --backend codex --exe PATH; give one of them")
-            ns.exe = ns.codex
+        named = [(b, v) for b, v in (("codex", ns.codex), ("claude", ns.claude), (backend, ns.exe)) if v is not None]
+        if len(named) != 1 or (ns.backend is not None and named[0][0] != ns.backend):
+            raise Refused("name the reviewer executable once, by absolute path: --codex PATH, --claude PATH, "
+                          "or --backend B --exe PATH (and --backend must agree with it)")
+        backend, given_exe = named[0]
         if ns.round < 1:
             raise Refused("--round must be 1 or more")
         if not 1 <= ns.timeout <= MAX_TIMEOUT_S:
@@ -675,14 +679,9 @@ def run_held(ns) -> int:
             files.update(given("previous-disposition.md", ns.previous_disposition, "--previous-disposition"))
         for n, pair in enumerate(ns.evidence or [], 1):
             files.update(given(f"evidence-{n}-{Path(pair[0]).name}", pair, f"--evidence {n}"))
-        exe = resolve_exe(ns.exe or backend)
+        exe = resolve_exe(given_exe, repo)
         orphan = set_aside(man) if os.path.lexists(man) else None  # a stopped run's: no publisher holds the lock
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
-        try:
-            env = reviewer_env(reviewer_path(exe, root))
-        except Refused:
-            remove(root)
-            raise
     except (Refused, OSError) as e:
         print(json.dumps({"refused": str(e)}), file=sys.stderr)
         return 2
@@ -709,7 +708,7 @@ def run_held(ns) -> int:
         with open(events, "xb") as ev:
             try:
                 code = subprocess.run(cmd, cwd=ws, input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
-                                      stdout=ev, stderr=subprocess.DEVNULL, env=env,
+                                      stdout=ev, stderr=subprocess.DEVNULL, env=reviewer_env(),
                                       timeout=ns.timeout, check=False).returncode
             except subprocess.TimeoutExpired:
                 error = "timeout"
@@ -775,7 +774,8 @@ def main(argv=None) -> int:
     r.add_argument("--author-family", required=True)
     r.add_argument("--backend", choices=sorted(BACKENDS))
     r.add_argument("--exe")
-    r.add_argument("--codex")
+    r.add_argument("--codex", help="absolute path of the codex executable (the native binary)")
+    r.add_argument("--claude", help="absolute path of the claude executable")
     r.add_argument("--model")
     r.add_argument("--round", type=int, default=1)
     r.add_argument("--previous-review", nargs=2, metavar=("FILE", "SHA256"))

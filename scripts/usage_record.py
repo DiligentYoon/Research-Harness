@@ -21,6 +21,11 @@ A field that any entry in the window lacks is null. A malformed entry (bad JSON,
 negative count) makes the whole record unavailable: no partial number is ever written.
 `record` exits 0 even when usage is unavailable, so a missing log never fails a workflow; it exits
 2 only on a usage error. Records go create-only to <store>/usage/<subject>.<stage>.<time>.<rand>.json.
+
+The usage summary is observational and must never be used as completion authority: it reports usage
+and which acceptance, rejection and review-gate records exist, never whether a task is accepted, final
+or complete. Only completion/<task>.json, as `channel_accept.py stale` checks it, makes a Critical task
+final (D-038).
 """
 from __future__ import annotations
 
@@ -250,17 +255,16 @@ def cmd_summary(ns) -> int:
     rejections = sorted((store / "rejections").glob(f"{ns.subject}.*.json")) if (store / "rejections").is_dir() else []
     gates = sorted((store / "reviews").glob(f"{ns.subject}.*.json")) if (store / "reviews").is_dir() else []
     last_gate = ca.strict_json(ca.read_nofollow(gates[-1], "review gate").decode("utf-8")) if gates else None
-    # final (D-038): every gate the acceptance requires passed, as channel_accept.py stale judges it from the
-    # records (staleness against the checkout is not re-checked here)
-    final = acc.is_file() and ca.final_state(store, ns.subject, [])["final"]
     walls = [r["window"]["wall_seconds"] for r in recs]
     out = {"schema": "usage-summary/1", "subject": ns.subject,
            "tiers": sorted({r["tier"] for r in recs if r["tier"]}),
            "stages": by_stage, "total": total, "review_share_percent": share,
            "wall_seconds": None if not walls or None in walls else sum(walls),
-           "outcome": {"accepted": acc.is_file(), "final": final, "rejections": len(rejections),
-                       "review_gate": last_gate.get("gate") if isinstance(last_gate, dict) else None,
-                       "findings": last_gate.get("findings") if isinstance(last_gate, dict) else None}}
+           # what records exist, as observed; never a workflow state (accepted, final, complete): only
+           # completion/<task>.json, checked by channel_accept.py stale, makes a Critical task final
+           "observed": {"acceptance_record": acc.is_file(), "rejection_records": len(rejections),
+                        "latest_review_gate": last_gate.get("gate") if isinstance(last_gate, dict) else None,
+                        "latest_review_findings": last_gate.get("findings") if isinstance(last_gate, dict) else None}}
     print(json.dumps(out, indent=2))
     return 0
 

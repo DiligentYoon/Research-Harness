@@ -804,14 +804,23 @@ GATE_RECORD = re.compile(r"reviews/[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 
 
 def completion_problems(st, task_id: str, acc: dict, acc_raw: bytes, gates: list) -> list:
-    """completion/<task>.json must bind this acceptance, its commit and tree, and a stored review-gate
-    record that passed for that same commit and tree with a different-family reviewer."""
+    """completion/<task>.json, the only record that makes a Critical task final, must bind this task (id
+    and the digest of the issued task as it is now), this acceptance, its commit and tree, and a stored
+    review-gate record that passed for this same task, task digest, acceptance, commit and tree with a
+    different-family reviewer. A decision for another task is never used, whatever commit it names."""
     c = strict_json(read_nofollow(st.completion / f"{task_id}.json", "completion").decode("utf-8"))
     fields(c, COMPLETION_KEYS, "completion")
+    try:
+        issued_sha = sha256(read_nofollow(st.issued / f"{task_id}.md", "issued task"))
+    except Reject:
+        return ["the issued task is missing: a Critical task is final only with its issued task"]
+    if issued_sha != acc["task_sha256"]:
+        return ["the issued task changed since its acceptance"]
     if c["schema"] != "completion/1" or c["task_id"] != task_id or c["acceptance_sha256"] != sha256(acc_raw) \
+            or (c["task_sha256"], c["result_sha256"]) != (acc["task_sha256"], acc["result_sha256"]) \
             or (c["target_commit"], c["target_tree"]) != (acc["target_commit"], acc["target_tree"]) \
             or c["required_gates"] != gates:
-        return ["the completion record does not bind this acceptance, commit and tree"]
+        return ["the completion record does not bind this task, acceptance, commit and tree"]
     g = c["review_gate"]
     if not isinstance(g, dict) or set(g) != GATE_REF_KEYS or not isinstance(g["record"], str) \
             or not GATE_RECORD.fullmatch(g["record"]):
@@ -831,6 +840,9 @@ def completion_problems(st, task_id: str, acc: dict, acc_raw: bytes, gates: list
             or {k: d.get(k) for k in ("rounds", "relation", "author_family", "reviewer_family")} != \
             {k: g[k] for k in ("rounds", "relation", "author_family", "reviewer_family")} or digests != g["reviews"]:
         return [f"the review-gate decision {g['record']} is not a passing cross-family review of this commit and tree"]
+    if (d.get("subject"), d.get("task_id"), d.get("task_sha256"), d.get("acceptance_sha256")) != \
+            (task_id, task_id, acc["task_sha256"], sha256(acc_raw)):
+        return [f"the review-gate decision {g['record']} was not made for this task and acceptance"]
     return []
 
 

@@ -629,6 +629,7 @@ def main(argv=None) -> int:
     if (ns.store is None) != (ns.subject is None) or (ns.subject and not REVIEW_ID.fullmatch(ns.subject)):
         print(json.dumps({"error": "--store and --subject go together; subject like T123 or RV-1"}), file=sys.stderr)
         return 2
+    acc = None
     try:
         if (ns.acceptance is None) != (ns.mailbox is None):
             raise Reject("--acceptance and --mailbox go together (the acceptance is checked for staleness)")
@@ -665,6 +666,10 @@ def main(argv=None) -> int:
         decision = {"schema": "review-gate/1", "gate": "refused",
                     "reasons": [str(e) if isinstance(e, Reject) else f"I/O error: {e.strerror}"],
                     "target_commit": ns.target_commit, "decided_at": ca.now()}
+    # the task this decision is for, by id and digest (null without --acceptance): a completion may use
+    # only a decision bound to its own task, task digest and acceptance (D-038)
+    decision.update(subject=ns.subject, task_id=acc[0]["task_id"] if acc else None,
+                    task_sha256=acc[0]["task_sha256"] if acc else None, acceptance_sha256=acc[1] if acc else None)
     decision["completion"] = None
     if ns.store:
         d = ca.ensure_dir(Path(ns.store) / "reviews", "review store")
