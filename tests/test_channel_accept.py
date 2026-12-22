@@ -339,12 +339,16 @@ class ReadNoFollow(unittest.TestCase):
         (self.d / "link").symlink_to(self.d / "f")
         os.mkfifo(self.d / "fifo")
         (self.d / "dir").mkdir()
+        cases = [(self.d / "link", "cannot open without following links"), (self.d / "fifo", "not a regular file"),
+                 (self.d / "dir", "not a regular file"), (Path("/dev/null"), "not a regular file")]
         sock = socket.socket(socket.AF_UNIX)
         self.addCleanup(sock.close)
-        sock.bind(str(self.d / "sock"))
-        for p, why in ((self.d / "link", "cannot open without following links"), (self.d / "fifo", "not a regular file"),
-                       (self.d / "dir", "not a regular file"), (self.d / "sock", "cannot open"),
-                       (Path("/dev/null"), "not a regular file")):
+        try:
+            sock.bind(str(self.d / "sock"))
+            cases.append((self.d / "sock", "cannot open"))
+        except OSError:
+            pass  # sockets forbidden (a sandbox) or the path too long for AF_UNIX: the other special files still count
+        for p, why in cases:
             with self.subTest(p.name):
                 out = self.read(p)  # a blocking open would hit the timeout and raise
                 self.assertTrue(out.startswith("REJECT"), out)
