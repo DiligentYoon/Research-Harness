@@ -173,7 +173,11 @@ class Usage(unittest.TestCase):
                     since="2026-12-19T02:00:00Z", until="2026-12-19T02:05:00Z")
         self.record("none", stage="rerun", since="2026-12-19T03:00:00Z", until="2026-12-19T03:01:00Z")
         (self.store / "acceptance").mkdir()
-        (self.store / "acceptance" / "T300.json").write_text("{}")
+        acc = {"schema": "acceptance/1", "task_id": "T300", "task_sha256": "1" * 64, "result_sha256": "2" * 64,
+               "target_commit": "3" * 40, "target_tree": "4" * 40, "contract_sha256": None, "approval_sha256": None,
+               "evidence": [], "reruns": [], "review": None, "verdict": "accepted", "reasons": [],
+               "decided_at": "2026-12-19T03:00:00+09:00"}  # written before D-038: deterministic only
+        (self.store / "acceptance" / "T300.json").write_text(json.dumps(acc))
         (self.store / "reviews").mkdir()
         (self.store / "reviews" / "T300.r1.20261219T020500.abcdef.json").write_text(
             json.dumps({"gate": "pass", "findings": {"total": 2, "confirmed": 1, "false": 1, "unverified": 0}}))
@@ -184,8 +188,23 @@ class Usage(unittest.TestCase):
         self.assertEqual(s["total"]["total_tokens"], 1555)
         self.assertEqual(s["review_share_percent"], round(100 * 1255 / 1555, 1))
         self.assertEqual((s["tiers"], s["wall_seconds"]), (["critical"], 960.0))
-        self.assertEqual(s["outcome"], {"accepted": True, "rejections": 0, "review_gate": "pass",
-                                        "findings": {"total": 2, "confirmed": 1, "false": 1, "unverified": 0}})
+        self.assertEqual(s["observed"], {"acceptance_record": True, "rejection_records": 0, "latest_review_gate": "pass",
+                                         "latest_review_findings": {"total": 2, "confirmed": 1, "false": 1, "unverified": 0}})
+
+    def test_the_summary_is_never_completion_authority(self):
+        """V2F1 F4: the summary observes records; it never reports accepted, final or complete, whatever
+        the store holds (a completion record, a Critical acceptance, a missing issued task)."""
+        self.record("none", stage="rerun", since="2026-12-19T03:00:00Z", until="2026-12-19T03:01:00Z")
+        (self.store / "acceptance").mkdir(parents=True)
+        (self.store / "acceptance" / "T300.json").write_text(json.dumps({"tier": "critical"}))
+        (self.store / "completion").mkdir()
+        (self.store / "completion" / "T300.json").write_text(json.dumps({"schema": "completion/1"}))
+        s = self.summary()
+        self.assertNotIn("outcome", s)
+        flat = json.dumps(s)
+        for word in ('"final"', '"accepted"', '"completed"', '"complete"'):
+            self.assertNotIn(word, flat)
+        self.assertEqual(s["observed"]["acceptance_record"], True)
 
     def test_summary_total_is_null_when_any_stage_is_unavailable(self):
         self.record("codex-rollout", self.log(codex_line("r1", "2026-12-19T01:00:00Z")))

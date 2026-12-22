@@ -29,6 +29,10 @@
     "relation": "different-family",
     "verdict": "approve"
   },
+  "tier": "standard",
+  "required_gates": [
+    "deterministic"
+  ],
   "verdict": "accepted",
   "reasons": [],
   "decided_at": "2026-12-14T23:10:00+09:00"

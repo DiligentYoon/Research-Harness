@@ -190,7 +190,9 @@ A derivation ledger lists per step the statement, assumptions (domain, frames, u
 ### W4 Cross-model review (skill `cross-model-review`, D-034)
 A different-family reviewer checks one bound candidate in five passes: scope and risk, intent and architecture, correctness and safety, verification adequacy, findings. Project invariants come from the target repository's `REVIEW.md` when it has one. The lead validates every finding (CONFIRMED / FALSE / UNVERIFIED) and records its disposition; only confirmed findings are fixed. Round 2 reviews the fix diff only; a third round needs a reason. Research-critical work adds the research-integrity dimension (one reported number reproduced) and, where a derivation is involved, math. `review_check.py` decides the gate. Any change to the reviewed inputs invalidates the review.
 
-Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tree`, a new temporary clean clone of exactly that commit, a new reviewer process, earlier rounds passed only as digest-checked files, and a result published only when the reviewer finished with a `review/1` record. The runner owns execution integrity; `review_check.py` owns the meaning of the review chain.
+Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tree`, a new temporary clean clone of exactly that commit, a new reviewer process, earlier rounds passed only as digest-checked files, and a result published only when the reviewer finished with a `review/1` record. The runner owns execution integrity; `review_check.py` owns the meaning of the review chain. Two backends share one interface (D-038): `codex` reviews Claude-authored work, `claude` reviews Codex-authored work. With each review the runner publishes a `review-run/1` manifest of what it ran (backend, provider, session, input digests, review digest; models and the CLI's session log as observational notes); the gate takes the reviewer's family from it, requires a new session each round, and requires each delta round's target to descend from the previous round's.
+
+**Reviewer trust model (D-039).** The independent LLM reviewer is an epistemic quality gate, not an execution-security boundary. Level A (hard authority, fail-closed): task identity, exact commit and tree, allowed writes, deterministic re-runs, acceptance staleness, round ancestry, the task ↔ acceptance ↔ review gate ↔ completion binding, the research contract and experiment audit, final Critical completion. Level B (bound epistemic evidence): fresh reviewer process without resume, exact candidate, request, previous records, evidence and review bound by digest, create-only publication, the lead-selected cross-family backend, dispositions. Level C (observational metadata, never authority): provider and model strings, provider-internal transcript order and context turns, token usage, reviewer filesystem visibility, helper behavior inside the trusted CLI. Reviewer isolation beyond Level B is a design choice outside the V2 reviewer authority; if it is ever needed, it is a separate isolated reviewer runtime.
 
 | | Lifetime |
 |---|---|
@@ -209,11 +211,12 @@ Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tre
                    \                         /
           final gate: both bound to the same commit and tree
           (review_check.py --acceptance acceptance/<ID>.json --mailbox ...)
+          Critical task: --store/--subject → completion/<ID>.json (final)
 ```
 Neither waits for the other; the lead starts the review as soon as the candidate exists. Checks with an existing deterministic verifier (tests, builds, static checks, smoke tests) are processes, never agents.
 
 ### Token usage (D-036)
-After each stage (implementation, each review round, other agent work) the lead records the usage that stage's interface reported with `usage_record.py record`; re-runs and other model-free stages are `--source none`. `usage_record.py summary` gives totals per stage, the review share, wall time, and the subject's acceptance and review outcome. Usage is observed only; nothing in the harness changes context, prompts, models, or agent counts based on it.
+After each stage (implementation, each review round, other agent work) the lead records the usage that stage's interface reported with `usage_record.py record`; re-runs and other model-free stages are `--source none`. `usage_record.py summary` gives totals per stage, the review share, wall time, and which acceptance, rejection and review-gate records it observed. The usage summary is observational and must never be used as completion authority; only `completion/<TASK>.json` makes a Critical task final. Usage is observed only; nothing in the harness changes context, prompts, models, or agent counts based on it.
 
 ## 10. Domain check catalog (optional per project, algorithm-free)
 

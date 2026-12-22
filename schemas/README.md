@@ -28,6 +28,7 @@ Channel records (task, result) are Markdown files whose **first block** is a fen
 | mandatory_checks | list of check | Each: `{"id": str, "argv": [str,...], "runs_in": "codex-sandbox" \| "human"}`; `argv[0]` is an absolute path or a bare command resolved inside the sandbox. Optional (D-035): `"parallel_safe": bool` (absent = false: the check runs alone), `"resources": [label,...]` (checks sharing a label never overlap, e.g. `gpu`, `port-8080`, `sim-domain-1`), `"timeout_s": int` 1..3600 (absent = 900) |
 | research | object or null | `{"approval_sha256": hex, "budget": {...}}` for research tasks |
 | issued_at | time | |
+| tier | `"routine"` \| `"standard"` \| `"critical"` | Optional; absent = `standard`. Fixes the acceptance's `required_gates` (D-038) |
 
 ## result/1 (worker writes in its mailbox)
 
@@ -58,7 +59,8 @@ Last line of the file: `STATUS: DONE`, `STATUS: BLOCKED — <reason>`, or `STATU
 | evidence | list `{path, sha256}` | Re-hashed by the lead |
 | reruns | list | `{"id", "exit_code", "context": "codex-sandbox-workspace-write" \| "human"}` |
 | review | object or null | `{"result_sha256", "author_families": [..], "reviewer_family", "relation": "different-family" \| "same-family" \| "unknown", "verdict": "approve" \| "reject"}` |
-| verdict | `"accepted"` | Only positive decisions use acceptance/1 |
+| tier, required_gates | string, list | The issued task's tier and the gates it needs: `["deterministic"]`, or for `critical` `["deterministic", "cross-family-review"]` (D-038). Records written before D-038 lack both and mean `["deterministic"]` |
+| verdict | `"accepted"` | Only positive decisions use acceptance/1. It is the deterministic gate only: a task is final when every required gate passed; a Critical task needs completion/1 as well |
 | reasons | list of strings | Empty |
 | decided_at | time | |
 
@@ -81,8 +83,8 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | extra_round_reason | string or null | Required from round 3 |
 | target_commit, target_tree, diff_base | 40-hex | Round 1: diff base = the change base the lead names (`--change-base`). Later: the previous round's target (delta review) |
 | bindings | object | `task_sha256`, `result_sha256`, `acceptance_sha256`, `contract_sha256`, `approval_sha256` (hex or null), `evidence` `[{path, sha256}]`. In the final round, evidence is re-hashed from the target tree; task, result and acceptance digests are compared with `--acceptance` (itself stale-checked); contract and approval with `--contract`/`--approval` or the acceptance; a digest nothing confirms refuses the gate |
-| author_family, reviewer_family | strings `[a-z0-9][a-z0-9._-]*` | Family labels (`claude`, `gpt`, ...; `unknown` if not known) |
-| reviewer_model | string | Model as reported by the reviewer's session |
+| author_family, reviewer_family | strings `[a-z0-9][a-z0-9._-]*` | Family labels (`claude`, `gpt`, ...; `unknown` if not known). The gate requires both to equal what the round's review-run/1 manifest recorded |
+| reviewer_model | string | Model as the reviewer reports it; observational (D-039 Level C). The gate takes the reviewer's family from the backend the lead selected, recorded in the manifest, and compares no model strings |
 | dimensions | list | Distinct values of `implementation` (required), `research-integrity`, `math` |
 | scope | object | `files_inspected` (non-empty), `commands_run`, `not_inspected` |
 | intent | object | `intended_change`, `must_preserve` |
@@ -94,6 +96,23 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | reproduction | null or object | `{"quantity", "reported", "reproduced", "match": bool}`; the first three are non-empty strings; writing numbers with their unit (e.g. `"81,521 tokens"`) is recommended, not required |
 | verdict | `"approve"` \| `"reject"` | |
 
+## review-run/1 (`scripts/review_run.py`; published create-only at `<--out>.run.json` before the review itself; D-038, D-039)
+
+What the runner launched and bound, not what the review says about itself. Bound fields are Level B evidence (D-039); `models`, `model_provider` and `session_log` are observational metadata (Level C) that the gate never compares.
+
+| Field | Type | Rule |
+|---|---|---|
+| schema, round | `"review-run/1"`, int | |
+| target_commit, target_tree | 40-hex | `--commit`, `--tree` |
+| author_family | string | `--author-family`; the runner refuses a backend of the same family |
+| reviewer | object | `{"backend": "codex" \| "claude", "provider": "openai" \| "anthropic", "family": "gpt" \| "claude", "executable", "requested_model": str \| null, "session_id", "fresh_session": true, "workspace": "<tmp>/review-run-<x>/workspace", "models": [..], "model_provider": str \| null, "session_log": null \| {"kind": "codex-rollout" \| "claude-transcript", "path", "sha256"}}`. Provider and family follow from the backend the lead selected; `executable` is the realpath of the absolute path the lead named; `models`, `model_provider` and `session_log` record what the CLI reported, when it did (observational) |
+| inputs | object | sha256 of what the reviewer was given: `request_sha256`, `review_format_sha256`, `review_procedure_sha256`, `previous_review_sha256` and `previous_disposition_sha256` (null in round 1), `evidence` `[{name, sha256}]` |
+| review_sha256 | hex | The published review file |
+| exit_code | `0` | |
+| started_at, finished_at | time | |
+
+Binding (D-039 Level B): the runner checks `--commit`/`--tree`, starts a fresh reviewer process on a clean workspace of that commit (no resume; claude with a session id the runner generates and the invocation must report back), gives it the request and inputs named with their sha256 in the prompt, and takes the invocation's own output artifact (codex `-o`, claude's JSON `result`) as the authoritative review; it publishes only a `review/1` artifact from a reviewer that exited 0 in time with an observed session id. `review_check.py` checks the manifest's bindings (round, review file, target, families, previous records, a distinct session per round); it does not re-read provider transcripts. Intentionally not guaranteed, outside the V2 reviewer authority (D-039): reviewer filesystem visibility, provider-internal context turns and event order, provider and model identity, the last transcript message, and helper processes of the trusted CLI. One run publishes to an `--out` at a time (an exclusive `flock` on `<--out>.lock`, released by the kernel when the run's process ends); a review-run/1 manifest a stopped run left without its review is moved aside (`.orphan-<random>`) by the next run; anything else at that name refuses the run (a FIFO, device or directory at once, never waited on), and no `--out` may end in `.run.json` or `.lock`. The backend executable is named by absolute path (`--codex`, `--claude`, or `--backend B --exe`), never searched for; its realpath is what runs and what the manifest records. The reviewer's `PATH` is `/usr/bin:/bin`, never the caller's; `review_git.py` runs `/usr/bin/git` by path. The manifest and logs are written as the same user: evidence of what ran, not a signature.
+
 ## disposition/1 (lead writes after validating each finding)
 
 | Field | Type | Rule |
@@ -104,7 +123,10 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | decided_at | time | |
 
 ## review-gate/1 (`scripts/review_check.py`; printed, and kept create-only in the lead store `reviews/<subject>.r<n>.<time>.<random>.json` with `--store`)
-`{"schema", "gate": "pass" | "refused", "reasons", "target_commit", "target_tree", "rounds", "relation", "author_family", "reviewer_family", "reviews": [{id, round, review_sha256, disposition_sha256, verdict, findings}], "findings": {total, confirmed, false, unverified}, "decided_at"}`. A malformed or unbound input gives `gate: refused` with one reason.
+`{"schema", "gate": "pass" | "refused", "reasons", "target_commit", "target_tree", "rounds", "relation", "author_family", "reviewer_family", "reviews": [{id, round, review_sha256, disposition_sha256, run_sha256, request_sha256, backend, session_id, models, verdict, findings}], "findings": {total, confirmed, false, unverified}, "required_gates", "subject", "task_id", "task_sha256", "acceptance_sha256", "decided_at"}`: `subject` is `--subject` (or null); `task_id`, `task_sha256` and `acceptance_sha256` name the task and acceptance the decision was made for (null without `--acceptance`); the printed decision adds `completion` (null, or `{path, written}`). Families come from the manifests. A malformed or unbound input gives `gate: refused` with one reason.
+
+## completion/1 (`scripts/review_check.py`; lead store `completion/<TASK>.json`, create-only; D-038)
+`{"schema": "completion/1", "task_id", "tier", "required_gates", "target_commit", "target_tree", "task_sha256", "result_sha256", "acceptance_sha256", "review_gate": {"record": "reviews/<file>", "record_sha256", "rounds", "relation", "author_family", "reviewer_family", "reviews": [{review_sha256, disposition_sha256, run_sha256, request_sha256}]}, "decided_at"}`. Written only when the review gate passed with `--acceptance` of a task whose `required_gates` include `cross-family-review`, with `--store` that acceptance's store and `--subject` its task, `--change-base` the issued task's `base_commit` (the review covers the whole accepted change), and a final round that binds the task and result digests: every required gate passed for one commit and tree. `completion/<TASK>.json` is the only record that makes a Critical task final. `channel_accept.py stale` reports `final` only when the acceptance carries the gates its issued task's tier requires; the issued task is present and still has the acceptance's `task_sha256`; the completion binds this task id, task and result digests, the current acceptance, commit and tree; and the stored review-gate record it names is unchanged, passed, a different-family review of that commit and tree, and was made for this same subject, task id, task digest and acceptance digest. A decision for another task is never used, whatever commit it names.
 
 ## usage/1 (`scripts/usage_record.py record`; lead store `usage/<subject>.<stage>.<time>.<random>.json`, create-only; D-036)
 

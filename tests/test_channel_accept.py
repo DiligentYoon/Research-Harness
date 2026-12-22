@@ -60,13 +60,15 @@ class Env:
         sh(self.repo, "commit", "-q", "--allow-empty", "-m", msg)
         return sh(self.repo, "rev-parse", "HEAD")
 
-    def task(self, tid="T101", checks=None, parent=None, research=None, allowed=("policy/",)):
+    def task(self, tid="T101", checks=None, parent=None, research=None, allowed=("policy/",), tier=None):
         rec = {"schema": "task/1", "id": tid, "parent": parent, "project": "toy", "owner": "lead",
                "worker": "codex", "checkout": str(self.repo), "base_commit": self.base,
                "goal": "fix clip", "allowed_writes": list(allowed), "exclusions": ["eval/"],
                "mandatory_checks": checks if checks is not None else
                [{"id": "unit", "argv": ["/usr/bin/python3", "-EsSB", "check.py"], "runs_in": "codex-sandbox"}],
                "research": research, "issued_at": "2026-12-14T23:00:00+09:00"}
+        if tier is not None:
+            rec["tier"] = tier
         p = self.td / f"{tid}.md"
         p.write_text("```json\n" + json.dumps(rec, indent=2) + "\n```\n")
         return p
@@ -309,6 +311,48 @@ class StaticChecks(Base):
         ca.materialize(listing, ca.read_blobs(self.e.repo, [o for _, o in listing.values()]), out)
         self.assertEqual((out / "tests_hidden" / "t.py").read_text(), "fail\n")
         self.assertEqual((out / "subst.txt").read_text(), "$Format:%H$\n")
+
+
+class ReadNoFollow(unittest.TestCase):
+    """V2C2 F3: the safe-read primitive accepts a regular file only, and never waits on a special file."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.d = Path(self._td.name)
+        self.addCleanup(self._td.cleanup)
+
+    def read(self, p):
+        """read_nofollow in a child process with a deadline, so a hang fails the test instead of the suite."""
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import channel_accept as ca; from pathlib import Path\n"
+                "try:\n    sys.stdout.write(ca.read_nofollow(Path(sys.argv[2]), 'x').decode())\n"
+                "except ca.Reject as e:\n    sys.stdout.write('REJECT ' + str(e))\n")
+        return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", code, str(ROOT / "scripts"), str(p)],
+                              capture_output=True, text=True, timeout=10).stdout
+
+    def test_regular_file_passes(self):
+        (self.d / "f").write_text("data")
+        self.assertEqual(self.read(self.d / "f"), "data")
+
+    def test_symlink_fifo_directory_socket_device_are_rejected_at_once(self):
+        import socket
+        (self.d / "f").write_text("data")
+        (self.d / "link").symlink_to(self.d / "f")
+        os.mkfifo(self.d / "fifo")
+        (self.d / "dir").mkdir()
+        cases = [(self.d / "link", "cannot open without following links"), (self.d / "fifo", "not a regular file"),
+                 (self.d / "dir", "not a regular file"), (Path("/dev/null"), "not a regular file")]
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        try:
+            sock.bind(str(self.d / "sock"))
+            cases.append((self.d / "sock", "cannot open"))
+        except OSError:
+            pass  # sockets forbidden (a sandbox) or the path too long for AF_UNIX: the other special files still count
+        for p, why in cases:
+            with self.subTest(p.name):
+                out = self.read(p)  # a blocking open would hit the timeout and raise
+                self.assertTrue(out.startswith("REJECT"), out)
+                self.assertIn(why, out)
 
 
 class StrictJson(unittest.TestCase):
