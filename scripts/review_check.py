@@ -17,9 +17,11 @@ comprehensive (diff_base = --change-base); every later round is a delta review o
 the previous round's records by digest, and states the status of every BLOCKING/MAJOR finding still
 open from any earlier round. The reviewer's family is the runner's, not the review's: each manifest
 must bind the round's review file, target, author family and (from round 2) the previous review and
-disposition, and name a backend whose family is the review's reviewer_family, a fresh session (a
-different one in every round) and models of that family. The decision lists, per round, the
-manifest's sha256 and the request's sha256 it binds.
+disposition, and name a backend whose family is the review's reviewer_family and a fresh session (a
+different one in every round). The decision lists, per round, the manifest's sha256 and the
+request's sha256 it binds. The manifest is the runner's record (D-039 Level B, artifact binding):
+the models, provider and session log it notes are observational metadata (Level C) and decide
+nothing here; the gate does not re-read or re-interpret provider transcripts.
 
 The gate passes only if every record is valid and bound, the review is cross-family, the project's
 REVIEW.md (if the final target has one) was applied, every finding has a disposition, and the final
@@ -260,15 +262,14 @@ def validate_run(m) -> None:
     text(rv["executable"], "review-run reviewer executable")
     if rv["fresh_session"] is not True:
         raise Reject("review-run reviewer: the session is not attested as new")
-    if not isinstance(rv["models"], list) or not rv["models"] or \
-            not all(rr.model_family_ok(rv["family"], x) for x in rv["models"]):
-        raise Reject(f"review-run reviewer: models must be reported and all of the {rv['family']} family")
-    if not isinstance(rv["session_log"], dict) or set(rv["session_log"]) != {"kind", "path", "sha256"}:
-        raise Reject("review-run reviewer session_log: fields mismatch")
-    if rv["session_log"]["kind"] != rr.LOG_KIND[rv["backend"]]:
-        raise Reject(f"review-run reviewer session_log: a {rv['backend']} session log is a {rr.LOG_KIND[rv['backend']]}")
-    text(rv["session_log"]["path"], "review-run reviewer session_log.path")
-    hexval(rv["session_log"]["sha256"], HEX64, "review-run reviewer session_log.sha256")
+    # models, model_provider and session_log are observational metadata (D-039 Level C): recorded when the
+    # CLI reports them, never compared with anything; their absence or content never refuses the gate
+    if not isinstance(rv["models"], list) or not all(isinstance(x, str) for x in rv["models"]):
+        raise Reject("review-run reviewer: models must be a list of strings (observational)")
+    if rv["model_provider"] is not None and not isinstance(rv["model_provider"], str):
+        raise Reject("review-run reviewer: model_provider must be a string or null (observational)")
+    if rv["session_log"] is not None and not isinstance(rv["session_log"], dict):
+        raise Reject("review-run reviewer: session_log must be an object or null (observational)")
     if not isinstance(rv["workspace"], str) or not rr.WORKSPACE.fullmatch(rv["workspace"]):
         raise Reject("review-run reviewer workspace must be a review_run.py workspace path")
     i = m["inputs"]
@@ -305,39 +306,7 @@ def read_round(review_p: Path, disp_p: Path, run_p=None):
     except UnicodeDecodeError:
         raise Reject("review-run manifest: not UTF-8") from None
     validate_run(run)
-    check_session(run, rb)
     return review, ca.sha256(rb), entries, ca.sha256(db), run, ca.sha256(mb)
-
-
-def check_session(run: dict, review: bytes) -> None:
-    """Re-read the session log the backend's CLI wrote (outside any worker's reach: under the backend's
-    own log home) and require it to show what the manifest claims: the same bytes, this session only,
-    run in the recorded workspace, started after the runner started, prompted once with exactly the
-    prompt the runner builds from the manifest (commit, tree, round, and every input with its sha256),
-    the review as its last message, and the manifest's models. A manifest alone is not evidence."""
-    rv, n = run["reviewer"], run["round"]
-    home = os.path.abspath(rr.log_home(rv["backend"]))
-    path = os.path.abspath(rv["session_log"]["path"])
-    if not path.startswith(home + os.sep):
-        raise Reject(f"round {n}: the session log is not under the {rv['backend']} log home {home}")
-    own = rr.find_log(rv["backend"], rv["session_id"])
-    if own is None or os.path.abspath(own) != path:
-        raise Reject(f"round {n}: the session log is not the one log the {rv['backend']} CLI keeps for the session")
-    try:
-        data = ca.read_nofollow(Path(path), "session log")
-    except Reject as e:
-        raise Reject(f"round {n}: the reviewer's session log cannot be read ({e})") from None
-    if ca.sha256(data) != rv["session_log"]["sha256"]:
-        raise Reject(f"round {n}: the reviewer's session log changed since the run")
-    since = rr.stamp(run["started_at"])
-    if since is None:
-        raise Reject(f"round {n}: review-run started_at must be ISO-8601 with an offset")
-    ev = rr.session_evidence(rv["backend"], data, rv["session_id"], rv["workspace"], review, since,
-                             rr.expected_prompt(run))
-    if ev["problems"]:
-        raise Reject(f"round {n}: the session log does not attest this review: " + "; ".join(ev["problems"]))
-    if ev["models"] != sorted(rv["models"]):
-        raise Reject(f"round {n}: the manifest's models are not the session log's")
 
 
 # ------------------------------------------------------------------------ git

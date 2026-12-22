@@ -1,22 +1,26 @@
 #!/usr/bin/python3 -IS
-"""The only git a reviewer without an OS sandbox may run (D-038): a fixed subset of read-only
-inspection, on the review workspace's own repository, that starts no process but git.
+"""The git a claude reviewer may run (D-038, D-039): a fixed subset of read-only inspection, run on the
+review workspace's own repository, that starts no helper process configured by the candidate, the
+user or the host.
 
   review_git.py SUBCOMMAND [OPTION]... [REVISION | PATH]... [-- PATH...]
 
-Invariant: whatever the arguments or the caller's PATH, the host's /usr/bin/git (a fixed canonical path,
-as channel_accept.py runs it; never a command search) runs, with PATH=/usr/bin:/bin, on
+What it guarantees: whatever the arguments or the caller's PATH, the host's /usr/bin/git (a fixed
+canonical path, as channel_accept.py runs it) runs with PATH=/usr/bin:/bin on
 <tmp>/review-run-*/workspace/.git (found from the working directory; anything else is refused) and
-starts no helper: no pager, external diff,
-text conversion, filter, fsmonitor, hook, credential helper, signature verifier or network
-transport, whether the candidate, the user or the host configured it. That holds because
+starts no pager, external diff, text conversion, filter, fsmonitor, hook, credential helper,
+signature verifier or network transport. That holds because
 - only the subcommands and options listed in ALLOWED run; any other argument starting with "-" is
-  refused, so nothing that writes a file, reads outside the repository or verifies a signature
-  (--output, --no-index, --ext-diff, --textconv, --show-signature, %G formats, ...) gets through;
+  refused (--output, --no-index, --ext-diff, --textconv, --show-signature, %G formats, ...);
 - git sees no global, system or caller configuration (GIT_CONFIG_GLOBAL=/dev/null,
   GIT_CONFIG_NOSYSTEM=1, a new environment); it reads no attributes (--attr-source is the empty
   tree), so the candidate's .gitattributes select no driver; and the command line turns off what the
   repository's own configuration (written by review_run.py, never by the candidate) could name.
+What it intentionally does not guarantee (D-039 DC-R1, DC-R2): it is convenience and safety tooling,
+not a filesystem confinement mechanism. Path operands are passed to git as given; git may read files
+outside the workspace that the reviewer process can read anyway (for example a diff whose path lies
+outside the work tree, which git compares without the index). Reviewer filesystem visibility is
+outside the V2 reviewer authority; the wrapper's option list is not extended to emulate a jail.
 Prints git's output; exits with git's status, or 2 when refused.
 """
 import os

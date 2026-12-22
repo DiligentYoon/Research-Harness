@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IS
-"""Run one review round: a fresh reviewer process on a fresh copy of the exact candidate (D-037, D-038).
+"""Run one review round: a fresh reviewer process on a fresh copy of the exact candidate (D-037, D-038, D-039).
 
   review_run.py run --repo DIR --commit OID --tree OID --request FILE --out FILE --author-family LABEL
                     (--codex PATH | --claude PATH | [--backend B] --exe PATH) [--model NAME] [--round N]
@@ -20,15 +20,16 @@ never from what the review says about itself):
   pager, diff or text-conversion helper, filter, fsmonitor, hook, signature verifier, credential
   helper or transport). Raw git is denied (Bash(git *)); permission mode dontAsk refuses every
   other command except the read-only file commands Claude Code itself allows (cat, head, ...; it
-  refuses their helper-starting forms). No OS sandbox: what the reviewer can run is bounded by the
-  tool set and these rules, not by the kernel.
+  refuses their helper-starting forms). No OS sandbox: these rules keep candidate-controlled code
+  and configured git helpers from running; they are not a filesystem confinement (D-039 DC-R1/R2).
 The codex reviewer's commands are bounded by its OS sandbox (read-only, no network) instead. Every
 reviewer process starts without global or system git config and without optional git locks.
 --author-family names the author's family; a backend of the same family refuses the run.
 The backend executable is named explicitly, once, by an absolute path: --codex PATH (the native
 codex binary, not its node launcher), --claude PATH, or --backend B --exe PATH. There is no command
-search: its realpath, which must be an executable regular file outside the source repository, is
-what runs (exec'd directly) and what the manifest records. The reviewer's PATH is /usr/bin:/bin.
+search: its realpath, which must be an executable regular file, is what runs (exec'd directly) and
+what the manifest records; the lead is trusted to name a trusted executable. The reviewer's PATH is
+/usr/bin:/bin, so no candidate or relative entry takes part in its command search.
 
 Each run makes a new temporary directory (mkdtemp), so nothing a stopped run left behind can block
 a later one. In it:
@@ -47,24 +48,26 @@ is not a jail: the reviewer can still read other files on the host.
 Tracked symlinks are judged from the candidate tree alone: a target that is absolute, or that
 resolves (through other tracked links) outside the workspace root, refuses the run.
 
-Only when the reviewer exits 0 within --timeout (elapsed time), its final message is UTF-8 and
-starts with a ```json block holding a review/1 object, and the session log the backend's CLI wrote
-(codex: the rollout under $CODEX_HOME/sessions; claude: the transcript under
-$CLAUDE_CONFIG_DIR/projects, for the session id the runner chose; the one log the CLI keeps for
-it) shows a new session (only that session, in this run's workspace, started after the launch,
-exactly one user turn besides the codex CLI's own context records before it, and that turn is the
-runner's prompt exactly: one text unit, no prefix, suffix or second block, only trailing newlines
-ignored; the result answers it: one completed turn (codex: the turn the prompt opened), nothing said
-after the result) that used models of the backend's family, the prompt naming the commit, tree,
-round and every input with its sha256, is anything published: first the review-run/1 manifest
-at --out.run.json, then the review at --out, each by one create-only link; --out must not exist.
-The manifest binds the target commit and tree, the backend, provider, family, workspace, session
-id, models and session log (path and sha256), the sha256 of the request, review format and
-procedure, previous review and disposition and evidence, and of the published review;
-review_check.py re-reads the session log and rebuilds that prompt from the manifest, so every
-input digest the manifest names is one the reviewer was given. Every other ending (non-zero exit, timeout, a missing or
-malformed message, an unattested session, an error of this tool, an interrupt before the link)
-publishes no review. One run publishes to an --out at a time: the run holds an exclusive kernel
+Trust model (D-039): the reviewer is an epistemic quality gate, not an execution-security boundary.
+The runner guarantees (Level B, artifact binding): the exact --commit/--tree, checked against the
+repository; a clean temporary workspace of that commit; a fresh reviewer process that resumes no
+conversation; the backend executable the lead named; the request, format, procedure, previous review
+and disposition and evidence bound by sha256 in the prompt it supplies to the invocation; the
+invocation's own output artifact (codex: the message it writes to -o; claude: the result of its one
+JSON output object, whose session id must be the one the runner chose) as the authoritative review,
+bound by sha256; create-only publication of review and manifest. Only when the reviewer exits 0
+within --timeout (elapsed time), a session id was observed, and that output artifact is UTF-8 and
+starts with a ```json block holding a review/1 object is anything published: first the review-run/1
+manifest at --out.run.json, then the review at --out, each by one create-only link; --out must not
+exist. The manifest binds the target commit and tree, the backend, provider, family, workspace,
+session id, the sha256 of every input and of the published review. It also notes, as observational
+metadata (Level C), the models and provider the CLI reports and the session log the CLI keeps (path
+and sha256, when one is found): never compared, never a reason to publish or not, and review_check.py
+does not re-read or re-interpret it. Intentionally not guaranteed (outside the V2 reviewer authority,
+delegated to the underlying CLI/runtime): reviewer filesystem visibility, provider-internal context
+turns and event order, provider and model identity, and the helper processes a trusted CLI starts.
+Every other ending (non-zero exit, timeout, a missing or malformed output artifact, another session
+than the runner's, an error of this tool, an interrupt before the link) publishes no review. One run publishes to an --out at a time: the run holds an exclusive kernel
 advisory lock (flock) on --out.lock from before it checks --out until it exits, and a second run
 on the same --out is refused. The kernel releases the lock when the process ends, however it ends,
 so a stopped run never blocks a later one; a review-run/1 manifest such a run left without its
@@ -83,7 +86,6 @@ a same-family reviewer, another run publishing to --out), 1 for every other endi
 """
 import argparse
 import contextlib
-import datetime as _dt
 import fcntl
 import json
 import os
@@ -110,11 +112,10 @@ MAX_TIMEOUT_S = 86400
 HARNESS = Path(__file__).resolve().parent.parent
 Refused = ca.Reject
 
-# The backend fixes provider and family; a model the backend reports must belong to that family.
+# The backend the lead selects fixes the reviewer's provider and family (D-039 DC-R4); the provider
+# and model strings a CLI reports are observational metadata only.
 BACKENDS = {"codex": {"provider": "openai", "family": "gpt"},
             "claude": {"provider": "anthropic", "family": "claude"}}
-MODEL_FAMILY = {"gpt": re.compile(r"(gpt|o[0-9])[a-z0-9._-]*"),
-                "claude": re.compile(r"([a-z0-9._-]*[./:])?claude-[a-z0-9._:@\[\]-]+")}
 # The claude reviewer has no OS sandbox: besides Read, Grep and Glob it may run review_git.py, a fixed
 # read-only git subset that starts no process but git. Raw git is denied outright; permission mode dontAsk
 # refuses every other command except the read-only ones claude code itself allows (cat, head, ...).
@@ -125,11 +126,6 @@ SESSION_LINK = re.compile(r"CLAUDECODE|CLAUDE_PID|CLAUDE_CODE_(SESSION|CHILD|MES
 
 def manifest_path(out: Path) -> Path:
     return out.with_name(out.name + ".run.json")
-
-
-def model_family_ok(family: str, model: str) -> bool:
-    rx = MODEL_FAMILY.get(family)
-    return bool(rx and isinstance(model, str) and rx.fullmatch(model))
 
 
 def git(repo: Path, *args) -> str:
@@ -297,18 +293,12 @@ def jsonl(data: bytes):
             yield o
 
 
-def stamp(s):
-    try:
-        t = _dt.datetime.fromisoformat(s) if isinstance(s, str) else None
-    except ValueError:
-        return None
-    return t if t is not None and t.tzinfo is not None else None
-
-
-# ---------------------------------------------------------------- session evidence
-# Each backend's CLI writes its own session log outside the reviewer's workspace: codex a rollout under
-# $CODEX_HOME/sessions, claude a transcript under $CLAUDE_CONFIG_DIR/projects. The runner judges a
-# session by it before publishing, and review_check.py judges it again from the same file.
+# ---------------------------------------------------------------- session log (observational)
+# Each backend's CLI keeps its own session log: codex a rollout under $CODEX_HOME/sessions, claude a
+# transcript under $CLAUDE_CONFIG_DIR/projects. The runner records where it is, its sha256, the models
+# and provider it names and the usage it reports, as observational metadata (D-039 Level C). Nothing
+# in it decides publication or the gate: the authoritative review is the invocation's own output
+# artifact (DC-R5), and provider-internal context and event order are delegated to the CLI (DC-R3).
 LOG_KIND = {"codex": "codex-rollout", "claude": "claude-transcript"}
 WORKSPACE = re.compile(r"/.+/review-run-[^/]+/workspace")
 
@@ -327,154 +317,9 @@ def find_log(backend: str, session):
     return found[0] if len(found) == 1 else None
 
 
-def expected_prompt(m: dict) -> str:
-    """The prompt review_run.py gave the reviewer whose review-run/1 manifest is m: its commit, tree,
-    round, and every input it was given, by path and sha256 (the inputs directory beside the workspace)."""
-    i = m["inputs"]
-    inputs = Path(m["reviewer"]["workspace"]).parent / "inputs"
-    listed = [("request.md", i["request_sha256"]), ("review-format.md", i["review_format_sha256"]),
-              ("review-procedure.md", i["review_procedure_sha256"]),
-              *([("previous-review.md", i["previous_review_sha256"])] if i["previous_review_sha256"] else []),
-              *([("previous-disposition.md", i["previous_disposition_sha256"])] if i["previous_disposition_sha256"] else []),
-              *((e["name"], e["sha256"]) for e in i["evidence"])]
-    return prompt(m["target_commit"], m["target_tree"], m["round"], [(str(inputs / n), d) for n, d in listed])
-
-
-def turn_text(backend: str, o: dict):
-    """The text of a user turn that is exactly one text unit (codex: one input_text block; claude: a string,
-    or one text block), else None: a turn with a second block, an image or anything else is not one text."""
-    if backend == "codex":
-        c = (o.get("payload") or {}).get("content") if isinstance(o.get("payload"), dict) else None
-        ok = isinstance(c, list) and len(c) == 1 and isinstance(c[0], dict) and set(c[0]) == {"type", "text"} \
-            and c[0]["type"] == "input_text"
-        return c[0]["text"] if ok and isinstance(c[0]["text"], str) else None
-    c = o.get("message", {}).get("content") if isinstance(o.get("message"), dict) else None
-    if isinstance(c, str):
-        return c
-    ok = isinstance(c, list) and len(c) == 1 and isinstance(c[0], dict) and set(c[0]) == {"type", "text"} \
-        and c[0]["type"] == "text"
-    return c[0]["text"] if ok and isinstance(c[0]["text"], str) else None
-
-
-CODEX_CONTEXT = ("# AGENTS.md instructions for {workspace}\n", "<environment_context>")
-
-
-def cli_context(backend: str, o: dict, workspace: str) -> bool:
-    """A user record the codex CLI writes itself before the prompt: the workspace's AGENTS.md and the
-    environment context, each block an input_text with that exact opening. Claude writes none."""
-    p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
-    c = p.get("content")
-    heads = tuple(h.format(workspace=workspace) for h in CODEX_CONTEXT)
-    return backend == "codex" and isinstance(c, list) and bool(c) and all(
-        isinstance(b, dict) and b.get("type") == "input_text" and isinstance(b.get("text"), str)
-        and b["text"].startswith(heads) for b in c)
-
-
-def user_turn(backend: str, o: dict) -> bool:
-    """Whether one session-log record is a user turn of any form (a prompt, not a tool result)."""
-    if backend == "codex":
-        p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
-        return o.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "user"
-    m = o.get("message")
-    if o.get("type") != "user" or o.get("isMeta") or not isinstance(m, dict):
-        return False
-    c = m.get("content")
-    return not (isinstance(c, list) and c and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in c))
-
-
-def session_evidence(backend: str, data: bytes, session: str, workspace: str, review: bytes, since,
-                     prompt_text: str) -> dict:
-    """What the session log shows: {"problems": [...], "models": [...], "provider": str or None}. A new
-    session of this run names only this session, ran in this run's workspace, started at or after
-    `since`, and holds exactly one user turn besides the codex CLI's own context records (which come
-    before it): one text unit equal to prompt_text (which names every input and its sha256; only trailing
-    newlines are ignored), with no prefix, suffix or second block. Its last agent message is the review,
-    given in answer to that turn; for codex the one completed turn is the turn the prompt opened."""
-    problems, models, last, provider, started = [], set(), None, None, None
-    records = list(jsonl(data))
-    context = [n for n, o in enumerate(records) if user_turn(backend, o) and cli_context(backend, o, workspace)]
-    prompts = [n for n, o in enumerate(records) if user_turn(backend, o) and n not in context]
-    if len(prompts) != 1:
-        problems.append(f"the session holds {len(prompts)} user turns besides the CLI's own context, not one "
-                        "(the reviewer prompt alone)")
-    else:
-        text = turn_text(backend, records[prompts[0]])
-        if text is None:
-            problems.append("the reviewer's user turn holds more than the prompt (a second block or non-text content)")
-        elif text.rstrip("\n") != prompt_text.rstrip("\n"):
-            problems.append("the reviewer's user turn is not exactly the runner's prompt: the session was not given "
-                            "the inputs the manifest names")
-    asked = prompts[0] if prompts else len(records)
-    if any(n > asked for n in context):
-        problems.append("a user turn follows the reviewer prompt")
-    answered = -1  # the record holding the result; it must come after the prompt, and nothing the agent says after it
-    if backend == "codex":
-        metas, completed, spoke, opened = [], [], -1, []
-        for n, o in enumerate(records):
-            p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
-            if o.get("type") == "session_meta":
-                metas.append(p)
-            elif o.get("type") in ("turn_context", "token_usage_record") and isinstance(p.get("model"), str):
-                models.add(p["model"])
-            elif o.get("type") == "event_msg" and p.get("type") == "task_started":
-                opened.append((n, p.get("turn_id")))
-            elif o.get("type") == "event_msg" and p.get("type") == "task_complete":
-                completed.append((n, p.get("turn_id")))
-                last = p.get("last_agent_message")
-            elif o.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "assistant":
-                spoke = n
-        if len(completed) != 1:
-            problems.append(f"the rollout holds {len(completed)} completed turns, not one")
-        answered = completed[-1][0] if completed else -1
-        if len(opened) != 1 or not completed or not isinstance(opened[0][1], str) \
-                or completed[-1][1] != opened[0][1] or not opened[0][0] < asked:
-            problems.append("the completed turn is not the one the reviewer prompt opened")
-        if spoke > answered:
-            problems.append("the agent spoke after the result")
-        if len(metas) != 1:
-            problems.append(f"the rollout holds {len(metas)} session_meta records, not one")
-        else:
-            m = metas[0]
-            provider = m.get("model_provider") if isinstance(m.get("model_provider"), str) else None
-            started = stamp(m.get("timestamp"))
-            if m.get("id") != session:
-                problems.append("the rollout's session_meta names another session")
-            if m.get("cwd") != workspace:
-                problems.append("the session did not start in the fresh workspace")
-    else:
-        ids, cwds, texts = set(), set(), []
-        for n, o in enumerate(records):
-            if "sessionId" in o:
-                ids.add(o["sessionId"])
-            if "cwd" in o:
-                cwds.add(o["cwd"])
-            t = stamp(o.get("timestamp"))
-            if t is not None and (started is None or t < started):
-                started = t
-            m = o.get("message")
-            if o.get("type") == "assistant" and isinstance(m, dict):
-                if isinstance(m.get("model"), str) and m["model"] != "<synthetic>":
-                    models.add(m["model"])
-                if isinstance(m.get("content"), list):
-                    texts += [(n, b["text"]) for b in m["content"]
-                              if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
-        answered, last = texts[-1] if texts else (-1, None)
-        if ids != {session}:
-            problems.append("the transcript holds records of another session")
-        if cwds != {workspace}:
-            problems.append("the session did not run in the fresh workspace")
-    if prompts and answered < asked:
-        problems.append("the result does not answer the reviewer prompt (it comes before it)")
-    if started is None or (since is not None and started < since - _dt.timedelta(seconds=1)):
-        problems.append("the session started before this run (not a new session)")
-    if not isinstance(last, str) or last.encode("utf-8").rstrip(b"\n") != review.rstrip(b"\n"):
-        problems.append("the result is not the session's last agent message")
-    return {"problems": problems, "models": sorted(models), "provider": provider}
-
-
 # ---------------------------------------------------------------- backends
 # command(exe, ws, inputs, result, prompt, session, model) -> (argv, stdin bytes or None)
-# observe(events bytes, result path, ws, launched_at, session) -> observation dict (see run())
+# observe(events bytes, result path, session) -> observation dict (see run_held())
 def codex_command(exe, ws, inputs, result, text, session, model):
     return [exe, "exec", "-C", str(ws), "-s", "read-only", "--json", "-o", str(result),
             *(["-m", model] if model else []), text], None
@@ -488,27 +333,37 @@ def session_of(events: bytes):
     return None
 
 
-def observe_log(obs: dict, backend: str, ws: Path, launched_at, text: str) -> dict:
+def observe_log(obs: dict, backend: str) -> dict:
+    """Observational metadata from the session log the CLI keeps for the session, when one is found:
+    its path and sha256, the models and provider it names, and (codex) the usage it reports."""
     log = find_log(backend, obs["session_id"])
-    if log is None:
-        obs["problems"].append(f"no single {LOG_KIND[backend]} for the session")
+    try:
+        data = read(log, LOG_KIND[backend]) if log is not None else None
+    except Refused:
+        data = None
+    if data is None:
         return obs
-    data = read(log, LOG_KIND[backend])
     obs["session_log"] = {"kind": LOG_KIND[backend], "path": str(log), "sha256": ca.sha256(data)}
-    ev = session_evidence(backend, data, obs["session_id"], str(ws), obs["message"] or b"", launched_at, text)
-    obs["problems"] += ev["problems"]
-    obs["models"] = ev["models"]
-    obs["model_provider"] = obs["model_provider"] or ev["provider"]
     if backend == "codex":
+        models = set()
+        for o in jsonl(data):
+            p = o.get("payload") if isinstance(o.get("payload"), dict) else {}
+            if o.get("type") == "session_meta" and isinstance(p.get("model_provider"), str):
+                obs["model_provider"] = obs["model_provider"] or p["model_provider"]
+            elif o.get("type") in ("turn_context", "token_usage_record") and isinstance(p.get("model"), str):
+                models.add(p["model"])
+        obs["models"] = sorted(models)
         obs["usage"] = ur.build("codex-rollout", data, None, None, None)
     return obs
 
 
-def codex_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint, text):
+def codex_observe(events: bytes, result: Path, session_hint):
+    """The codex invocation's own output: the session id from its event stream and the final message it
+    wrote to -o (the authoritative review artifact)."""
     obs = {"session_id": session_of(events), "message": read(result, "the reviewer's final message")
            if result.exists() else None, "models": [], "model_provider": None, "session_log": None, "problems": [],
            "usage": ur.build("codex-rollout", None, None, None, "no rollout found for the session")}
-    return observe_log(obs, "codex", ws, launched_at, text)
+    return observe_log(obs, "codex")
 
 
 def claude_command(exe, ws, inputs, result, text, session, model):
@@ -524,7 +379,9 @@ def claude_command(exe, ws, inputs, result, text, session, model):
             "--add-dir", str(inputs), *(["--model", model] if model else [])], text.encode("utf-8")  # prompt on stdin
 
 
-def claude_observe(events: bytes, result: Path, ws: Path, launched_at, session_hint, text):
+def claude_observe(events: bytes, result: Path, session_hint):
+    """The claude invocation's own output (one JSON result object): its session id, which must be the new
+    one the runner chose, its result text (the authoritative review artifact) and the models it reports."""
     obs = {"session_id": None, "message": None, "models": [], "model_provider": None, "session_log": None,
            "problems": [], "usage": ur.build("claude-print-json", events, None, None, None)}
     try:
@@ -537,14 +394,14 @@ def claude_observe(events: bytes, result: Path, ws: Path, launched_at, session_h
     mu = o.get("modelUsage") if isinstance(o.get("modelUsage"), dict) else {}
     providers = sorted({v["provider"] for v in mu.values() if isinstance(v, dict) and isinstance(v.get("provider"), str)})
     obs.update(session_id=o.get("session_id") if isinstance(o.get("session_id"), str) else None,
-               model_provider=",".join(providers) or None)
+               model_provider=",".join(providers) or None, models=sorted(k for k in mu if isinstance(k, str)))
     if o.get("type") == "result" and o.get("subtype") == "success" and o.get("is_error") is False \
             and isinstance(o.get("result"), str):
         obs["message"] = o["result"].encode("utf-8")
     if obs["session_id"] != session_hint:
         obs["problems"].append("the claude session is not the new session the runner chose")
         return obs
-    return observe_log(obs, "claude", ws, launched_at, text)
+    return observe_log(obs, "claude")
 
 
 COMMANDS = {"codex": (codex_command, codex_observe), "claude": (claude_command, claude_observe)}
@@ -561,18 +418,16 @@ def remove(root: Path):
     return str(root) if os.path.lexists(root) else None
 
 
-def resolve_exe(given: str, repo: Path) -> str:
-    """The backend executable's canonical identity: the caller names it by an absolute path (never a
-    command search, never the caller's working directory); its realpath, which must be an executable
-    regular file outside the source repository, is what runs and what the manifest records."""
+def resolve_exe(given: str) -> str:
+    """The backend executable the lead selected: named by an absolute path (never a command search, never
+    the caller's working directory); its realpath, which must be an executable regular file, is what
+    runs and what the manifest records. The lead is trusted to name a trusted executable (D-039: the
+    runner proves no filesystem relation between it and any repository)."""
     if not os.path.isabs(given):
         raise Refused(f"the reviewer executable must be an absolute path, not {given}")
     exe = os.path.realpath(given)
     if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
         raise Refused(f"the reviewer executable {exe} is not an executable file")
-    r = os.path.realpath(repo)
-    if exe.startswith(r + os.sep):
-        raise Refused(f"the reviewer executable {exe} is inside the source repository {r}")
     return exe
 
 
@@ -679,7 +534,7 @@ def run_held(ns) -> int:
             files.update(given("previous-disposition.md", ns.previous_disposition, "--previous-disposition"))
         for n, pair in enumerate(ns.evidence or [], 1):
             files.update(given(f"evidence-{n}-{Path(pair[0]).name}", pair, f"--evidence {n}"))
-        exe = resolve_exe(given_exe, repo)
+        exe = resolve_exe(given_exe)
         orphan = set_aside(man) if os.path.lexists(man) else None  # a stopped run's: no publisher holds the lock
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
     except (Refused, OSError) as e:
@@ -703,7 +558,6 @@ def run_held(ns) -> int:
         session = str(uuid.uuid4())  # the claude backend's new session; codex reports its own
         text = prompt(ns.commit, ns.tree, ns.round, listed)
         cmd, stdin = command(exe, ws, inputs, result, text, session, ns.model)
-        launched_at = _dt.datetime.now(_dt.timezone.utc)
         launched = time.monotonic()
         with open(events, "xb") as ev:
             try:
@@ -714,14 +568,8 @@ def run_held(ns) -> int:
                 error = "timeout"
         if error is None and time.monotonic() - launched > ns.timeout:
             error = "timeout"  # its exit was seen only after the deadline; nothing was killed
-        obs = observe(events.read_bytes(), result, ws, launched_at, session, text)
+        obs = observe(events.read_bytes(), result, session)
         usage = obs["usage"]
-        bad = [m for m in obs["models"] if not model_family_ok(BACKENDS[backend]["family"], m)]
-        if not obs["models"]:
-            obs["problems"].append("the session reports no model")
-        if bad:
-            obs["problems"].append(f"the session used models outside the {BACKENDS[backend]['family']} family: "
-                                   + ", ".join(bad))
         if not obs["session_id"]:
             obs["problems"].append("no session id was observed")
         if code == 0 and error is None:
@@ -729,7 +577,7 @@ def run_held(ns) -> int:
             if not is_review(data):
                 error = "the reviewer's final message is missing or does not start with a review/1 record"
             elif obs["problems"]:
-                error = "the reviewer session is not attested: " + "; ".join(obs["problems"])
+                error = "the reviewer invocation is not the fresh session the runner started: " + "; ".join(obs["problems"])
             else:
                 rec = (json.dumps(manifest(ns, backend, exe, files, obs, ws, data, code, started), indent=2) + "\n").encode()
                 try:

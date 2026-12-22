@@ -540,15 +540,24 @@ class Provenance(RunnerBase):
         for call in self.calls():
             self.assertNotIn("resume", call["argv"])
 
-    def test_an_unattested_codex_session_publishes_nothing(self):
-        for mode, why in (("norollout", "no single codex-rollout"), ("resumed", "started before this run"),
-                          ("elsewhere", "did not start in the fresh workspace"),
-                          ("lastmsg", "not the session's last agent message"),
-                          ("wrongmodel", "outside the gpt family: llama-3-70b"),
-                          ("twometa", "2 session_meta records")):
+    def test_codex_session_log_metadata_is_observational(self):
+        """D-039 DC-R3/R4/R5: what the rollout shows (its presence, start time, cwd, model and provider,
+        internal turns and event order, last message) is recorded, never a reason to withhold the review:
+        the authoritative review is the invocation's -o artifact."""
+        for mode in ("norollout", "resumed", "elsewhere", "lastmsg", "wrongmodel", "twometa", "laterturn",
+                     "userturn", "otherturn", "otherprompt", "twoprompts"):
             with self.subTest(mode=mode):
                 os.environ["FAKE_MODE"] = mode
-                self.assertNotPublished(self.run_rr(), why)
+                out = f"{mode}.review.md"
+                code, summary, err = self.run_rr(out=out)
+                self.assertEqual(code, 0, err)
+                self.assertEqual((self.store / out).read_text(), '```json\n{"schema": "review/1"}\n```\nfree text\n')
+                r = self.manifest(out)["reviewer"]
+                self.assertEqual((r["backend"], r["family"]), ("codex", "gpt"), "the family is the selected backend's")
+                if mode == "norollout":
+                    self.assertEqual((r["session_log"], r["models"]), (None, []))
+                if mode == "wrongmodel":
+                    self.assertEqual(r["models"], ["llama-3-70b"], "recorded as observed, not judged")
 
     def test_a_same_family_reviewer_is_refused_before_it_starts(self):
         self.assertRefused(self.run_rr(author="gpt"), "of the author's family gpt")
@@ -597,15 +606,16 @@ class Provenance(RunnerBase):
             self.assertEqual(call["git"], {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
                                            "GIT_OPTIONAL_LOCKS": "0", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0"})
 
-    def test_the_session_must_have_been_given_exactly_the_bound_inputs(self):
-        """CL2 F1: the runner publishes only when the session log holds the one prompt it gave."""
-        for mode, why in (("otherprompt", "not given the inputs the manifest names"),
-                          ("twoprompts", "2 user turns besides the CLI's own context, not one")):
-            with self.subTest(mode):
-                os.environ["FAKE_MODE"] = mode
-                self.assertNotPublished(self.run_rr(), why)
-        os.environ["FAKE_MODE"] = "ok"
+    def test_the_manifest_binds_the_prompt_inputs_the_runner_gave(self):
+        """D-039 Level B: the request, format, procedure and evidence digests in the manifest are those of
+        the files the runner gave the invocation, named with their digests in the prompt it supplied."""
         self.assertEqual(self.run_rr()[0], 0)
+        (call,) = self.calls()
+        prompt, inputs = call["argv"][-1], self.manifest()["inputs"]
+        for name, key in (("request.md", "request_sha256"), ("review-format.md", "review_format_sha256"),
+                          ("review-procedure.md", "review_procedure_sha256")):
+            self.assertIn(f"{name} sha256 {inputs[key]}", prompt)
+            self.assertEqual(ca.sha256(call["inputs"][name][0].encode()), inputs[key])
 
     def start_holding(self):
         """A runner in another process that holds --out until FAKE_RELEASE exists."""
@@ -685,10 +695,10 @@ class Provenance(RunnerBase):
             with self.subTest(caller=caller), mock.patch.dict(os.environ, {"PATH": caller}):
                 self.assertEqual(rr.reviewer_env()["PATH"], "/usr/bin:/bin")
 
-    def test_the_backend_is_the_canonical_executable_named_and_never_the_candidates(self):
-        """V2F1 F1: the backend that runs, and that the manifest records, is the realpath of the absolute path
-        the caller named; a caller PATH entry in the source checkout holding a backend of the same name
-        changes nothing, and an executable inside the source repository is refused."""
+    def test_the_backend_is_the_canonical_executable_the_lead_named(self):
+        """V2F1 F1, D-039: the backend that runs, and that the manifest records, is the realpath of the
+        absolute path the lead named; a caller PATH entry in the source checkout holding a backend of the
+        same name changes nothing. (Which executable the lead trusts is the lead's choice.)"""
         cand = self.repo / "bin"
         cand.mkdir()
         (cand / "codex").write_text("#!/bin/sh\ntouch \"$FAKE_LOG.candidate\"\n")
@@ -701,15 +711,7 @@ class Provenance(RunnerBase):
         self.assertEqual(code, 0, err)
         self.assertFalse(Path(f"{self.log}.candidate").exists(), "the candidate's codex never ran")
         self.assertEqual(self.manifest()["reviewer"]["executable"], os.path.realpath(self.codex))
-        code, summary, err = self.run_rr("--codex", str(cand / "codex"), backend="none", out="in-repo.review.md")
-        self.assertEqual((code, summary), (2, None), err)
-        self.assertIn("inside the source repository", err)
-        inner = self.td / "inner-link"
-        inner.symlink_to(cand / "codex")  # a link outside whose target is inside
-        code, _, err = self.run_rr("--codex", str(inner), backend="none", out="in-repo2.review.md")
-        self.assertIn("inside the source repository", err)
         self.assertEqual(len(self.calls()), 1)
-        self.assertFalse(Path(f"{self.log}.candidate").exists())
 
     def test_no_caller_path_lets_the_reviewer_run_a_candidate_executable(self):
         """V2C2 F1: a reviewer shell resolving a bare command finds the host's, never the candidate's,
@@ -726,19 +728,6 @@ class Provenance(RunnerBase):
                 code, _, err = self.run_rr(out=f"p{n}.review.md")
                 self.assertEqual(code, 0, err)
         self.assertFalse(marker.exists(), "the candidate's probe-cmd never ran")
-
-    def test_an_answer_after_the_result_is_not_attested(self):
-        """V2C1 F4: the runner checks the same order the gate checks."""
-        os.environ["FAKE_MODE"] = "laterturn"
-        self.assertNotPublished(self.run_rr(), "the agent spoke after the result")
-
-    def test_the_codex_result_completes_the_turn_the_prompt_opened(self):
-        """V2C2 F4: no other user turn after the prompt, and the one completed turn is the prompt's."""
-        for mode, why in (("userturn", "2 user turns besides the CLI's own context, not one"),
-                          ("otherturn", "not the one the reviewer prompt opened")):
-            with self.subTest(mode=mode):
-                os.environ["FAKE_MODE"] = mode
-                self.assertNotPublished(self.run_rr(), why)
 
     def test_special_files_at_the_manifest_or_lock_never_block_a_run(self):
         """V2C2 F3: a FIFO (or a directory) where the manifest or the lock goes is refused at once; the
@@ -819,13 +808,10 @@ class ClaudeBackend(RunnerBase):
         ids = [c["argv"][c["argv"].index("--session-id") + 1] for c in self.calls()]
         self.assertEqual(len(set(ids)), 2)
 
-    def test_an_unattested_claude_session_publishes_nothing(self):
+    def test_a_claude_invocation_publishes_only_its_own_fresh_session_result(self):
+        """The claude invocation's own output decides: its session id must be the new one the runner chose,
+        it must succeed with a review/1 result. The transcript is observational (D-039 Level C)."""
         for mode, why in (("othersession", "not the new session the runner chose"),
-                          ("wrongmodel", "outside the claude family: gpt-5"),
-                          ("notranscript", "no single claude-transcript"),
-                          ("lastmsg", "not the session's last agent message"),
-                          ("resumed", "started before this run"),
-                          ("elsewhere", "did not run in the fresh workspace"),
                           ("error", "does not start with a review/1 record"),
                           ("nojson", "does not start with a review/1 record"),
                           ("fail", "exited with 1")):
@@ -833,18 +819,19 @@ class ClaudeBackend(RunnerBase):
                 os.environ["FAKE_MODE"] = mode
                 self.assertNotPublished(self.run_rr(backend="claude", author="gpt"), why)
 
-    def test_a_claude_result_answers_one_fresh_invocation_of_the_prompt(self):
-        """V2C2 F4: the result is the reply to the reviewer prompt in one fresh invocation. Tool use and
-        its results may come between them; another user turn, before or after the prompt, may not."""
-        os.environ["FAKE_MODE"] = "toolturn"
-        self.assertEqual(self.run_rr(backend="claude", author="gpt", out="tools.review.md")[0], 0)
-        for mode, why in (("userturn", "2 user turns besides the CLI's own context, not one"),
-                          ("before", "2 user turns besides the CLI's own context, not one"),
-                          ("othersession", "not the new session the runner chose"),
-                          ("lastmsg", "not the session's last agent message")):
+    def test_claude_transcript_metadata_is_observational(self):
+        for mode in ("wrongmodel", "notranscript", "lastmsg", "resumed", "elsewhere", "userturn", "before", "toolturn"):
             with self.subTest(mode=mode):
                 os.environ["FAKE_MODE"] = mode
-                self.assertNotPublished(self.run_rr(backend="claude", author="gpt"), why)
+                out = f"c-{mode}.review.md"
+                code, _, err = self.run_rr(backend="claude", author="gpt", out=out)
+                self.assertEqual(code, 0, err)
+                r = json.loads((self.store / (out + ".run.json")).read_text())["reviewer"]
+                self.assertEqual((r["backend"], r["family"]), ("claude", "claude"))
+                if mode == "notranscript":
+                    self.assertIsNone(r["session_log"])
+                if mode == "wrongmodel":
+                    self.assertEqual(r["models"], ["gpt-5"], "recorded as observed, not judged")
 
     def test_a_claude_reviewer_past_its_timeout_publishes_nothing(self):
         os.environ["FAKE_MODE"] = "sleep"
@@ -914,9 +901,9 @@ class Docs(unittest.TestCase):
         doc = " ".join(rr.__doc__.split())
         for phrase in ("codex (provider openai, family gpt)", "claude (provider anthropic, family claude)",
                        "never --resume or --continue", "review-run/1 manifest at --out.run.json",
-                       "review_check.py re-reads the session log", "a same-family reviewer",
+                       "an epistemic quality gate, not an execution-security boundary", "a same-family reviewer",
                        "review_git.py", "kernel advisory lock (flock) on --out.lock",
-                       "rebuilds that prompt from the manifest"):
+                       "as observational metadata (Level C)", "Intentionally not guaranteed"):
             self.assertIn(phrase, doc)
 
     def test_the_procedure_names_the_runner_and_its_limits(self):
