@@ -249,7 +249,7 @@ Location: `~/.research-harness/<project>/campaigns/<C>/budget.jsonl`. Written on
 `{"schema": "finish/1", "run_id", "run_sha256", "state": "exited" | "timeout" | "sandbox-failed" | "interrupted", "exit_code": int | null, "wall_s": number | null, "started_at": time | null, "ended_at": time | null}`, plus `finalized_at` for `interrupted`.
 - The supervisor writes it when the job ends. `exit_code` is the sandbox's exit status (a job ended by signal n shows 128 + n). `timeout` means the wall-time limit ended the job (SIGTERM at `wall_s`, SIGKILL after `kill_grace_s`). `sandbox-failed` means the sandbox never started the job.
 - `interrupted` is written later by `auto_launch.py` when it finds a launched RUN whose supervisor is gone (`exit_code`, `wall_s`, `started_at` and `ended_at` null; consumed at the full reservation).
-- `exp_audit.py` counts every state except `exited` with exit code 0 as a failed run (value null), in every denominator.
+- `exp_audit.py --auto-ledger` requires `finish.json` for every launched RUN and counts every state except `exited` with exit code 0 as a failed run (value null, an outcome value for it blocks), in every denominator. A seed may repeat within an arm (a rerun is a new RUN; every attempt counts).
 
 ### iteration/1 (lead writes; `<campaign dir>/iterations/I<n>.md`)
 A Markdown file whose first block is a fenced ```json record. The required sections follow (template `skills/autonomous-research/templates/ITERATION.md`).

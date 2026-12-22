@@ -153,8 +153,8 @@ An approval used by a grant is not used in Human-directed Mode. `auto_launch.py`
 
 ### 5.1 Budget
 - **GPU-hours are execution time**: the wall-clock time of the job process, from start to exit, startup included. Training and GPU evaluation or recording runs share one ledger.
-- **Reservation = `wall_s + kill_grace_s`**, rounded up to 0.001 h, where `wall_s ≤ grant.max_wall_s` is chosen per run. At `wall_s` the supervisor sends SIGTERM to the job; after `kill_grace_s` it sends SIGKILL, which ends the whole sandbox. The job's real time cannot exceed the reservation.
-- **Consume = measured** wall time from the supervisor's monotonic clock (≤ reservation).
+- **Reservation = `wall_s + kill_grace_s`**, rounded up to 0.001 h, where `wall_s ≤ grant.max_wall_s` is chosen per run. Deadlines are absolute from the job's start (sandbox setup counts): SIGTERM to the job at `wall_s`, SIGKILL at `wall_s + kill_grace_s − 1 s`, which ends the whole sandbox and leaves one second for teardown inside the reservation.
+- **Consume = measured** wall time from the supervisor's monotonic clock, rounded up to 0.001 h and never capped (if teardown ever took longer, the ledger shows it).
 - **Used** = the measured time of every finished run plus the reservation of every open run; a released run uses nothing. The reservation only holds budget for the run in flight.
 - A reservation is refused when `runs used + 1 > budget.runs` or `hours used + reservation > budget.gpu_hours`. This refusal is the normal end of a campaign (§7).
 
@@ -177,16 +177,18 @@ Exit codes: 0 launched; 1 refused (a boundary stop); 2 input error; 3 `gpu busy`
 ### 5.3 Job sandbox (GPU execution separated from robot operation)
 The supervisor builds a fixed `bwrap` command. The lead does not supply sandbox options.
 - `--unshare-all` (new network namespace with loopback only; new pid, ipc, uts and cgroup namespaces), `--die-with-parent` (the sandbox dies with its supervisor), `--as-pid-1` (the job is the namespace's first process, so the supervisor's SIGTERM reaches the job, and its SIGKILL ends the whole namespace).
-- `--ro-bind / /`, `--proc /proc`, `--dev /dev` (a minimal device set), `--dev-bind` for each existing `/dev/nvidia*` node, `--tmpfs /tmp`.
+- `--ro-bind / /`, `--proc /proc`, `--dev /dev` (a minimal device set), `--dev-bind` for each existing `/dev/nvidia*` node, and fresh empty `tmpfs` on `/run`, `/tmp` and `/var/tmp`: host services listening on pathname Unix sockets there (session buses, middleware daemons) are out of reach, and abstract sockets are behind the network namespace. A project whose middleware puts sockets elsewhere states it, and the probe checks it.
 - Writable: `<RUN>/job` (`RESEARCH_RUN_DIR`) and the grant's `rw_extra` (for example a framework cache). Read-only: `<RUN>/src`.
 - `--clearenv`, then `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR=/tmp`, `XDG_CACHE_HOME=<RUN>/job/.cache`, the approved env and the `RESEARCH_*` variables, as `research_launch.py` sets them.
-- Result: the job cannot open a socket to any non-loopback address (no robot network, no middleware traffic leaving the host), sees no serial, USB, CAN or input devices, and writes only its job directory.
+- Result: the job cannot open a socket to any non-loopback address (no robot network, no middleware traffic leaving the host), cannot reach host services through pathname sockets under `/run`, `/tmp` or `/var/tmp`, sees no serial, USB, CAN or input devices, and writes only its job directory.
 - The grant's `devices_extra` (for example a render node for off-screen video) is the only way to add a device. The network namespace cannot be removed.
 
 Whether a project's simulator runs under this profile is a project fact. Probe it once per project (F-AUTO-ISO-1). Network access for a job is out of scope.
 
 ### 5.4 Sequencing, concurrency and recovery
-- One GPU job at a time on the host. The supervisor holds the lock until its job has exited, so the next `run` can start only after the previous GPU job has ended.
+- One GPU job at a time on the host. The supervisor holds the lock and passes it on to the job, so the lock is free only when both have exited and the next `run` can start only after the previous GPU job has ended. Timeout signals go through a pidfd of the job, never to a recycled pid.
+- The first `run` pins the runs root in `<campaign>/runs_root`; later calls use it and refuse a different `--runs-root`, so recovery never looks in the wrong place. `STOP` is checked again after the export, right before the reservation.
+- Without `gpu_shared`, a GPU host without `nvidia-smi` refuses: the launcher cannot verify that no other process uses the GPU.
 - While a job runs, the lead works on CPU only: analysis of earlier runs, records, the next design, code and CPU tests on another candidate branch. Lead GPU checks (D-031) go through `auto_launch.py exec`, which takes the same lock, so they can never overlap a run.
 - **RUN states**, derived from the ledger, receipts and the lock:
 

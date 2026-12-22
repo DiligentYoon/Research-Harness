@@ -46,10 +46,13 @@ auto_launch.py keeps in the lead store (user-owned, read as a plain file). Then:
   - --eval-split must be val; any plan line on the test split blocks (held-out test is Human-directed);
   - evidence counts runs of kind train and eval on val (a train run's outcome metric is computed on the
     split named in its plan line);
-  - a launched RUN without an outcome whose <runs-root>/<RUN>/finish.json (finish/1) is not
-    "exited" with exit code 0 (timeout, sandbox-failed, interrupted, or a non-zero exit) counts as
-    failed, value null; a reservation without launch.json holds until `auto_launch.py status`
-    finalizes it;
+  - every launched RUN needs its <runs-root>/<RUN>/finish.json (finish/1, bound to the packet); until
+    it exists the RUN holds (`auto_launch.py status` finalizes a stopped one). A RUN whose finish.json is
+    not "exited" with exit code 0 (timeout, sandbox-failed, interrupted, or a non-zero exit) counts as
+    failed, value null, with or without an outcome record; an outcome claiming a value for such a RUN
+    blocks. A reservation without launch.json holds until `auto_launch.py status` finalizes it;
+  - a seed may appear more than once in an arm: a rerun after a failure is a new RUN, and every attempt
+    stays in the denominator;
   - selection on val is the campaign's design (results are exploratory), so the same-split
     selection rule is not applied.
 This checks structure and accounting only. Statistics, intervals, and the decision are reviewed
@@ -229,18 +232,28 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
             else:
                 state[rid] = ("launch-failed", None)
             continue
-        if oc is None and auto:
+        if auto:
             try:
                 fj = read_under(runs_root, [rid, "finish.json"], f"{rid} finish.json")
             except Bad as e:
                 reasons.append(f"{rid}: {e}; hold")
                 continue
-            fin = jtry(fj, f"{rid} finish.json") if fj is not None else None
-            if fj is not None and (not isinstance(fin, dict) or fin.get("schema") != "finish/1"
-                                   or fin.get("run_id") != rid or fin.get("run_sha256") != p["run_sha256"]):
+            if fj is None:
+                reasons.append(f"{rid}: launched without finish.json: live or not finalized "
+                               "(run auto_launch.py status); hold")
+                state[rid] = ("pending", None)
+                continue
+            fin = jtry(fj, f"{rid} finish.json")
+            if not isinstance(fin, dict) or fin.get("schema") != "finish/1" \
+                    or fin.get("run_id") != rid or fin.get("run_sha256") != p["run_sha256"]:
                 reasons.append(f"{rid}: finish.json is malformed or not bound to this packet; hold")
                 continue
-            if fin is not None and not (fin.get("state") == "exited" and fin.get("exit_code") == 0):
+            if not (fin.get("state") == "exited" and fin.get("exit_code") == 0):
+                o = jtry(oc, f"outcome {rid}") if oc is not None else None
+                if isinstance(o, dict) and o.get("value") is not None:
+                    reasons.append(f"{rid}: outcome claims a value but finish.json records "
+                                   f"{fin.get('state')} (exit {fin.get('exit_code')}); a failed run has no value")
+                    continue
                 state[rid] = ("failed", None, None)
                 continue
         if oc is None:
@@ -333,7 +346,7 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
                 reasons.append(f"{rid}: claimed value {v} differs from the evidence value {s[1]}")
         run_seeds = [plan[r]["seed"] for r in counted]
         dup = sorted({s for s in run_seeds if run_seeds.count(s) > 1})
-        if dup:
+        if dup and not auto:
             reasons.append(f"arm {arm}: duplicate seeds {dup}")
         if set(run_seeds) - set(seeds):
             reasons.append(f"arm {arm}: seeds {sorted(set(run_seeds) - set(seeds))} are not contract seeds")

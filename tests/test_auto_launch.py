@@ -54,6 +54,7 @@ if mode == "probe":
         except OSError:
             pass
     out["dev"] = sorted(os.listdir("/dev"))
+    out["masked"] = {d: os.listdir(d) for d in ("/run", "/tmp", "/var/tmp")}
 json.dump(out, open("out.json", "w"))
 if mode == "fail":
     sys.exit(3)
@@ -221,10 +222,49 @@ class Run(AutoBase):
         self.assertEqual(code, 0)
         fin = self.finish(out["run_id"])
         self.assertEqual(fin["state"], "timeout")
-        self.assertLess(fin["wall_s"], 2 + 5 + 3)
-        self.assertGreaterEqual(fin["wall_s"], 2 + 5 - 0.5)
+        self.assertLessEqual(fin["wall_s"], 2 + 5)  # SIGKILL 1 s before wall + grace: inside the reservation
+        self.assertGreaterEqual(fin["wall_s"], 2 + 5 - al.KILL_MARGIN_S - 0.2)
         led = self.ledger()
+        self.assertEqual(led[1]["gpu_hours"] * 1000, al.milli_hours(fin["wall_s"]))
         self.assertLessEqual(led[1]["gpu_hours"], led[0]["gpu_hours"])
+
+    def test_milli_hours_round_up(self):
+        self.assertEqual([al.milli_hours(s) for s in (0, 3.6, 3.6004, 7.2, 3600)], [0, 1, 2, 2, 1000])
+
+    def test_runs_root_is_pinned_by_the_campaign(self):  # recovery never looks in the wrong place
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 0)
+        self.finish(out["run_id"])
+        args = [a for a in self.campaign_args()]
+        i = args.index("--runs-root")
+        code, st = self.call("status", *(args[:i] + args[i + 2:]))  # without --runs-root
+        self.assertEqual((code, st["runs"][0]["state"]), (0, "finished"))
+        code, err = self.call("status", *(args[:i + 1] + [str(self.td / "elsewhere")]))
+        self.assertEqual(code, 1)
+        self.assertIn("runs root", err["refused"])
+
+    def test_stop_during_the_export_starts_nothing(self):  # F9: STOP is checked again before reserving
+        real = al.cc.export_commit
+
+        def export_then_stop(*a, **k):
+            tree = real(*a, **k)
+            (self.camp / "STOP").write_text("")
+            return tree
+        al.cc.export_commit = export_then_stop
+        try:
+            code, out = self.run_job("ok")
+        finally:
+            al.cc.export_commit = real
+        self.assertEqual(code, 4)
+        self.assertIn("STOP", out["end"])
+        self.assertEqual(self.ledger(), [])
+
+    @unittest.skipUnless(any(Path("/dev").glob("nvidia[0-9]*")), "no GPU device on this host")
+    def test_missing_nvidia_smi_on_a_gpu_host_refuses(self):  # F10
+        self.cfg.nvidia_smi = str(self.td / "no-such-nvidia-smi")
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot verify", out["refused"])
 
     def test_one_gpu_job_at_a_time(self):  # F-AUTO-SEQ-1, F-AUTO-GATE-2 (lock)
         code, out = self.run_job("sleep:3")
@@ -295,6 +335,7 @@ class Run(AutoBase):
         self.assertNotEqual(job["connect"], "connected")
         self.assertNotIn("wrote", job)
         self.assertNotIn("ttyUSB0", job["dev"])
+        self.assertEqual(job["masked"], {"/run": [], "/tmp": [], "/var/tmp": []})  # no host pathname sockets
         self.assertFalse(set(job["dev"]) - {"null", "zero", "full", "random", "urandom", "tty", "pts", "ptmx",
                                             "shm", "fd", "stdin", "stdout", "stderr", "core", "console"}
                          - {d for d in os.listdir("/dev") if d.startswith("nvidia")})
@@ -393,7 +434,9 @@ class Recovery(AutoBase):
                 break
             time.sleep(0.05)
         os.kill(out["supervisor_pid"], signal.SIGKILL)
-        self.call("wait")  # the sandbox dies with its parent, which frees the lock
+        self.call("wait")  # the lock is free only when the supervisor and the job have both exited
+        alive = subprocess.run(["/usr/bin/pgrep", "-f", str(rdir)], capture_output=True, text=True).stdout.split()
+        self.assertEqual(alive, [])
         code, st = self.call("status", *self.campaign_args())
         self.assertEqual(code, 0)
         self.assertEqual(st["runs"][0]["state"], "interrupted")
@@ -466,6 +509,24 @@ class Audit(AutoBase):
         code, out = audit({rids["ok"]: 0.8, rids["fail"]: None})  # the timed-out run omitted
         self.assertEqual(code, 1)
         self.assertIn("omitted", " ".join(out["reasons"]))
+        rid = rids["ignore_term:60"]  # an outcome that claims a value for the timed-out run
+        packet = (self.camp / "runs" / f"{rid}.json").read_bytes()
+        (outcomes / f"{rid}.json").write_text(json.dumps({"schema": "outcome/1", "run_id": rid,
+                                                          "run_sha256": sha(packet), "exit_code": 0,
+                                                          "metric": "val_return", "value": 0.9, "artifacts": []}))
+        code, out = audit(dict(full, **{rid: 0.9}))
+        self.assertEqual(code, 1)
+        self.assertIn("records timeout", " ".join(out["reasons"]))
+        (outcomes / f"{rid}.json").unlink()
+        code, out = self.run_job("ok", seed=2)  # a rerun of seed 2 after its failure: a new RUN, both counted
+        self.finish(out["run_id"])
+        art = self.runs_root / "toy" / out["run_id"] / "job" / "out.json"
+        packet = (self.camp / "runs" / f"{out['run_id']}.json").read_bytes()
+        (outcomes / f"{out['run_id']}.json").write_text(json.dumps({
+            "schema": "outcome/1", "run_id": out["run_id"], "run_sha256": sha(packet), "exit_code": 0,
+            "metric": "val_return", "value": 0.7, "artifacts": [{"path": "job/out.json", "sha256": sha(art.read_bytes())}]}))
+        code, res = audit(dict(full, **{out["run_id"]: 0.7}))
+        self.assertEqual(code, 0, res)
         with open(self.camp / "ledger.jsonl", "a") as f:  # a test-split line in the campaign
             f.write(json.dumps({"schema": "plan/1", "run_id": "R099", "arm": "x", "kind": "eval", "seed": 101,
                                 "split": "test", "selected_on": "val", "run_sha256": "3" * 64}) + "\n")
@@ -572,6 +633,25 @@ class Discussion(unittest.TestCase):  # F-AUTO-DISC-1
                          ["evidence-2-40-frames-t3.png", "evidence-3-sub__20-curves.png"])
         self.assertEqual(call["argv"][-2], "--")
         self.assertIn("discussion-procedure.md", call["inputs"])
+
+    def test_round_and_evidence_dir_errors(self):  # F11, F12
+        self.n += 1
+        code, out = self.run_discussion(discussion(self.commit, self.tree, round=2))  # round 1 invoked
+        self.assertEqual(code, 1)
+        code, out = self.run_discussion(discussion(self.commit, self.tree, round=True))
+        self.assertEqual(code, 1)
+        code, out = self.run_discussion(discussion(self.commit, self.tree, iteration="../x"))
+        self.assertEqual(code, 1)
+        locked = self.pack / "locked"
+        locked.mkdir()
+        (locked / "f.txt").write_text("x")
+        locked.chmod(0)
+        try:
+            code, out = self.run_discussion(discussion(self.commit, self.tree))
+        finally:
+            locked.chmod(0o755)
+        self.assertEqual(code, 2)
+        self.assertFalse(out.exists())
 
     def test_invalid_outputs_are_not_published(self):
         for text in ('```json\n{"schema": "review/1"}\n```\n', "just prose\n",

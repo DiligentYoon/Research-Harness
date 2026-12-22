@@ -239,7 +239,11 @@ def evidence_dir(root, start: int) -> dict:
     root = Path(os.path.abspath(root))
     ca.real_dir(root, "--evidence-dir")
     out, total = {}, 0
-    for d, dirs, names in os.walk(root, followlinks=False):
+
+    def unreadable(e):
+        raise Refused(f"--evidence-dir: cannot read {e.filename}: {e.strerror}")
+
+    for d, dirs, names in os.walk(root, followlinks=False, onerror=unreadable):
         dirs.sort()
         for n in sorted(names):
             rel = os.path.relpath(os.path.join(d, n), root)
@@ -255,8 +259,11 @@ def evidence_dir(root, start: int) -> dict:
     return out
 
 
-def is_discussion(data: bytes, commit: str, tree: str) -> bool:
-    """A first ```json block holding a discussion/1 record for exactly this commit and tree."""
+ITERATION_ID = re.compile(r"I[0-9]{3,}|campaign")
+
+
+def is_discussion(data: bytes, commit: str, tree: str, rnd: int) -> bool:
+    """A first ```json block holding a discussion/1 record for exactly this commit, tree and round."""
     try:
         rec, _ = ca.read_record(data, "discussion")
     except (Refused, ValueError):
@@ -265,7 +272,8 @@ def is_discussion(data: bytes, commit: str, tree: str) -> bool:
         return False
     lists = ("alternative_explanations", "next_hypotheses", "disagreements", "evidence_used")
     return (rec["target_commit"] == commit and rec["target_tree"] == tree
-            and rec["round"] in (1, 2) and rec["hypothesis_assessment"] in ASSESSMENTS
+            and type(rec["round"]) is int and rec["round"] == rnd and rec["hypothesis_assessment"] in ASSESSMENTS
+            and isinstance(rec["iteration"], str) and ITERATION_ID.fullmatch(rec["iteration"]) is not None
             and all(isinstance(rec[k], str) for k in ("id", "iteration", "reviewer_family", "interpretation",
                                                       "expected_vs_actual"))
             and all(isinstance(rec[k], list) and all(isinstance(x, str) for x in rec[k]) for k in lists)
@@ -624,6 +632,8 @@ def run_held(ns) -> int:
         check_identity(repo, ns.commit, ns.tree)
         check_links(repo, ns.commit)
         if ns.kind == "discussion":
+            if ns.round not in (1, 2):
+                raise Refused("a discussion has round 1 or 2 (D-040)")
             if ns.previous_disposition:
                 raise Refused("a discussion has no disposition; give the earlier round with --previous-review")
             files = {"request.md": read(ns.request, "--request"),
@@ -686,7 +696,7 @@ def run_held(ns) -> int:
             obs["problems"].append("no session id was observed")
         if code == 0 and error is None:
             data = obs["message"] or b""
-            if discussion and not is_discussion(data, ns.commit, ns.tree):
+            if discussion and not is_discussion(data, ns.commit, ns.tree, ns.round):
                 error = ("the final message is missing or does not start with a discussion/1 record for this "
                          "commit and tree")
             elif not discussion and not is_review(data):

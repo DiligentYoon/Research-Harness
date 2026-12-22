@@ -26,14 +26,16 @@ researcher approved against mistakes and drift; the job sandbox separates the jo
 hardware; the records keep every run traceable. Nothing here defends against a malicious lead.
 
 One GPU job at a time on the host: `run` takes the host lock ~/.research-harness/gpu.lock (flock,
-non-blocking) and hands it to the supervisor, which holds it until its job has exited. The
-supervisor is bwrap's parent and bwrap runs with --die-with-parent, so a free lock means no job
-of the harness is alive. Without grant.gpu_shared, `run` also refuses while any compute process is
+non-blocking) and hands it to the supervisor, which passes it on to the job: the lock stays held until
+the supervisor and the job have both exited (bwrap runs with --die-with-parent and --as-pid-1, so the
+sandbox also ends when either of them ends). Without grant.gpu_shared, `run` also refuses while any compute process is
 listed by nvidia-smi; the harness never stops or alters a process it did not start.
 
 Budget (campaign ledger <campaign-dir>/budget.jsonl, budget/1 lines, appended under flock):
 reservation = wall_s + kill_grace_s, rounded up to 0.001 h; consume = the measured wall time of the
-job (from start to exit, sandbox setup included), never more than the reservation. Used = the
+job (from start to exit, sandbox setup included), rounded up, never capped. SIGTERM goes to the job at
+wall_s and SIGKILL at wall_s + kill_grace_s - 1 s, so the sandbox has a second to end inside the
+reservation. Used = the
 consumed (measured) time of every finished RUN plus the reservation of every open RUN; a released RUN
 uses nothing. A run cannot exceed its reservation, so the cap holds. (Human-directed Mode charges
 the larger of reserved and declared time because a person declares it; here the tool measures it.)
@@ -56,6 +58,7 @@ import fcntl  # noqa: E402
 import hashlib  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
+import select  # noqa: E402
 import pwd  # noqa: E402
 import re  # noqa: E402
 import signal  # noqa: E402
@@ -79,7 +82,9 @@ BWRAP = "/usr/bin/bwrap"
 NVIDIA_SMI = "/usr/bin/nvidia-smi"
 EXEC_MAX_WALL_S = 900  # D-031
 EXEC_GRACE_S = 10
+KILL_MARGIN_S = 1.0  # SIGKILL goes out this long before wall_s + kill_grace_s: time for the sandbox to end
 POLL_S = 30
+MASKED = ("/run", "/tmp", "/var/tmp")  # fresh, empty tmpfs in the sandbox: hides host pathname sockets
 
 
 class Refused(Exception):
@@ -119,7 +124,7 @@ def sha(b: bytes) -> str:
 
 def milli_hours(seconds: float) -> int:
     """Seconds -> integer milli-GPU-hours, rounded up (1 mh = 3.6 s)."""
-    return max(0, math.ceil(round(seconds, 3) * 1000 / 3600 - 1e-9))
+    return max(0, math.ceil(seconds / 3.6))
 
 
 # ------------------------------------------------------------------ records
@@ -295,11 +300,22 @@ def build_argv(ctx: dict, ns, run_id: str) -> list[str]:
 
 # ------------------------------------------------------------------ files and locks
 def write_new(path: Path, data: bytes, mode=0o444) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    """Create-only and complete: written and synced under a temporary name, then linked to path, so path
+    either does not exist or holds all of data (an interrupted write never leaves a partial record)."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(tmp, path)  # FileExistsError if path exists: create-only
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
 
 
 def jbytes(obj) -> bytes:
@@ -361,6 +377,8 @@ def gpu_lock(cfg: Config, block=False):
 def foreign_gpu_processes(cfg: Config) -> list[str]:
     """Compute processes nvidia-smi lists. None of them is ours: we hold the lock, so no harness job runs."""
     if not os.path.exists(cfg.nvidia_smi):
+        if any(Path("/dev").glob("nvidia[0-9]*")):
+            raise Refused(f"{cfg.nvidia_smi} is missing on a GPU host: cannot verify that no other process uses the GPU")
         return []
     r = subprocess.run([cfg.nvidia_smi, "--query-compute-apps=pid,process_name", "--format=csv,noheader"],
                        capture_output=True, text=True, timeout=60, check=False)
@@ -373,9 +391,14 @@ def foreign_gpu_processes(cfg: Config) -> list[str]:
 def sandbox_argv(job_dir: str, rw_extra, devices_extra, env: dict, info_fd: int, argv: list[str]) -> list[str]:
     """The fixed job sandbox (DC-A3): new network namespace (loopback only) and other namespaces, read-only
     root, a minimal /dev plus the GPU device nodes and grant-listed extras, a writable job directory and
-    grant-listed paths, a cleared environment. Options come from here and the grant, never from the lead."""
+    grant-listed paths, a cleared environment. /run, /tmp and /var/tmp are fresh and empty, so host services
+    listening on pathname sockets there (session buses, middleware daemons) are out of reach; abstract
+    sockets are already behind the network namespace. Options come from here and the grant, never from
+    the lead."""
     a = [BWRAP, "--unshare-all", "--die-with-parent", "--as-pid-1",
-         "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+         "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev"]
+    for m in MASKED:
+        a += ["--tmpfs", m]
     devices = sorted(str(p) for p in Path("/dev").glob("nvidia*")) + list(devices_extra)
     for d in devices:
         if os.path.exists(d):
@@ -388,50 +411,57 @@ def sandbox_argv(job_dir: str, rw_extra, devices_extra, env: dict, info_fd: int,
     return a + ["--chdir", job_dir, "--info-fd", str(info_fd), "--", *argv]
 
 
-def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, log_path) -> dict:
-    """Run argv in the sandbox under the wall-time limit: SIGTERM to the job at wall_s, SIGKILL after grace_s.
-    Returns the finish fields (state exited | timeout | sandbox-failed, exit code, measured wall time)."""
+def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, log_path, lock_fd=None) -> dict:
+    """Run argv in the sandbox under the wall-time limit, on absolute deadlines from the start: SIGTERM to the
+    job at wall_s, SIGKILL at wall_s + grace_s - KILL_MARGIN_S (sandbox setup counts). Signals go through a
+    pidfd of the job, so they can never reach a recycled pid. The GPU lock (lock_fd) is inherited by the
+    job as well, so it stays held until every holder has exited. Returns the finish fields (state exited |
+    timeout | sandbox-failed, exit code, measured wall time)."""
     r, w = os.pipe()
     started = stamp()
     t0 = time.monotonic()
+    term_at, kill_at = t0 + wall_s, t0 + max(wall_s, wall_s + grace_s - KILL_MARGIN_S)
+    keep = (w,) if lock_fd is None else (w, lock_fd)
     with open(log_path, "ab") as log:
         p = subprocess.Popen(sandbox_argv(job_dir, rw_extra, devices_extra, env, w, argv), stdin=subprocess.DEVNULL,
-                             stdout=log, stderr=log, pass_fds=(w,), start_new_session=True)
+                             stdout=log, stderr=log, pass_fds=keep, start_new_session=True)
     os.close(w)
     info = b""
-    while True:  # bwrap writes the child's pid once the sandbox is set up; EOF without it: setup failed
-        chunk = os.read(r, 4096)
+    while not info.rstrip().endswith(b"}"):  # the child's pid, once the sandbox is set up; EOF: setup failed
+        ready, _, _ = select.select([r], [], [], max(0.0, kill_at - time.monotonic()))
+        chunk = os.read(r, 4096) if ready else b""
         if not chunk:
             break
         info += chunk
-        if info.rstrip().endswith(b"}"):
-            break
     os.close(r)
+    pidfd = None
     try:
-        child = json.loads(info)["child-pid"]
-    except (ValueError, KeyError, TypeError):
-        child = None
+        pidfd = os.pidfd_open(json.loads(info)["child-pid"])
+    except (ValueError, KeyError, TypeError, ProcessLookupError):
+        pass
     timed_out = False
-    if child is not None:
-        try:
-            p.wait(timeout=max(0.0, wall_s - (time.monotonic() - t0)))
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            for sig, wait_s in ((signal.SIGTERM, grace_s), (signal.SIGKILL, 30)):
-                try:
-                    os.kill(child, sig)
-                except ProcessLookupError:
-                    pass
-                try:
-                    p.wait(timeout=wait_s)
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-    if p.poll() is None:
-        p.kill()
+    try:
+        for sig, at in ((None, term_at), (signal.SIGTERM, kill_at), (signal.SIGKILL, None)):
+            if sig is not None:
+                timed_out = True
+                if pidfd is not None:
+                    try:
+                        signal.pidfd_send_signal(pidfd, sig)
+                    except ProcessLookupError:
+                        pass
+                if pidfd is None or sig == signal.SIGKILL:
+                    p.send_signal(sig)  # bwrap itself; with --die-with-parent its sandbox dies with it
+            try:
+                p.wait(timeout=None if at is None else max(0.0, at - time.monotonic()))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
     code = p.wait()
     wall = time.monotonic() - t0
-    state = "sandbox-failed" if child is None else "timeout" if timed_out else "exited"
+    state = "sandbox-failed" if not info else "timeout" if timed_out else "exited"
     return {"state": state, "exit_code": code, "wall_s": round(wall, 3), "started_at": started, "ended_at": stamp()}
 
 
@@ -469,8 +499,10 @@ def finalize_open(ctx: dict, runs_dir: Path) -> list[str]:
             fin_p, launch_p = rdir / "finish.json", rdir / "launch.json"
             if fin_p.exists():
                 fin = cc.loads(cc.read_plain(fin_p, "finish.json").decode("utf-8"))
+                if not isinstance(fin, dict) or fin.get("run_id") != rid or fin.get("run_sha256") != res["run_sha256"]:
+                    raise Refused(f"{rid}: finish.json is not bound to its reservation")
                 wall = fin.get("wall_s")
-                units_ = res["units"] if wall is None else min(milli_hours(float(wall)), res["units"])
+                units_ = res["units"] if wall is None else milli_hours(float(wall))
                 led.append(ledger_line("consume", rid, res["approval_sha256"], res["run_sha256"], units_))
                 done.append(f"{rid}: consume recorded from finish.json")
             elif launch_p.exists():
@@ -519,9 +551,23 @@ def status_report(ctx: dict, runs_dir: Path, live: bool) -> dict:
 
 
 # ------------------------------------------------------------------ commands
-def runs_dir_of(ns, project: str) -> Path:
-    root = Path(os.path.abspath(os.path.expanduser(ns.runs_root)))
-    d = root / project
+DEFAULT_RUNS_ROOT = "~/research-runs"
+
+
+def runs_dir_of(ns, ctx: dict) -> Path:
+    """The campaign's run directory root. The first run pins it in <campaign>/runs_root; later calls use the
+    pinned root, and a different --runs-root is refused (so recovery never looks in the wrong place)."""
+    pin = ctx["camp"] / "runs_root"
+    given = Path(os.path.abspath(os.path.expanduser(ns.runs_root))) if ns.runs_root else None
+    if pin.exists():
+        root = Path(cc.read_plain(pin, "runs_root").decode("utf-8").strip())
+        if given is not None and given != root:
+            raise Refused(f"this campaign's runs root is {root}; --runs-root {given} differs")
+    else:
+        root = given or Path(os.path.abspath(os.path.expanduser(DEFAULT_RUNS_ROOT)))
+        ctx["camp"].mkdir(parents=True, exist_ok=True)
+        write_new(pin, (str(root) + "\n").encode(), mode=0o644)
+    d = root / ctx["project"]
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -565,7 +611,7 @@ def launch(ns, cfg: Config, lock: int) -> dict:
     camp = ctx["camp"]
     for d in (camp, camp / "runs"):
         d.mkdir(exist_ok=True)
-    runs_dir = runs_dir_of(ns, ctx["project"])
+    runs_dir = runs_dir_of(ns, ctx)
     finalized = finalize_open(ctx, runs_dir)
     if ns.kind not in grant["kinds"]:
         raise Refused(f"kind {ns.kind} is not allowed by the grant")
@@ -599,6 +645,8 @@ def launch(ns, cfg: Config, lock: int) -> dict:
             raise Refused("the export does not re-hash to the candidate tree")
         make_read_only(src)
         os.mkdir(job, 0o755)
+        if (camp / "STOP").exists():  # checked again after the export, right before anything is reserved
+            raise End("the researcher's STOP file is present")
         pbytes = jbytes(packet)
         r_sha = sha(pbytes)
         write_new(camp / "runs" / f"{rid}.json", pbytes)
@@ -637,7 +685,7 @@ def supervise(rdir: Path, lock_fd: int) -> int:
         "env_names": sorted(spec["env"]), "pid": os.getpid(), "host": socket.gethostname(), "started_at": stamp()}),
         mode=0o644)
     fin = run_sandboxed(spec["argv"], spec["env"], spec["job_dir"], spec["rw_extra"], spec["devices_extra"],
-                        spec["wall_s"], spec["kill_grace_s"], rdir / "output.log")
+                        spec["wall_s"], spec["kill_grace_s"], rdir / "output.log", lock_fd=lock_fd)
     write_new(rdir / "finish.json", jbytes({"schema": "finish/1", "run_id": spec["run_id"],
                                             "run_sha256": spec["run_sha256"], **fin}))
     with Appender(Path(spec["ledger"])) as led:
@@ -645,14 +693,14 @@ def supervise(rdir: Path, lock_fd: int) -> int:
         seq = per.get(spec["run_id"], [])
         if len(seq) == 1:
             led.append(ledger_line("consume", spec["run_id"], spec["approval_sha256"], spec["run_sha256"],
-                                   min(milli_hours(fin["wall_s"]), spec["reservation_units"])))
+                                   milli_hours(fin["wall_s"])))  # measured, never capped
     os.close(lock_fd)
     return 0
 
 
 def cmd_status(ns, cfg: Config) -> dict:
     ctx = load(ns, cfg, for_launch=False)
-    runs_dir = runs_dir_of(ns, ctx["project"])
+    runs_dir = runs_dir_of(ns, ctx)
     finalized = []
     try:
         lock = gpu_lock(cfg)
@@ -690,7 +738,8 @@ def cmd_exec(ns, cfg: Config) -> dict:
         if others and not ns.gpu_shared:
             raise Busy(f"gpu busy: other compute processes use the GPU ({len(others)})")
         env = job_env({"command": {"env": dict(kv.split("=", 1) for kv in ns.env or [])}}, "exec", str(rw), "", [])
-        fin = run_sandboxed(argv, env, str(rw), [], ns.device or [], ns.wall_s, EXEC_GRACE_S, rw / "output.log")
+        fin = run_sandboxed(argv, env, str(rw), [], ns.device or [], ns.wall_s, EXEC_GRACE_S, rw / "output.log",
+                            lock_fd=lock)
     finally:
         os.close(lock)
     return dict(fin, output=str(rw / "output.log"))
@@ -728,7 +777,7 @@ def parser() -> argparse.ArgumentParser:
     def campaign(p):
         for k in ("--grant", "--approval", "--campaign-dir"):
             p.add_argument(k, required=True)
-        p.add_argument("--runs-root", default="~/research-runs")
+        p.add_argument("--runs-root", help=f"default {DEFAULT_RUNS_ROOT}; pinned by the campaign's first run")
 
     c = sub.add_parser("check")
     campaign(c)
