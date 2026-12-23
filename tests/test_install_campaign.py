@@ -221,6 +221,21 @@ class InstallCampaign(unittest.TestCase):
         self.assertEqual(self.approval.read_text(), "incomplete")
         self.assertFalse(self.grant.exists())
 
+    def test_grant_bound_to_unsigned_draft_is_refused(self):
+        draft_grant = installer.draft_grant
+
+        def grant_with_stale_digest(ns, approval_path, tmp):
+            grant = draft_grant(ns, approval_path, tmp)
+            if approval_path == self.approval:
+                grant["approval_sha256"] = digest(self.draft)
+            return grant
+
+        with patch.object(installer, "draft_grant", side_effect=grant_with_stale_digest):
+            self.assertEqual(self.call(), (1, 2))
+        self.assertIn("허가서와 설치된 승인서의 SHA-256이 다릅니다.", self.output)
+        self.assertFalse(self.grant.exists())
+        self.assertEqual(self.approval.read_bytes(), (self.copies / self.approval.name).read_bytes())
+
     def test_grant_install_failure_keeps_verified_approval(self):
         def fail_grant(src, dst):
             if dst == self.grant:
