@@ -541,6 +541,20 @@ class Recovery(AutoBase):
         left = subprocess.run(["/usr/bin/pgrep", "-f", "/bin/sleep 60"], capture_output=True, text=True).stdout.split()
         self.assertEqual(left, [])
 
+    def test_bwrap_ending_before_it_reports_leaves_nothing(self):  # AU6 F1
+        fake = self.td / "fake-bwrap"
+        fake.write_text("#!/bin/sh\n/bin/sleep 61 &\nexit 1\n")  # a setup child left blocked; bwrap gives up
+        fake.chmod(0o755)
+        real, al.BWRAP = al.BWRAP, str(fake)
+        try:
+            fin = al.run_sandboxed(["/bin/true"], {}, str(self.td), [], [], 2, 3, self.td / "out.log")
+        finally:
+            al.BWRAP = real
+        self.assertEqual((fin["state"], fin["exit_code"]), ("sandbox-failed", 1))
+        time.sleep(0.2)
+        left = subprocess.run(["/usr/bin/pgrep", "-f", "/bin/sleep 61"], capture_output=True, text=True).stdout.split()
+        self.assertEqual(left, [])
+
     def test_interrupted_charge_survives_a_crash_before_consume(self):  # AU4 F3
         rdir = self.runs_root / "toy" / "R001"
         rdir.mkdir(parents=True)

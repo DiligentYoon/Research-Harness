@@ -519,7 +519,7 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
         code = p.wait()
         if pidfd is not None:  # bwrap may have been killed first: wait for the namespace's first process itself
             select.select([pidfd], [], [])
-        elif timed_out:  # stopped before the sandbox reported: leave no setup child behind
+        else:  # no job pidfd (the sandbox never reported, or bwrap ended first): leave no setup child behind
             signal_group(p.pid, signal.SIGKILL)
     finally:
         if pidfd is not None:
