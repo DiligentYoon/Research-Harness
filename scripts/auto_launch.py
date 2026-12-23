@@ -85,6 +85,7 @@ BWRAP = "/usr/bin/bwrap"
 NVIDIA_SMI = "/usr/bin/nvidia-smi"
 EXEC_MAX_WALL_S = 900  # D-031
 MIN_RUN_S = 1  # a run must have at least this long before its SIGTERM
+JOB_MARKER = "/run/research-harness-job"  # exists only inside a job sandbox's mount namespace
 EXEC_GRACE_S = 10
 KILL_MARGIN_S = 1.0  # SIGKILL goes out this long before the end of the reservation: time for the sandbox to end
 POLL_S = 30
@@ -367,8 +368,10 @@ def ledger_line(kind, run_id, a_sha, r_sha, units_) -> str:
 
 
 def live_jobs() -> list[str]:
-    """Processes of this user that belong to a harness job (their environment carries RESEARCH_RUN_ID, which
-    only run_sandboxed sets): a job whose supervisor is gone, still ending, in any campaign or exec."""
+    """Pids of this user's processes that belong to a harness job: those whose mount namespace holds
+    JOB_MARKER, which only the job sandbox creates (under the masked /run, which the host's /run never
+    holds). A child inherits the mount namespace whatever environment or descriptors it keeps, so this
+    finds a job whose supervisor is gone or that closed its lock fd, in any campaign or exec."""
     found, me = [], os.getuid()
     for entry in os.listdir("/proc"):
         if not entry.isdigit() or int(entry) == os.getpid():
@@ -376,14 +379,10 @@ def live_jobs() -> list[str]:
         try:
             if os.stat(f"/proc/{entry}").st_uid != me:
                 continue
-            with open(f"/proc/{entry}/environ", "rb") as f:
-                env = f.read()
+            if os.path.isdir(f"/proc/{entry}/root{JOB_MARKER}"):
+                found.append(entry)
         except OSError:
             continue
-        for item in env.split(b"\0"):
-            if item.startswith(b"RESEARCH_RUN_ID="):
-                found.append(f"{entry}:{item[16:].decode('utf-8', 'replace')}")
-                break
     return found
 
 
@@ -423,7 +422,7 @@ def foreign_gpu_processes(cfg: Config) -> list[str]:
 def sandbox_argv(job_dir: str, rw_extra, devices_extra, env: dict, info_fd: int, argv: list[str]) -> list[str]:
     """The fixed job sandbox (DC-A3): new network namespace (loopback only) and other namespaces, read-only
     root, a minimal /dev plus the GPU device nodes and grant-listed extras, a writable job directory and
-    grant-listed paths, a cleared environment. /run, /tmp and /var/tmp are fresh and empty, so host services
+    grant-listed paths, a cleared environment. /run, /tmp and /var/tmp are fresh (empty but for the job marker), so host services
     listening on pathname sockets there (session buses, middleware daemons) are out of reach; abstract
     sockets are already behind the network namespace. Options come from here and the grant, never from
     the lead."""
@@ -431,6 +430,7 @@ def sandbox_argv(job_dir: str, rw_extra, devices_extra, env: dict, info_fd: int,
          "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev"]
     for m in MASKED:
         a += ["--tmpfs", m]
+    a += ["--dir", JOB_MARKER]  # every process of the job shares this mount namespace, whatever its env or fds
     devices = sorted(str(p) for p in Path("/dev").glob("nvidia*")) + list(devices_extra)
     for d in devices:
         if os.path.exists(d):
@@ -474,7 +474,7 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
     os.close(w)
     info = b""
     while not info.rstrip().endswith(b"}"):  # the child's pid, once the sandbox is set up; EOF: setup failed
-        ready, _, _ = select.select([r], [], [], max(0.0, kill_at - time.monotonic()))
+        ready, _, _ = select.select([r], [], [], max(0.0, term_at - time.monotonic()))
         chunk = os.read(r, 4096) if ready else b""
         if not chunk:
             break
@@ -537,6 +537,16 @@ def make_read_only(root: Path) -> None:
 
 
 # ------------------------------------------------------------------ finalization and status
+def interrupted_units(started, finalized, reserved: int) -> int:
+    """Charge of an interrupted run: from its start to its finalization, at most the reservation (the full
+    reservation if either time is missing)."""
+    try:
+        elapsed = (cc.parse_time(finalized, "finalized_at") - cc.parse_time(started, "started_at")).total_seconds()
+    except (ValueError, TypeError, cc.Reject):
+        return reserved
+    return min(reserved, milli_hours(max(0.0, elapsed)))
+
+
 def finalize_open(ctx: dict, runs_dir: Path) -> list[str]:
     """With the GPU lock held (so no supervisor is alive), finish what a stopped run left open:
     launched without finish.json -> interrupted, consumed from the job's start until now (the job ended with
@@ -556,19 +566,19 @@ def finalize_open(ctx: dict, runs_dir: Path) -> list[str]:
                 if not isinstance(fin, dict) or fin.get("run_id") != rid or fin.get("run_sha256") != res["run_sha256"]:
                     raise Refused(f"{rid}: finish.json is not bound to its reservation")
                 wall = fin.get("wall_s")
-                units_ = res["units"] if wall is None else milli_hours(float(wall))
+                if wall is not None:
+                    units_ = milli_hours(float(wall))
+                else:  # interrupted: from its start to the recorded finalization, at most the reservation
+                    units_ = interrupted_units(fin.get("started_at"), fin.get("finalized_at"), res["units"])
                 led.append(ledger_line("consume", rid, res["approval_sha256"], res["run_sha256"], units_))
                 done.append(f"{rid}: consume recorded from finish.json")
             elif launch_p.exists():
                 started = cc.loads(cc.read_plain(launch_p, "launch.json").decode("utf-8")).get("started_at")
-                try:
-                    elapsed = (_dt.datetime.now().astimezone() - cc.parse_time(started, "launch started_at")).total_seconds()
-                    units_ = min(res["units"], milli_hours(max(0.0, elapsed)))
-                except (ValueError, TypeError, cc.Reject):
-                    units_ = res["units"]
+                finalized = stamp()
+                units_ = interrupted_units(started, finalized, res["units"])
                 write_new(fin_p, jbytes({"schema": "finish/1", "run_id": rid, "run_sha256": res["run_sha256"],
                                          "state": "interrupted", "exit_code": None, "wall_s": None,
-                                         "started_at": started, "ended_at": None, "finalized_at": stamp()}))
+                                         "started_at": started, "ended_at": None, "finalized_at": finalized}))
                 led.append(ledger_line("consume", rid, res["approval_sha256"], res["run_sha256"], units_))
                 done.append(f"{rid}: interrupted (supervisor gone); consumed from its start until now")
             else:
@@ -686,8 +696,8 @@ def launch(ns, cfg: Config, lock: int) -> dict:
         raise Refused(f"kind {ns.kind} is not allowed by the grant")
     if ns.seed not in approval["seeds"][ns.kind]:
         raise Refused(f"seed {ns.seed} is not in the approved {ns.kind} seed list")
-    if ns.max_s is not None and ns.max_s < 1:
-        raise Refused("--max-s must be a positive number of seconds")
+    if ns.max_s is not None and not (math.isfinite(ns.max_s) and ns.max_s >= 1):
+        raise Refused("--max-s must be a finite number of seconds >= 1")
     grace = grant["kill_grace_s"]
     repo = Path(os.path.abspath(ns.repo))
     tree, files, deps = check_candidate(ctx, repo, ns.commit, deps=True)
@@ -695,10 +705,10 @@ def launch(ns, cfg: Config, lock: int) -> dict:
         per = cc.parse_ledger(led.text())
         u_runs, u_mh = used(per, ctx["a_sha"])
         cap_mh = cc.units(grant["budget"]["gpu_hours"], "grant")
-        limit_s = max(0, cap_mh - u_mh) * 3.6  # the whole remaining budget, in seconds
-        if ns.max_s is not None:
-            limit_s = min(limit_s, ns.max_s + grace)
-        res_units = milli_hours(limit_s)
+        left = max(0, cap_mh - u_mh)  # integer milli-GPU-hours: the whole remaining budget
+        res_units, limit_s = left, left * 3.6
+        if ns.max_s is not None and ns.max_s + grace < limit_s:
+            res_units, limit_s = min(left, milli_hours(ns.max_s + grace)), ns.max_s + grace
         if u_runs + 1 > grant["budget"]["runs"] or limit_s - grace < MIN_RUN_S:
             raise End(f"budget exhausted: {u_runs}/{grant['budget']['runs']} runs, "
                       f"{cc.hours_out(u_mh)}/{cc.hours_out(cap_mh)} GPU-h used; a run needs at least "

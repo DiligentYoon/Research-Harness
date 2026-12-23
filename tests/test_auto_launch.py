@@ -350,6 +350,14 @@ class Run(AutoBase):
         self.assertIn("budget exhausted", out["end"])
         self.assertEqual(self.ledger(), led)
 
+    def test_reservation_never_exceeds_what_is_left(self):  # AU4 F1: integer budget arithmetic
+        self.grant["budget"] = {"runs": 10, "gpu_hours": 0.021}
+        self.write_grant()
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.ledger()[0]["gpu_hours"], 0.021)
+        self.finish(out["run_id"])
+
     def test_run_count_cap(self):
         self.grant["budget"] = {"runs": 1, "gpu_hours": 0.5}
         self.write_grant()
@@ -375,7 +383,7 @@ class Run(AutoBase):
         self.assertNotEqual(job["connect"], "connected")
         self.assertNotIn("wrote", job)
         self.assertNotIn("ttyUSB0", job["dev"])
-        self.assertEqual(job["masked"], {"/run": [], "/tmp": [], "/var/tmp": []})  # no host pathname sockets
+        self.assertEqual(job["masked"], {"/run": ["research-harness-job"], "/tmp": [], "/var/tmp": []})  # no host sockets
         self.assertFalse(set(job["dev"]) - {"null", "zero", "full", "random", "urandom", "tty", "pts", "ptmx",
                                             "shm", "fd", "stdin", "stdout", "stderr", "core", "console"}
                          - {d for d in os.listdir("/dev") if d.startswith("nvidia")})
@@ -421,6 +429,8 @@ class Gate(AutoBase):
         self.refused("outside the grant", mode="probe")
         self.refused("seed 9 is not in the approved", seed=9)
         self.refused("--max-s must be", max_s=0)
+        self.refused("--max-s must be", max_s="nan")  # AU4 F5
+        self.refused("--max-s must be", max_s="inf")
         self.grant["kinds"] = ["train"]
         self.write_grant()
         self.refused("kind eval is not allowed", kind="eval", seed=101)
@@ -493,11 +503,30 @@ class Recovery(AutoBase):
         self.assertEqual((code, out2["run_id"]), (0, "R002"))
         self.finish("R002")
 
+    def test_interrupted_charge_survives_a_crash_before_consume(self):  # AU4 F3
+        rdir = self.runs_root / "toy" / "R001"
+        rdir.mkdir(parents=True)
+        (rdir / "launch.json").write_text("{}")
+        line = {"schema": "budget/1", "kind": "reserve", "run_id": "R001", "approval_sha256": self.a_sha,
+                "run_sha256": "4" * 64, "runs": 1, "gpu_hours": 0.1, "at": NOW.isoformat(timespec="seconds")}
+        (self.camp / "budget.jsonl").write_text(json.dumps(line, separators=(",", ":")) + "\n")
+        (self.camp / "runs_root").write_text(json.dumps({"runs_root": str(self.runs_root)}))
+        t0 = dt.datetime.now().astimezone()
+        (rdir / "finish.json").write_text(json.dumps({  # published, then the recovery died before consume
+            "schema": "finish/1", "run_id": "R001", "run_sha256": "4" * 64, "state": "interrupted",
+            "exit_code": None, "wall_s": None, "started_at": (t0 - dt.timedelta(seconds=7)).isoformat(timespec="seconds"),
+            "ended_at": None, "finalized_at": t0.isoformat(timespec="seconds")}))
+        code, st = self.call("status", *self.campaign_args())
+        self.assertEqual(code, 0, st)
+        self.assertEqual([(e["kind"], e["gpu_hours"]) for e in self.ledger()], [("reserve", 0.1), ("consume", 0.002)])
+
     def test_a_job_still_ending_blocks_every_launch(self):  # AU2 F2, AU3 F2: no receipt needed, host-wide
         r, w = os.pipe()
+        # a job worker with an empty environment and no inherited descriptors (AU4 F2): still found
         sleeper = subprocess.Popen([al.BWRAP, "--unshare-all", "--as-pid-1", "--ro-bind", "/", "/", "--proc", "/proc",
-                                    "--dev", "/dev", "--info-fd", str(w), "--clearenv", "--setenv", "RESEARCH_RUN_ID",
-                                    "R001", "--", "/bin/sleep", "30"], pass_fds=(w,))
+                                    "--dev", "/dev", "--tmpfs", "/run", "--dir", al.JOB_MARKER, "--info-fd", str(w),
+                                    "--clearenv", "--", "/bin/sh", "-c", "exec /usr/bin/env -i /bin/sleep 30"],
+                                   pass_fds=(w,))
         os.close(w)
         raw = b""
         while not raw.rstrip().endswith(b"}"):
