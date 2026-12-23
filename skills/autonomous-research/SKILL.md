@@ -12,7 +12,7 @@ You are a researcher, not a job runner. Each iteration must leave the campaign k
 ## Preconditions (else `NEEDS-INPUT`)
 - `research/CONTRACT.md` with §6 Autonomous campaign, committed. An `approval/1` and an `autonomy/1` grant for this campaign are installed root-owned (PROTECTED_OPS §2). `auto_launch.py check` passes on the base commit.
 - F-AUTO-ISO-1 has passed for this project's simulator (sandbox probe).
-- Campaign directory `~/.research-harness/<project>/campaigns/<C>/` with `iterations/ discussions/ analysis/ outcomes/` (`auto_launch.py` creates `runs/`, `ledger.jsonl` and `budget.jsonl`). Branch `auto/<C>` at the approval's base commit.
+- Campaign directory `~/.research-harness/<project>/campaigns/<C>/` with `iterations/ discussions/ analysis/ outcomes/` (`auto_launch.py` creates `runs/`, `ledger.jsonl` and `budget.jsonl`). Branch `auto/<C>/incumbent` at the approval's base commit.
 - The project's analysis environment and tools are known from its `AGENTS.md` (TensorBoard reader, plotting, video, arrays). Missing library: ask the researcher before the campaign (L1).
 
 Below, `AL` stands for `/usr/bin/python3 -I -S -B <harness>/scripts/auto_launch.py` and `CAMP` for `--grant <grant> --approval <approval> --campaign-dir <dir>`.
@@ -73,7 +73,7 @@ Unless contract §6 says otherwise, I001 runs the **baseline replicates** that t
    - **Reasons:** cite the evidence and the discussion, including where you overruled it.
    - **Insight:** always. A refuted hypothesis is a result.
    - **Next:** the next hypothesis or the open question.
-   - On `adopt`, fast-forward `auto/<C>` to the candidate. Branches are never deleted.
+   - On `adopt`, fast-forward `auto/<C>/incumbent` to the candidate. Branches are never deleted.
 8. **Stop rules** (after every decision and every budget refusal). If none fired, start the next iteration.
 
 ## Stop rules

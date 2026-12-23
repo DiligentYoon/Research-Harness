@@ -269,7 +269,7 @@ Campaign results are exploratory, selected on the validation split.
 ## 8. Records and traceability
 - **During the campaign**, records live in the lead store: `~/.research-harness/<project>/campaigns/<C>/` with `iterations/`, `discussions/`, `analysis/`, `runs/` (packets), `outcomes/`, `ledger.jsonl` (plan), `budget.jsonl` (auto ledger) and `REPORT.md`. This keeps candidate commits free of record changes, which would fall outside the editable surface.
 - **At campaign end**, the lead copies the campaign directory into the target repository under `experiments/auto/<C>/` in one records commit on a local branch. Raw artifacts stay in the run directories and are referenced by path and sha256.
-- **Candidates:** every iteration's code is on branch `auto/<C>/I<n>`, created from the incumbent. Adopting fast-forwards `auto/<C>` to it. Rejected branches are kept. Nothing is deleted, and failed runs are recorded like any other.
+- **Candidates:** every iteration's code is on branch `auto/<C>/I<n>`, created from the incumbent. Adopting fast-forwards the incumbent branch `auto/<C>/incumbent` to it (git cannot hold both `auto/<C>` and `auto/<C>/I<n>`). Rejected branches are kept. Nothing is deleted, and failed runs are recorded like any other.
 
 ## 9. Rule changes applied on acceptance of D-040 (applied 2026-12-22)
 - `AGENTS.md` permission levels: add **L0-auto**. Inside a valid, unexpired autonomy grant, the lead may launch GPU and simulator jobs only through `scripts/auto_launch.py run`, within the grant, and may continue iterations without `NEEDS-INPUT` until a stop rule fires. Everything outside the grant stays L1, and hardware stays L2.
