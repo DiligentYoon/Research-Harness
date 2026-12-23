@@ -755,6 +755,12 @@ def run_held(ns) -> int:
     usage = ur.build("none", None, None, None, None)
     published = False
     try:
+        if backend == "codex" and os.environ.get("HERDR_ENV") == "1":
+            try:
+                import review_pane
+                review_pane.start(root, out, ns.kind, ns.round, ns.evidence_dir)
+            except Exception:  # observational only, including an unavailable helper
+                pass
         materialize(repo, ns.commit, ns.tree, ws)
         inputs.mkdir(mode=0o700)
         for name, data in files.items():

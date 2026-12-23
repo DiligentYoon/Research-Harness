@@ -951,7 +951,7 @@ class Discussion(unittest.TestCase):  # F-AUTO-DISC-1
         review = self.td / f"review{self.n}.md"
         review.write_text(text)
         out = self.td / f"I001.r{self.n}.md"
-        env = {"FAKE_LOG": str(self.log), "FAKE_REVIEW": str(review), "CODEX_HOME": str(self.td / "codexhome")}
+        env = {"HERDR_ENV": "0", "FAKE_LOG": str(self.log), "FAKE_REVIEW": str(review), "CODEX_HOME": str(self.td / "codexhome")}
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
