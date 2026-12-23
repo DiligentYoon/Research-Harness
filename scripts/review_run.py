@@ -12,7 +12,10 @@ determines (round, target, families, previous digests, diff_base, project_rules 
 the id and extra_round_reason when given) to copy verbatim, and exactly the BLOCKING/MAJOR findings
 still open after the previous review for the reviewer to give a status. After publication the
 summary's record_check reports, apart from code findings, whether the record meets the review/1 rules
-and the prefill; it never decides publication, and review_check.py stays the gate.
+and the prefill; it never decides publication, and review_check.py stays the gate. Before a later
+round starts, the previous review and disposition must pass the gate's own record validators
+(validate_review, validate_disposition, the disposition bound to that review with an entry per
+finding); otherwise the run is refused, so a formatting error is fixed in its own round.
 
 --kind discussion (D-040) runs a research discussion instead of a code review, with the same runner
 guarantees: the reviewer gets the discussion procedure (skills/autonomous-research/DISCUSSION.md)
@@ -348,6 +351,31 @@ def prefill(ns, repo: Path, backend: str, files: dict) -> dict:
             "note": "Copy every copy_verbatim field as given. prior_findings must hold exactly one entry "
                     "{round, id, status} per prior_findings_to_assess item (status resolved | unresolved | "
                     "withdrawn) and nothing else; MINOR and NIT findings are never listed."}
+
+
+def check_previous(files: dict) -> None:
+    """Before a later round starts, the records it builds on must already meet the gate's own record rules
+    (review_check.validate_review / validate_disposition): a formatting error is fixed in its round, never
+    discovered at the final gate. Meaning (chain, targets, findings carried) stays the gate's to decide."""
+    if "previous-disposition.md" in files and "previous-review.md" not in files:
+        raise Refused("--previous-disposition needs the --previous-review it disposes of")
+    if "previous-review.md" not in files:
+        return
+    try:
+        prev, _ = ca.read_record(files["previous-review.md"], "previous review")
+        rc.validate_review(prev)
+    except (Refused, ValueError, rc.Reject) as e:
+        raise Refused(f"the previous review is not a valid review/1 record ({e}); rerun that round "
+                      "before building on it") from None
+    if "previous-disposition.md" not in files:
+        return
+    try:
+        disp, _ = ca.read_record(files["previous-disposition.md"], "previous disposition")
+        rc.validate_disposition(disp, prev)
+    except (Refused, ValueError, rc.Reject) as e:
+        raise Refused(f"the previous disposition is not valid ({e}); fix it before the next round") from None
+    if disp["review_sha256"] != ca.sha256(files["previous-review.md"]):
+        raise Refused("the previous disposition's review_sha256 is not the previous review's sha256")
 
 
 def record_check(data: bytes, pre: dict) -> list:
@@ -738,6 +766,7 @@ def run_held(ns) -> int:
             files.update(evidence_dir(ns.evidence_dir, len(ns.evidence or []) + 1))
         pre = None
         if ns.kind == "review":
+            check_previous(files)
             pre = prefill(ns, repo, backend, files)
             files["review-prefill.json"] = (json.dumps(pre, indent=2) + "\n").encode()
         exe = resolve_exe(given_exe)

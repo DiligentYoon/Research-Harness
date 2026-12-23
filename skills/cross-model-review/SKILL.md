@@ -20,9 +20,18 @@ Fill `templates/review-request.md`. It names:
 Run each round as its own reviewer process (D-037, D-038):
 ```
 /usr/bin/python3 -I -S -B scripts/review_run.py run --repo <checkout> --commit <40-hex> --tree <40-hex> \
-  --request <request.md> --out <store>/<ID>.review.md --author-family <claude|gpt> (--codex <abs path> | --claude <abs path>) [--round N] \
-  [--previous-review <file> <sha256> --previous-disposition <file> <sha256>] [--evidence <file> <sha256>]...
+  --request <request.md> --out <store>/<ID>.review.md --author-family <claude|gpt> (--codex <abs path> | --claude <abs path>) \
+  --review-id <ID> --round N [--diff-base <40-hex change base>  (round 1)] [--extra-round-reason "<why>"  (round 3+)] \
+  [--previous-review <file> <sha256> --previous-disposition <file> <sha256>  (round 2+)] [--evidence <file> <sha256>]...
 ```
+- **Before a round:**
+  - Give every commit and tree as the full 40-hex object id and every digest as the full 64-hex sha256. A short id (`git rev-parse --short`) is never passed.
+  - Round 1 always takes `--diff-base`, and every round takes `--review-id`.
+  - From round 2 the runner itself validates the previous review and disposition with the gate's record rules, and refuses to start on a record error.
+- **Right after a round:**
+  - Read `record_check` in the runner's summary. A record error means that round is rerun before anything is built on it.
+  - Write the disposition at once, with every finding of that review, only that review's ids, and `decided_at`.
+  - A formatting error is kept apart from code findings. Published records are never edited.
 - **Backend:** the reviewer's family is the backend's: Claude-authored work goes to `--codex <path>` (family `gpt`; the native codex binary), Codex-authored work to `--claude <path>` (family `claude`). The executable is named by absolute path, never found on `PATH`; its realpath runs and is recorded. A backend of the author's family refuses the run.
 - **Identity** comes from `--commit` and `--tree` only (full object ids, checked against the repository); the request is content and is never parsed.
 - **Workspace:** a new temporary directory per run with a clean clone of exactly that commit, checked out detached. Local edits, untracked or ignored files, other refs, hooks and config of the checkout do not reach the reviewer; submodules are not initialized. Tracked symlinks that are absolute or lead outside the workspace refuse the run. The workspace contents and the repository instructions loaded from it come from the candidate; the read-only sandbox is not a jail, and the reviewer can still read other files on the host.
@@ -45,6 +54,7 @@ Run each round as its own reviewer process (D-037, D-038):
    - the absence of a stronger guarantee that the project states it intentionally does not give (a design choice, a trust-model boundary): not a defect; do not raise it;
    - a stated design choice you judge dangerous or contradictory: raise it as a design finding against the decision record (location: that record; invariant: what the design must guarantee and why), not as a code escape.
    "The code does not prevent X" is a finding only when X is promised to be prevented, or when X breaks a stated invariant.
+   BLOCKING/MAJOR is for a real defect: the code does not do what it states, a research result or conclusion is distorted, reproducibility is broken, an approved resource bound or a hardware or safety boundary is breached, or a stated invariant is violated. Personal style, unimportant wording, extreme scenarios with no realistic basis, guarantees the threat model deliberately does not give, design choices the project adopted, and improvements unrelated to this change are never above MINOR.
 
 Write the result as `templates/review-result.md`: a `review/1` record (schemas/README.md) followed by free text. It records what the reviewer actually inspected, the commands run, and what it could not inspect.
 
@@ -64,7 +74,7 @@ Only CONFIRMED findings are fixed. "The reviewer said so" is never a reason to c
 - **Round 1** is comprehensive: its diff base is the change base.
 - After CONFIRMED BLOCKING/MAJOR findings are fixed, **round 2** is a delta review in a fresh reviewer session: its diff base is round 1's target; its inputs are the previous review and disposition as files (`--previous-review`, `--previous-disposition`), the open findings named in the request, the fix diff, the surrounding context, and the relevant rules. Resolved findings and earlier conversations are not repeated. It does not re-review the whole repository. It states, for every BLOCKING/MAJOR finding still open from any earlier round (`{"round", "id"}`), whether it is `resolved` (fixed, on a changed tree), `withdrawn` (the lead found it FALSE or UNVERIFIED and the reviewer accepts that) or `unresolved` (carried to the next round).
 - Stop when a round has no new CONFIRMED BLOCKING/MAJOR finding. MINOR findings do not block.
-- A third round is never automatic; its record must give `extra_round_reason`.
+- A third round is never automatic; its record must give `extra_round_reason`. Run one only while a real BLOCKING/MAJOR defect is still unresolved and another round can settle it. When the same design point comes back, stop, record why, and decide it in the decision record (or ask the human). Round count alone is never a reason to approve, and never a reason to keep going.
 - **Prefill and record check.** `review_run.py` gives the reviewer `review-prefill.json`: the fields it determines itself (round, target, families, `previous` digests, `diff_base`, `project_rules` path and digest, and `id`, `extra_round_reason` when given with `--review-id`, `--extra-round-reason`; round 1 takes `--diff-base`) to copy verbatim, and `prior_findings_to_assess`: exactly the BLOCKING/MAJOR findings still open after the previous round, computed from the previous review as the gate does. MINOR findings are never listed. The request therefore does not restate these fields or the open findings. Right after publication the runner checks the record against the review/1 rules and the prefill and prints `record_check` (`ok`, `record_errors`) in its summary: a record error is a formatting problem of the review, reported apart from code findings, and never stops publication; the lead fixes it by rerunning that round before the next one is built on it. `review_check.py` stays the gate.
 
 ## 6. Gate

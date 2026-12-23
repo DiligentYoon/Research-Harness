@@ -94,6 +94,8 @@ test ! -e "$A/$G"
 sudo /usr/bin/install -o root -g root -m 0644 ~/grant.reviewed.json "$A/$G"
 echo "$REVIEWED_G  $A/$G" | sha256sum -c -
 ```
+**One sign-off (D-041, preferred).** The lead instead prepares one `scripts/install_campaign.py` invocation in a small shell file. It names the reviewed approval draft with its sha256, the approval and grant file names, the grant parameters, and optionally the previous approval with its sha256 for a diff. You run it as the ordinary user (`bash <file>`). It checks every pin and refuses existing targets. It validates the approval and the grant with the same validators as above before it asks anything. It then shows the scope, including the diff from the previous approval, and asks your name and a final `yes`. Finally it signs, installs both files root-owned with `sudo /usr/bin/install`, and verifies the installed digests and the binding. It never overwrites or deletes and grants no standing sudo. `--init-project` also creates the project directory and an empty ledger, as in §2. The manual blocks above remain valid.
+
 Nothing else is installed for a campaign: the campaign ledger and records live in the lead store, and `auto_launch.py` runs from the harness checkout as the ordinary user. To stop a campaign early, create `<campaign dir>/STOP` (the running job finishes; no new job starts).
 
 ## 3. Per run: export, seal, reserve, launch (step 3.6; every simulator/GPU run, D-012)

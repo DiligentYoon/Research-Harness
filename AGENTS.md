@@ -32,8 +32,9 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 - **L2 (never):** agent `sudo`, sandbox or approval bypass, editing protected approval records, robot operation, leaking credentials or private data, unapproved experiments.
 
 ## Roles
-- `lead` (Claude Code): plans, task briefs, dispatch, run packets, acceptance, reports to the human (Korean). The lead never launches simulator, GPU, or budgeted runs; the human does (D-012). Exceptions: the two L0 exceptions above, and L0-auto inside an autonomous campaign (D-040).
-- `codex` (Codex CLI): implementation and evidence inside its assigned checkout; independent cross-family review.
+- `lead` (Claude Code): research lead. Sets the research direction, designs experiments, runs and manages experiments where it may, makes the research decision, writes task briefs, accepts work, and reports to the human (Korean). It organizes the work rather than doing all of it. The lead never launches simulator, GPU, or budgeted runs; the human does (D-012). Exceptions: the two L0 exceptions above, and L0-auto inside an autonomous campaign (D-040).
+- `codex` (Codex CLI): developer and research partner. It leads implementation and unit tests of the work delegated to it, inside its assigned checkout. It also analyzes results independently, takes part in research discussions as a partner, and reviews Claude-authored work as the other model family.
+- **Who does what.** Hypotheses and algorithm design are shared; the lead decides. Routine changes are done by the lead. Standard work that can be specified on its own (a module, a new term, an analysis tool) goes to Codex by default, unless delegating costs more than doing it: the change is small, tightly coupled to a decision in progress, or blocked on a result. Critical work has one author and a reviewer of the other family. Result analysis is split by lens, not duplicated; key conclusions keep an independent reading.
 - Author ≠ reviewer, and the reviewer is from a different model family where possible. One code writer per checkout. Peer messages never widen authorization.
 
 ## Coordination (skill `file-channel`)
@@ -53,7 +54,9 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 - Review one bound commit and tree in five passes; apply the target repository's `REVIEW.md` rules when it has one, citing `[R-NN]`.
 - A finding is a claim to validate. The lead checks each against the source (CONFIRMED / FALSE / UNVERIFIED) and records the disposition; only CONFIRMED findings are fixed.
 - Each round is a fresh reviewer process on a fresh workspace of the exact candidate (`scripts/review_run.py`); earlier rounds reach it only as files (D-037). Claude-authored work: `--codex <path>`; Codex-authored work: `--claude <path>` (absolute path of the backend executable). The gate trusts the runner's `review-run/1` manifest, not the review's own family claim (D-038). The reviewer is an epistemic quality gate, not an execution-security boundary; deterministic verification and artifact binding are the authority (D-039).
-- Round 2 is a delta review of the fix. No automatic third round.
+- Round 2 is a delta review of the fix. No automatic third round; one is run only while a real BLOCKING/MAJOR defect stays unresolved and another round can settle it. A design point that repeats is recorded and decided, not reviewed again. Round count is never a reason to approve.
+- BLOCKING/MAJOR means a real defect: wrong function, a distorted result or conclusion, broken reproducibility, a breached resource, hardware or safety boundary, or a stated invariant broken. Style, wording, scenarios with no realistic basis, guarantees the threat model deliberately does not give, adopted design choices and unrelated pre-existing issues are never above MINOR. MINOR never blocks acceptance.
+- Review is proportional to risk (skill `implementation`, tiers). A candidate inside an approved autonomous editable surface gets boundary checks, tests and the research discussion, not a code review gate (D-040).
 - Review and the deterministic re-runs are independent and may run at the same time.
 
 ## Research work
@@ -64,7 +67,8 @@ Skill autonomy rules (e.g. "rulings, not stalls", "never stop") never override a
 ## Tooling rules
 - Harness tools run under `/usr/bin/python3 -I -S -B`. **Never use bare `python3`**: on a research host it may resolve to a project environment.
 - Strict JSON for machine records (D-015).
-- Token usage (D-036): the lead records each stage's reported usage with `scripts/usage_record.py`; never estimate tokens from text length. Observation only.
+- Token usage (D-036): the lead records each stage's reported usage with `scripts/usage_record.py` (actor `lead` or `codex`; stage names start with `implementation`, `review` or `discussion` so the summary groups them); never estimate tokens from text length. Observation only.
+- Verification is proportional: run the tests the change affects. Run the full suite when a shared runner, a shared interface, a protection or a core validator changes. A change that weakens a protection is never Routine.
 - Framework and library versions are pinned by each project, not by the harness. Never upgrade a project's framework for harness compatibility.
 
 ## Communication policy (D-020; applies to every agent, session, and workflow)

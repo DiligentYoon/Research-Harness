@@ -162,6 +162,37 @@ def commit_all(repo, msg):
     return sh(repo, "rev-parse", "HEAD"), sh(repo, "rev-parse", "HEAD^{tree}")
 
 
+FINDING = {"location": "src/a.py:1", "rule": None, "invariant": "x stays small", "scenario": "x = 3 is too big",
+           "evidence": "read src/a.py:1"}
+
+
+def review_rec(rnd, target, tree, diff_base, previous=None, findings=(), prior=(), reason=None):
+    return {"schema": "review/1", "id": f"RV-{rnd}", "round": rnd, "previous": previous,
+            "extra_round_reason": reason, "target_commit": target, "target_tree": tree, "diff_base": diff_base,
+            "bindings": {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None,
+                         "contract_sha256": None, "approval_sha256": None, "evidence": []},
+            "author_family": "claude", "reviewer_family": "gpt", "reviewer_model": "as reported",
+            "dimensions": ["implementation"],
+            "scope": {"files_inspected": ["src/a.py"], "commands_run": [], "not_inspected": []},
+            "intent": {"intended_change": "x", "must_preserve": []},
+            "project_rules": {"path": None, "sha256": None, "considered": []}, "risk_surfaces": [],
+            "findings": [{"id": f, "severity": s, **FINDING} for f, s in findings], "coverage": [],
+            "prior_findings": [{"round": r, "id": f, "status": s} for r, f, s in prior],
+            "reproduction": None, "verdict": "reject" if findings else "approve"}
+
+
+def write_record(path, rec):
+    path.write_text("```json\n" + json.dumps(rec, indent=2) + "\n```\n")
+    return path
+
+
+def disposition_rec(review_path, rec, entries=None):
+    e = [{"id": f["id"], "validation": "CONFIRMED", "evidence": "src/a.py:1", "action": "fixed", "note": None}
+         for f in rec["findings"]] if entries is None else entries
+    return {"schema": "disposition/1", "review_id": rec["id"], "review_sha256": ca.sha256(review_path.read_bytes()),
+            "findings": e, "decided_at": "2026-12-23T10:00:00+09:00"}
+
+
 class RunnerBase(unittest.TestCase):
     def setUp(self):
         TEST_ROOT.mkdir(parents=True, exist_ok=True)
@@ -332,8 +363,9 @@ class ReviewRun(RunnerBase):
     # ---------------------------------------------------------------- earlier rounds arrive only as checked files
     def test_previous_files_are_passed_as_exact_copies_after_their_digest_is_checked(self):
         review, disposition, ev = self.store / "r0.md", self.store / "d0.md", self.store / "log.txt"
-        review.write_text("previous review\n")
-        disposition.write_text("previous disposition\n")
+        rec = review_rec(1, self.commit, self.tree, self.commit, findings=[("F1", "MAJOR")])
+        write_record(review, rec)
+        write_record(disposition, disposition_rec(review, rec))
         ev.write_text("evidence\n")
         sha = {p: ca.sha256(p.read_bytes()) for p in (review, disposition, ev)}
         code, _, err = self.run_rr("--round", "2", "--previous-review", str(review), sha[review],
@@ -341,8 +373,8 @@ class ReviewRun(RunnerBase):
                                    "--evidence", str(ev), sha[ev])
         self.assertEqual(code, 0, err)
         inputs = self.calls()[0]["inputs"]
-        self.assertEqual(inputs["previous-review.md"][0], "previous review\n")
-        self.assertEqual(inputs["previous-disposition.md"][0], "previous disposition\n")
+        self.assertEqual(inputs["previous-review.md"][0], review.read_text())
+        self.assertEqual(inputs["previous-disposition.md"][0], disposition.read_text())
         self.assertEqual(inputs["evidence-1-log.txt"][0], "evidence\n")
         self.assertIn("review round 2", self.calls()[0]["argv"][-1])
 
@@ -352,17 +384,34 @@ class ReviewRun(RunnerBase):
         self.assertRefused(self.run_rr("--previous-review", str(review), "0" * 64), "does not have sha256")
         self.assertRefused(self.run_rr("--previous-review", str(review), "abc"), "64 lowercase hex")
 
-    def test_the_runner_passes_unrelated_previous_files_and_the_gate_rejects_the_chain(self):
+    def test_a_malformed_previous_record_is_refused_before_the_round_starts(self):
         r1 = self.store / "unrelated.review.md"
         d1 = self.store / "unrelated.disposition.md"
         r1.write_text("```json\n{}\n```\n")
         d1.write_text("```json\n{}\n```\n")
-        code, _, _ = self.run_rr("--round", "2", "--previous-review", str(r1), ca.sha256(r1.read_bytes()),
-                                 "--previous-disposition", str(d1), ca.sha256(d1.read_bytes()))
-        self.assertEqual(code, 0, "the runner checks bytes, not meaning")
-        with self.assertRaises(ca.Reject):  # the gate owns the chain
-            rc.evaluate(self.repo, self.commit, self.commit, [(str(r1), str(d1)), (str(self.store / "r1.review.md"), str(d1))],
-                        [], None)
+        self.assertRefused(self.run_rr("--round", "2", "--previous-review", str(r1), ca.sha256(r1.read_bytes()),
+                                       "--previous-disposition", str(d1), ca.sha256(d1.read_bytes())),
+                           "the previous review is not a valid review/1 record")
+
+    def test_a_previous_disposition_with_a_record_error_is_refused(self):
+        r1, d1 = self.store / "p.review.md", self.store / "p.disposition.md"
+        rec = review_rec(1, self.commit, self.tree, self.commit, findings=[("F1", "MAJOR"), ("F2", "MINOR")])
+        write_record(r1, rec)
+        good = disposition_rec(r1, rec)
+        cases = {"no decided_at": ({k: v for k, v in good.items() if k != "decided_at"}, "fields mismatch"),
+                 "bad decided_at": (dict(good, decided_at="2026-12-23 10:00"), "decided_at must be ISO-8601"),
+                 "foreign id": (dict(good, findings=good["findings"] + [dict(good["findings"][0], id="R1-F6")]),
+                                "a finding the review does not have"),
+                 "missing entry": (dict(good, findings=good["findings"][:1]), "finding disposition missing: F2"),
+                 "other review": (dict(good, review_sha256="0" * 64), "review_sha256 is not")}
+        for name, (bad, why) in cases.items():
+            with self.subTest(name):
+                write_record(d1, bad)
+                self.assertRefused(self.run_rr("--round", "2", "--previous-review", str(r1), ca.sha256(r1.read_bytes()),
+                                               "--previous-disposition", str(d1), ca.sha256(d1.read_bytes())), why)
+        write_record(d1, good)
+        self.assertEqual(self.run_rr("--round", "2", "--previous-review", str(r1), ca.sha256(r1.read_bytes()),
+                                     "--previous-disposition", str(d1), ca.sha256(d1.read_bytes()))[0], 0)
 
     # ---------------------------------------------------------------- only a finished review is published
     def test_a_failed_reviewer_publishes_nothing(self):
@@ -523,8 +572,10 @@ class Provenance(RunnerBase):
 
     def test_previous_rounds_and_evidence_are_bound_by_digest(self):
         review, disposition, ev = self.store / "r0.md", self.store / "d0.md", self.store / "log.txt"
-        for p in (review, disposition, ev):
-            p.write_text(p.name + "\n")
+        rec = review_rec(1, self.commit, self.tree, self.commit)
+        write_record(review, rec)
+        write_record(disposition, disposition_rec(review, rec))
+        ev.write_text(ev.name + "\n")
         sha = {p: ca.sha256(p.read_bytes()) for p in (review, disposition, ev)}
         code, _, err = self.run_rr("--round", "2", "--previous-review", str(review), sha[review],
                                    "--previous-disposition", str(disposition), sha[disposition],
@@ -1034,7 +1085,8 @@ class Prefill(RunnerBase):
         s, _ = self.publish(r, "r1.review.md", commit=c1, tree=t1)
         self.assertIn("verdict reject without a BLOCKING or MAJOR finding", " ".join(s["record_check"]["record_errors"]))
         prev = self.store / "r1.review.md"
-        dp = self.dispose(prev, r, [])
+        dp = self.dispose(prev, r, [{"id": "F1", "validation": "CONFIRMED", "evidence": "src/a.py:1",
+                                     "action": "limitation", "note": "minor"}])
         r3 = self.rec(3, c1, t1, c1, previous={"review_sha256": ca.sha256(prev.read_bytes()),
                                                "disposition_sha256": ca.sha256(dp.read_bytes())})
         s, _ = self.publish(r3, "r3.review.md", "--round", "3", "--previous-review", str(prev),

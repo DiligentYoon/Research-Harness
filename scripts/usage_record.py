@@ -6,7 +6,8 @@ Standard library only (D-015). Reads usage logs; executes nothing; changes no ag
 
   record  --store DIR --subject ID --stage STAGE --actor NAME --source KIND [--file PATH]
           [--since TIME] [--until TIME] [--tier routine|standard|critical]
-  summary --store DIR --subject ID
+  summary --store DIR --subject ID   per stage, per actor (lead, codex, ...) and per kind
+          (implementation, review, discussion: stage-name prefixes; other stages are "other")
 
 Sources (only usage the interface itself reports; nothing is estimated from text length):
   codex-rollout      ~/.codex/sessions/.../rollout-*.jsonl: `token_usage_record` entries, one per
@@ -228,6 +229,27 @@ def total_of(recs, field):
     return None if any(v is None for v in vals) else sum(vals)
 
 
+KINDS = ("implementation", "review", "discussion")  # stage-name prefixes; anything else is "other"
+
+
+def kind_of(stage: str) -> str:
+    return next((k for k in KINDS if stage == k or stage.startswith(k + "-")), "other")
+
+
+def grouped(recs, key) -> dict:
+    """Per group (an actor, or a stage kind): records, providers, token fields and wall time, summed with
+    the same rule as the stage table (null when any model-backed record lacks a field)."""
+    out = {}
+    for g in sorted({key(r) for r in recs}):
+        rs = [r for r in recs if key(r) == g]
+        walls = [r["window"]["wall_seconds"] for r in rs]
+        out[g] = {"records": len(rs), "model_records": sum(1 for r in rs if r["source"] != "none"),
+                  "providers": sorted({r["provider"] for r in rs if r["provider"]}),
+                  **{k: total_of(rs, k) for k in FIELDS},
+                  "wall_seconds": None if None in walls else sum(walls)}
+    return out
+
+
 def cmd_summary(ns) -> int:
     store = Path(ns.store)
     recs = []
@@ -259,6 +281,8 @@ def cmd_summary(ns) -> int:
     out = {"schema": "usage-summary/1", "subject": ns.subject,
            "tiers": sorted({r["tier"] for r in recs if r["tier"]}),
            "stages": by_stage, "total": total, "review_share_percent": share,
+           "by_actor": grouped(recs, lambda r: r["actor"]),
+           "by_kind": grouped(recs, lambda r: kind_of(r["stage"])),
            "wall_seconds": None if not walls or None in walls else sum(walls),
            # what records exist, as observed; never a workflow state (accepted, final, complete): only
            # completion/<task>.json, checked by channel_accept.py stale, makes a Critical task final

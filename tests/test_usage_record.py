@@ -49,8 +49,8 @@ class Usage(unittest.TestCase):
         p.write_text("\n".join(ls) + "\n")
         return p
 
-    def record(self, source, path=None, stage="implementation", subject="T300", **kw):
-        args = ["record", "--store", str(self.store), "--subject", subject, "--stage", stage, "--actor", "codex",
+    def record(self, source, path=None, stage="implementation", subject="T300", actor="codex", **kw):
+        args = ["record", "--store", str(self.store), "--subject", subject, "--stage", stage, "--actor", actor,
                 "--source", source]
         if path is not None:
             args += ["--file", str(path)]
@@ -190,6 +190,26 @@ class Usage(unittest.TestCase):
         self.assertEqual((s["tiers"], s["wall_seconds"]), (["critical"], 960.0))
         self.assertEqual(s["observed"], {"acceptance_record": True, "rejection_records": 0, "latest_review_gate": "pass",
                                          "latest_review_findings": {"total": 2, "confirmed": 1, "false": 1, "unverified": 0}})
+
+    def test_summary_per_actor_and_kind(self):
+        impl = self.log(codex_line("r1", "2026-12-19T01:00:00Z", total_tokens=300), name="impl.jsonl")
+        rev = self.log(claude_line("m1", "2026-12-19T02:00:00Z"), name="rev.jsonl")
+        disc = self.log(codex_line("r2", "2026-12-19T04:00:00Z", total_tokens=500), name="disc.jsonl")
+        self.record("codex-rollout", impl, stage="implementation", since="2026-12-19T01:00:00Z",
+                    until="2026-12-19T01:10:00Z")
+        self.record("claude-transcript", rev, stage="review-round-1", actor="lead", since="2026-12-19T02:00:00Z",
+                    until="2026-12-19T02:05:00Z")
+        self.record("codex-rollout", disc, stage="discussion-i002", since="2026-12-19T04:00:00Z",
+                    until="2026-12-19T04:02:00Z")
+        self.record("none", stage="rerun", actor="lead", since="2026-12-19T03:00:00Z", until="2026-12-19T03:01:00Z")
+        s = self.summary()
+        self.assertEqual({a: (v["records"], v["providers"], v["total_tokens"], v["wall_seconds"])
+                          for a, v in s["by_actor"].items()},
+                         {"codex": (2, ["openai"], 800, 720.0), "lead": (2, ["anthropic"], 1255, 360.0)})
+        self.assertEqual({k: (v["records"], v["model_records"], v["total_tokens"]) for k, v in s["by_kind"].items()},
+                         {"implementation": (1, 1, 300), "review": (1, 1, 1255), "discussion": (1, 1, 500),
+                          "other": (1, 0, 0)})
+        self.assertEqual(ur.kind_of("reviewer-notes"), "other", "a prefix counts only as a whole word")
 
     def test_the_summary_is_never_completion_authority(self):
         """V2F1 F4: the summary observes records; it never reports accepted, final or complete, whatever

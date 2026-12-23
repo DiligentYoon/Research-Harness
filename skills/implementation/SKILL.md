@@ -33,12 +33,27 @@ Procedure only. Code, build files, configs, and tests live in the **target repo*
 | Tier | Typical | Who | Acceptance |
 |---|---|---|---|
 | Routine | build fix, rename, docs, small config | lead alone | declared checks pass, recorded |
-| Standard | module with a clear spec | lead, or Codex via `file-channel` | declared checks pass; delegated → `channel_accept.py accept` exit 0 |
+| Standard | module with a clear spec | Codex via `file-channel` by default; the lead when delegating costs more | declared checks pass; delegated → `channel_accept.py accept` exit 0 |
 | Critical | algorithm math, core interface, concurrency, real-time loop, hardware command path, safety limit, data mapping a trained model depends on | author + **different-family** reviewer | Standard acceptance **and** a passing review gate (`review_check.py`, with `--acceptance` and `--mailbox` when delegated) on the same commit/tree; every finding validated CONFIRMED / FALSE / UNVERIFIED; dependent math steps VERIFIED (`math-verification`) |
 
 **Research-critical surfaces** (frozen surface, metric, evaluator, run, claim) are never Routine or Standard: route them at intake by the `file-channel` research-critical rule (manual acceptance with contract and frozen-file checks and a current cross-family review).
 
 The lead sets the tier. Raising it is free; lowering a Critical item needs a written reason in IMPL.md. TDD and independent review are not required for Routine tasks.
+
+**Who implements.** The lead does Routine work itself. Standard work that can be specified on its own goes to Codex. The lead keeps it when delegating would cost more than doing it: a few lines, tightly coupled to a decision in progress, or waiting on a result. Critical work has one author and a reviewer of the other family, whichever agent writes it.
+
+**Verification by risk.**
+
+| Change | Verification |
+|---|---|
+| Docs, a parameter or weight | the related checks, read by the author |
+| An ordinary implementation change | the affected unit tests; an independent check where it helps |
+| Core algorithm or math | cross-model review |
+| Evaluator, dataset, primary metric | strict cross-model review (research-critical routing) |
+| Hardware command path, safety boundary | the full Critical gate |
+| A candidate inside an approved autonomous editable surface | boundary check, tests, research discussion (D-040) |
+
+Run the full suite only when a shared runner, a shared interface, a protection or a core validator changed.
 
 ## Execution limits (D-017 as amended by D-030, D-031)
 - L0: builds, unit tests, CPU model inference, and **headless CPU simulator** runs with an **enforced** time limit (`timeout -k 5 <s>` around the command, so a process that ignores TERM is killed 5 s later, or a hard limit inside the test that kills it), a simulator-only network domain, loopback interface only, no hardware backend, no robot network, inside the normal sandbox. Delegated, such checks are ordinary `runs_in: "codex-sandbox"` mandatory checks.

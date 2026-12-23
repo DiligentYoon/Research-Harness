@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
+import channel_accept as ca  # noqa: E402
 import contract_check as cc  # noqa: E402
 import draft_approval as da  # noqa: E402
 import exp_audit as ea  # noqa: E402
@@ -364,6 +365,25 @@ class DraftApproval(Gate):
         self.assertEqual(self.draft(**{"--commit": full})["base_tree"], self.draft()["base_tree"])
         with self.assertRaises(cc.Reject):
             self.draft(**{"--commit": "no-such-rev"})
+
+    def test_a_sealed_entry_command_is_checked_as_it_runs(self):
+        """A first campaign run once failed at sealed_entry: the script was given as {snapshot}/..., which
+        the launcher renders absolute. The draft applies sealed_entry's own rules before approval."""
+        def tpl(*mid, script="policy/run.py"):
+            return json.dumps(["/usr/bin/python3", "-I", str(ROOT / "scripts" / "sealed_entry.py"), *mid, "--",
+                               script, "--seed", "{seed}", "--run_name", "{run_id}"])
+        ok = self.draft(**{"--argv-template": tpl("--src", "policy", "--cwd-link", "eval")})
+        self.assertEqual(ok["command"]["argv_template"][7:9], ["--", "policy/run.py"])
+        for t, why in ((tpl(script="{snapshot}/policy/run.py"), "sealed_entry would refuse"),
+                       (tpl(script="policy/missing.py"), "is not a file in the commit"),
+                       (tpl("--src", "nosuch"), "root 'nosuch' is not in the commit"),
+                       (tpl("--src", "../policy"), "sealed_entry would refuse"),
+                       (json.dumps(["/usr/bin/python3", str(ROOT / "scripts" / "sealed_entry.py"), "policy/run.py"]),
+                        "sealed_entry would refuse")):
+            with self.subTest(t):
+                with self.assertRaises(ca.Reject) as cm:
+                    self.draft(**{"--argv-template": t})
+                self.assertIn(why, str(cm.exception))
 
     def test_frozen_inside_editable_is_refused(self):
         a = self.args()
