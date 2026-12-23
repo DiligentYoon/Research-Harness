@@ -92,9 +92,9 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | risk_surfaces | list | Distinct values of `interface`, `state`, `concurrency`, `timing`, `resource-lifetime`, `persistence`, `security`, `safety`, `hardware-command-path`, `research-integrity` |
 | findings | list | `{"id": "F<n>", "severity": "BLOCKING" \| "MAJOR" \| "MINOR", "location", "rule": "R-<nn>" \| null, "invariant", "scenario", "evidence"}` |
 | coverage | list | `{"criterion", "verifier": str \| null}`; null = not covered |
-| prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of any earlier round not yet closed, `{"round", "id", "status": "resolved" \| "unresolved" \| "withdrawn"}`. `resolved` needs a reviewed tree that differs from the one the finding was made on; `withdrawn` is refused for a CONFIRMED finding; `unresolved` carries it to the next round |
+| prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of any earlier round not yet closed, `{"round", "id", "status": "resolved" \| "unresolved" \| "withdrawn"}`. `resolved` needs a reviewed tree that differs from the one the finding was made on; `withdrawn` is refused for a CONFIRMED finding; `unresolved` carries it to the next round. `review_run.py` lists these findings for the reviewer in `review-prefill.json` |
 | reproduction | null or object | `{"quantity", "reported", "reproduced", "match": bool}`; the first three are non-empty strings; writing numbers with their unit (e.g. `"81,521 tokens"`) is recommended, not required |
-| verdict | `"approve"` \| `"reject"` | |
+| verdict | `"approve"` \| `"reject"` | `reject` only for a BLOCKING or MAJOR finding (new, or an earlier one still `unresolved`); MINOR findings alone give `approve` |
 
 ## review-run/1 (`scripts/review_run.py`; published create-only at `<--out>.run.json` before the review itself; D-038, D-039)
 
@@ -264,7 +264,7 @@ A Markdown file whose first block is a fenced ```json record. The required secti
 | metrics | `{"primary": [name], "diagnostic": [name]}` | Primary names equal contract §6. Diagnostic names are free |
 | verdict | null \| `supported` \| `refuted` \| `inconclusive` \| `not-tested` | Hypothesis verdict against the criteria written before the run. `not-tested`: the runs could not test it (e.g. a crash) |
 | decision | null \| `adopt` \| `reject` \| `park` | Candidate decision. `adopt` makes it the incumbent. `park` keeps it for later combination |
-| discussions | list `{path, sha256}` | The `discussion/1` files used |
+| discussions | list `{path, sha256}` | The `discussion/1` files used, an earlier iteration's included when it is reused; empty when the iteration was not discussed (section 11 gives the reason) |
 | decided_at | time or null | |
 
 ### discussion/1 (`review_run.py --kind discussion`; `<campaign dir>/discussions/I<n>.r<k>.md`)

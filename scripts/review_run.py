@@ -5,7 +5,14 @@
                     (--codex PATH | --claude PATH | [--backend B] --exe PATH) [--model NAME] [--round N]
                     [--previous-review FILE SHA256] [--previous-disposition FILE SHA256]
                     [--evidence FILE SHA256]... [--evidence-dir DIR] [--timeout S]
-                    [--kind review|discussion]
+                    [--kind review|discussion] [--review-id ID] [--diff-base OID] [--extra-round-reason TEXT]
+
+A code review (the default kind) also gets review-prefill.json: the review/1 fields the runner
+determines (round, target, families, previous digests, diff_base, project_rules path and digest, and
+the id and extra_round_reason when given) to copy verbatim, and exactly the BLOCKING/MAJOR findings
+still open after the previous review for the reviewer to give a status. After publication the
+summary's record_check reports, apart from code findings, whether the record meets the review/1 rules
+and the prefill; it never decides publication, and review_check.py stays the gate.
 
 --kind discussion (D-040) runs a research discussion instead of a code review, with the same runner
 guarantees: the reviewer gets the discussion procedure (skills/autonomous-research/DISCUSSION.md)
@@ -112,6 +119,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import channel_accept as ca  # noqa: E402
+import review_check as rc  # noqa: E402  (record rules only: the gate itself stays review_check.py's)
 import usage_record as ur  # noqa: E402
 
 OID = re.compile(r"[0-9a-f]{40}")
@@ -298,6 +306,72 @@ def discussion_prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
     ])
 
 
+def prefill(ns, repo: Path, backend: str, files: dict) -> dict:
+    """The review/1 fields the runner can determine from its own arguments and the previous round, so the
+    reviewer copies them instead of composing them. prior_findings lists exactly the BLOCKING/MAJOR
+    findings still open after the previous round (its unresolved prior findings plus its own serious
+    findings), each for the reviewer to give a status. Values the runner cannot know stay out."""
+    fixed = {"round": ns.round, "target_commit": ns.commit, "target_tree": ns.tree,
+             "author_family": ns.author_family, "reviewer_family": BACKENDS[backend]["family"]}
+    if ns.review_id:
+        fixed["id"] = ns.review_id
+    if ns.extra_round_reason:
+        fixed["extra_round_reason"] = ns.extra_round_reason
+    elif ns.round <= 2:
+        fixed["extra_round_reason"] = None
+    rules_sha, _ = rc.review_rules_at(repo, ns.commit)
+    fixed["project_rules"] = {"path": "REVIEW.md" if rules_sha else None, "sha256": rules_sha}
+    assess = []
+    if "previous-review.md" in files:
+        try:  # the runner checks bytes, not meaning: an unreadable previous review just prefills less
+            prev, _ = ca.read_record(files["previous-review.md"], "previous review")
+        except (Refused, ValueError):
+            prev = None
+        prev = prev if isinstance(prev, dict) else {}
+        fixed["previous"] = {"review_sha256": ca.sha256(files["previous-review.md"]),
+                             "disposition_sha256": ca.sha256(files["previous-disposition.md"])
+                             if "previous-disposition.md" in files else None}
+        if prev.get("target_commit"):
+            fixed["diff_base"] = prev["target_commit"]
+        for q in prev.get("prior_findings") or []:
+            if isinstance(q, dict) and q.get("status") == "unresolved":
+                assess.append({"round": q.get("round"), "id": q.get("id")})
+        for f in prev.get("findings") or []:
+            if isinstance(f, dict) and f.get("severity") in rc.SERIOUS:
+                assess.append({"round": prev.get("round"), "id": f.get("id"), "severity": f.get("severity"),
+                               "summary": f.get("scenario")})
+    else:
+        fixed["previous"] = None
+        if ns.diff_base:
+            fixed["diff_base"] = ns.diff_base
+    return {"schema": "review-prefill/1", "copy_verbatim": fixed, "prior_findings_to_assess": assess,
+            "note": "Copy every copy_verbatim field as given. prior_findings must hold exactly one entry "
+                    "{round, id, status} per prior_findings_to_assess item (status resolved | unresolved | "
+                    "withdrawn) and nothing else; MINOR and NIT findings are never listed."}
+
+
+def record_check(data: bytes, pre: dict) -> list:
+    """Problems of the published review/1 record against the record rules and the prefill: reported at once
+    as record errors, separate from code findings. Never a reason to publish or not; the gate decides."""
+    try:
+        rec, _ = ca.read_record(data, "review")
+        rc.validate_review(rec)
+    except (Refused, ValueError, rc.Reject) as e:
+        return [f"format: {e}"]
+    def differs(k, v):
+        got = rec.get(k)
+        if isinstance(v, dict) and isinstance(got, dict) and k == "project_rules":  # considered is the reviewer's
+            got = {x: got.get(x) for x in v}
+        return got != v
+    problems = [f"{k}: {rec.get(k)!r} differs from the runner's {v!r}"
+                for k, v in pre["copy_verbatim"].items() if differs(k, v)]
+    want = sorted((a["round"], a["id"]) for a in pre["prior_findings_to_assess"])
+    got = sorted((q["round"], q["id"]) for q in rec["prior_findings"])
+    if got != want:
+        problems.append(f"prior_findings lists {got}, the open BLOCKING/MAJOR findings are {want}")
+    return problems
+
+
 def prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
     return "\n".join([
         f"You are the independent reviewer of review round {rnd}. Your working directory is a fresh checkout of "
@@ -305,6 +379,8 @@ def prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
         "Your inputs are read-only files outside the checkout, each checked against the sha256 shown:",
         *(f"- {path} sha256 {digest}" for path, digest in listed),
         "request.md says what to review. review-format.md (review/1) and review-procedure.md (the five passes) say how.",
+        "review-prefill.json holds the review/1 fields the runner already determined: copy them verbatim, and give "
+        "each listed prior finding a status. Spend your effort on the findings and the verdict.",
         "Do not modify any file. Do not request approval for any command.",
         "Your final message is the result: a review/1 record as the first ```json block, then free text.",
     ])
@@ -653,6 +729,10 @@ def run_held(ns) -> int:
             files.update(given(f"evidence-{n}-{Path(pair[0]).name}", pair, f"--evidence {n}"))
         if ns.evidence_dir:
             files.update(evidence_dir(ns.evidence_dir, len(ns.evidence or []) + 1))
+        pre = None
+        if ns.kind == "review":
+            pre = prefill(ns, repo, backend, files)
+            files["review-prefill.json"] = (json.dumps(pre, indent=2) + "\n").encode()
         exe = resolve_exe(given_exe)
         orphan = set_aside(man) if os.path.lexists(man) else None  # a stopped run's: no publisher holds the lock
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
@@ -663,6 +743,7 @@ def run_held(ns) -> int:
     command, observe = COMMANDS[backend]
     ws, inputs, events, result = root / "workspace", root / "inputs", root / "events.jsonl", root / "result.md"
     code = error = None
+    checked = None
     obs = {"session_id": None, "session_log": None, "models": [], "problems": []}
     usage = ur.build("none", None, None, None, None)
     published = False
@@ -715,6 +796,8 @@ def run_held(ns) -> int:
                             os.unlink(man)
                     raise
                 published = True
+                if pre is not None:
+                    checked = record_check(data, pre)
         elif error is None:
             error = f"the reviewer exited with {code}"
     except (Refused, OSError) as e:
@@ -727,6 +810,7 @@ def run_held(ns) -> int:
                       "inputs": {name: ca.sha256(data) for name, data in files.items()},
                       "session_id": obs["session_id"], "session_log": obs["session_log"], "models": obs["models"],
                       "problems": obs["problems"], "orphan_manifest_set_aside": orphan,
+                      "record_check": None if checked is None else {"ok": not checked, "record_errors": checked},
                       "usage": {k: usage[k] for k in ("usage_available", "reason", *ur.FIELDS)},
                       "started_at": started, "finished_at": ca.now(), "left": left}, indent=2))
     return 0 if published else 1
@@ -757,6 +841,9 @@ def main(argv=None) -> int:
     r.add_argument("--timeout", type=int, default=1800)
     r.add_argument("--kind", choices=["review", "discussion"], default="review")
     r.add_argument("--evidence-dir")
+    r.add_argument("--review-id", help="the review/1 id (prefilled for the reviewer)")
+    r.add_argument("--diff-base", help="round 1: the change base (prefilled); later rounds use the previous target")
+    r.add_argument("--extra-round-reason", help="round 3 and later: the recorded reason (prefilled)")
     return run(ap.parse_args(argv))
 
 

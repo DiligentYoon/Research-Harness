@@ -247,7 +247,8 @@ class ReviewRun(RunnerBase):
         self.assertEqual(argv[:6], ["exec", "-C", call["cwd"], "-s", "read-only", "--json"])
         self.assertNotIn("resume", argv)
         self.assertIn(self.commit, argv[-1])
-        self.assertEqual(sorted(call["inputs"]), ["request.md", "review-format.md", "review-procedure.md"])
+        self.assertEqual(sorted(call["inputs"]), ["request.md", "review-format.md", "review-prefill.json",
+                                                 "review-procedure.md"])
         self.assertFalse(any(writable for _, writable in call["inputs"].values()), "inputs are read-only")
         self.assertNotEqual(Path(call["cwd"]).resolve(), self.repo.resolve(), "never the developer checkout")
         self.assertRegex(summary["session_id"], r"^[0-9a-f-]{36}$")
@@ -832,7 +833,8 @@ class ClaudeBackend(RunnerBase):
         self.assertIn(f"commit {self.commit} (tree {self.tree})", call["prompt"], "the prompt goes in on stdin")
         self.assertNotIn(call["prompt"], a)
         self.assertNotEqual(Path(call["cwd"]).resolve(), self.repo.resolve())
-        self.assertEqual(sorted(call["inputs"]), ["request.md", "review-format.md", "review-procedure.md"])
+        self.assertEqual(sorted(call["inputs"]), ["request.md", "review-format.md", "review-prefill.json",
+                                                 "review-procedure.md"])
         self.assertFalse(any(writable for _, writable in call["inputs"].values()), "inputs are read-only")
         m = json.loads((self.store / "r1.review.md.run.json").read_text())
         r = m["reviewer"]
@@ -926,6 +928,102 @@ class RunnerToGate(RunnerBase):
         d = self.review_and_gate("claude", "gpt", "claude", claim="gemini")
         self.assertEqual(d["gate"], "refused")
         self.assertIn("the runner recorded author gpt and a claude reviewer of family claude", d["reasons"][0])
+
+
+class Prefill(RunnerBase):
+    """The runner prefills the review/1 fields it can determine and checks the published record at once."""
+
+    FINDING = {"location": "src/a.py:1", "rule": None, "invariant": "x stays small", "scenario": "x = 3 is too big",
+               "evidence": "read src/a.py:1"}
+
+    def rec(self, rnd, target, tree, diff_base, previous=None, findings=(), prior=(), reason=None):
+        return {"schema": "review/1", "id": f"RV-{rnd}", "round": rnd, "previous": previous,
+                "extra_round_reason": reason, "target_commit": target, "target_tree": tree, "diff_base": diff_base,
+                "bindings": {"task_sha256": None, "result_sha256": None, "acceptance_sha256": None,
+                             "contract_sha256": None, "approval_sha256": None, "evidence": []},
+                "author_family": "claude", "reviewer_family": "gpt", "reviewer_model": "as reported",
+                "dimensions": ["implementation"],
+                "scope": {"files_inspected": ["src/a.py"], "commands_run": [], "not_inspected": []},
+                "intent": {"intended_change": "x", "must_preserve": []},
+                "project_rules": {"path": None, "sha256": None, "considered": []}, "risk_surfaces": [],
+                "findings": [{"id": f, "severity": s, **self.FINDING} for f, s in findings], "coverage": [],
+                "prior_findings": [{"round": r, "id": f, "status": s} for r, f, s in prior],
+                "reproduction": None, "verdict": "reject" if findings else "approve"}
+
+    def publish(self, rec, out, *args, commit, tree):
+        text = self.td / f"{out}.txt"
+        text.write_text("```json\n" + json.dumps(rec, indent=2) + "\n```\n")
+        os.environ["FAKE_REVIEW"] = str(text)
+        code, summary, err = self.run_rr(*args, out=out, commit=commit, tree=tree)
+        self.assertEqual(code, 0, err)
+        return summary, self.store / out
+
+    def dispose(self, review_p, rec, entries):
+        dp = Path(str(review_p).replace(".review.md", ".disposition.md"))
+        dp.write_text("```json\n" + json.dumps({"schema": "disposition/1", "review_id": rec["id"],
+                                                 "review_sha256": ca.sha256(review_p.read_bytes()),
+                                                 "findings": entries, "decided_at": "2026-12-23T10:00:00+09:00"})
+                      + "\n```\n")
+        return dp
+
+    def two_rounds(self, second_prior):
+        (self.repo / "src" / "a.py").write_text("x = 3\n")
+        c1, t1 = commit_all(self.repo, "change")
+        r1 = self.rec(1, c1, t1, self.commit, findings=[("F1", "MAJOR"), ("F2", "MINOR")])
+        s1, p1 = self.publish(r1, "r1.review.md", "--review-id", "RV-1", "--diff-base", self.commit, commit=c1, tree=t1)
+        pre1 = json.loads(self.calls()[-1]["inputs"]["review-prefill.json"][0])
+        e = lambda f: {"id": f, "validation": "CONFIRMED", "evidence": "src/a.py:1", "action": "fixed", "note": None}
+        d1 = self.dispose(p1, r1, [e("F1"), e("F2")])
+        (self.repo / "src" / "a.py").write_text("x = 1\n")
+        c2, t2 = commit_all(self.repo, "fix")
+        r2 = self.rec(2, c2, t2, c1, previous={"review_sha256": ca.sha256(p1.read_bytes()),
+                                               "disposition_sha256": ca.sha256(d1.read_bytes())}, prior=second_prior)
+        s2, p2 = self.publish(r2, "r2.review.md", "--round", "2", "--review-id", "RV-2",
+                              "--previous-review", str(p1), ca.sha256(p1.read_bytes()),
+                              "--previous-disposition", str(d1), ca.sha256(d1.read_bytes()), commit=c2, tree=t2)
+        pre2 = json.loads(self.calls()[-1]["inputs"]["review-prefill.json"][0])
+        d2 = self.dispose(p2, r2, [])
+        try:
+            gate = rc.evaluate(self.repo, self.commit, c2, [(str(p1), str(d1), str(p1) + ".run.json"),
+                                                         (str(p2), str(d2), str(p2) + ".run.json")], [], None)
+        except ca.Reject as err:
+            gate = {"gate": "refused", "reasons": [str(err)]}
+        return (s1, pre1), (s2, pre2), gate, (c1, t1, c2, t2)
+
+    def test_prior_findings_hold_only_the_open_serious_findings_and_the_chain_passes(self):
+        (s1, pre1), (s2, pre2), gate, (c1, t1, c2, t2) = self.two_rounds([(1, "F1", "resolved")])
+        self.assertEqual(pre1["copy_verbatim"], {"round": 1, "target_commit": c1, "target_tree": t1,
+                                                 "author_family": "claude", "reviewer_family": "gpt", "id": "RV-1",
+                                                 "extra_round_reason": None, "previous": None, "diff_base": self.commit,
+                                                 "project_rules": {"path": None, "sha256": None}})
+        self.assertEqual(pre1["prior_findings_to_assess"], [])
+        self.assertEqual([(a["round"], a["id"]) for a in pre2["prior_findings_to_assess"]], [(1, "F1")],
+                         "the MINOR finding is never listed")
+        self.assertEqual(pre2["copy_verbatim"]["diff_base"], c1)
+        self.assertEqual((s1["record_check"], s2["record_check"]), ({"ok": True, "record_errors": []},) * 2)
+        self.assertEqual(gate["gate"], "pass", gate.get("reasons"))
+
+    def test_a_record_error_is_reported_at_once_and_apart_from_code_findings(self):
+        (_, _), (s2, _), gate, _ = self.two_rounds([(1, "F1", "resolved"), (1, "F2", "resolved")])
+        self.assertEqual(s2["error"], None, "a record error never stops publication")
+        self.assertFalse(s2["record_check"]["ok"])
+        self.assertIn("prior_findings lists", s2["record_check"]["record_errors"][0])
+        self.assertEqual(gate["gate"], "refused", "the gate stays the authority")
+
+    def test_a_malformed_record_is_a_format_error(self):
+        (self.repo / "src" / "a.py").write_text("x = 3\n")
+        c1, t1 = commit_all(self.repo, "change")
+        bad = self.rec(1, c1, t1, self.commit)
+        del bad["coverage"]
+        s, _ = self.publish(bad, "r1.review.md", commit=c1, tree=t1)
+        self.assertTrue(s["record_check"]["record_errors"][0].startswith("format:"), s["record_check"])
+
+    def test_a_discussion_gets_no_prefill(self):
+        ev = self.td / "pack"
+        ev.mkdir()
+        (ev / "m.json").write_text("{}\n")
+        self.run_rr("--kind", "discussion", "--evidence-dir", str(ev))
+        self.assertNotIn("review-prefill.json", self.calls()[-1]["inputs"])
 
 
 class Docs(unittest.TestCase):

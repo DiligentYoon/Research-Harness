@@ -59,7 +59,7 @@ Run plan: feasibility study and/or full training, training length, expected dura
 <Curves, time series, frame sheets (paths), comparisons; the physical or algorithmic explanation.>
 
 ## 11. Discussion
-<Discussion file(s); points of agreement; disagreements and how each was handled (overruled with reason / adopted / turned into a hypothesis).>
+<Discussion file(s); points of agreement; disagreements and how each was handled (overruled with reason / adopted / turned into a hypothesis). Or: not discussed, with the reason (replicates a discussed setup: the reused discussion; infrastructure failure; feasibility check only).>
 
 ## 12. Decision
 - Verdict: supported | refuted | inconclusive | not-tested — <reason against §7>

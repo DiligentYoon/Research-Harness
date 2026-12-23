@@ -60,10 +60,12 @@ Unless contract §6 says otherwise, I001 runs the **baseline replicates** that t
    - **Explanation:** a physical or algorithmic cause that predicts something you could test.
 
    Write the results and draft analysis sections. Numbers come from records and tools, never typed from memory.
-6. **DISCUSS** (once per iteration that has run results).
-   - Build the evidence pack `discussions/I<n>.pack/` so that the partner can judge from raw evidence, not from your reading (file names as in `DISCUSSION.md`): `00-prereg.md` (sections 1–7 verbatim), `10-metrics.json` (primary and diagnostic values per RUN and seed for candidate, incumbent, baseline), `20-curves*.png` with `21-curves*.csv`, `30-timeseries*` (plots and data), `40-frames*.png`, `50-diff.patch` (`git diff <incumbent> <candidate>`), `60-campaign-digest.md` (earlier hypotheses, verdicts, insights, open disagreements), and `90-lead-analysis.md` (your draft, read last by the partner). Run `redact.py --check` on the pack.
+6. **DISCUSS** (proportional to what the result can change).
+   - Discuss when the runs bear on the hypothesis. Always discuss an iteration that would adopt a candidate or change the campaign's direction.
+   - Do not discuss, and write the reason in section 11, when the evidence replicates a setup already discussed (list that discussion in `discussions` and reuse it), when every run failed for an infrastructure cause (`not-tested`), or when the runs were a feasibility check that decides no verdict.
+   - **The pack is the analysis directory** `analysis/I<n>/`: write the analysis outputs there under the names in `DISCUSSION.md` from the start, so nothing is copied or renamed. Add only what the analysis did not produce: `00-prereg.md` (sections 1–7 of the iteration record, verbatim), `50-diff.patch` (`git diff <incumbent> <candidate>`), `60-campaign-digest.md` (a few lines: earlier verdicts, insights, open disagreements), `90-lead-analysis.md` (your draft, read last). `10-metrics.json` is the metrics table your analysis script writes, for the candidate and the incumbent or baseline on the same seeds. Keep raw series (CSV, NPZ) next to their plots so the partner can check them; keep exploratory output it does not need outside the pack (`analysis/scratch/I<n>/`; `--evidence-dir` takes every file under `analysis/I<n>/`). Images are attached to the prompt, so include the ones the hypothesis needs, not every plot. Run `redact.py --check` on the pack.
    - Write the request from `templates/DISCUSSION-REQUEST.md` (what to discuss, without your answer). Run:
-     `/usr/bin/python3 -I -S -B <harness>/scripts/review_run.py run --kind discussion --repo <repo> --commit <candidate> --tree <tree> --request <req> --out discussions/I<n>.r1.md --author-family claude --codex <abs native codex path> --evidence-dir discussions/I<n>.pack`
+     `/usr/bin/python3 -I -S -B <harness>/scripts/review_run.py run --kind discussion --repo <repo> --commit <candidate> --tree <tree> --request <req> --out discussions/I<n>.r1.md --author-family claude --codex <abs native codex path> --evidence-dir analysis/I<n>`
    - A round 2 is allowed only if you disagree on a point that would change the decision. There is never a round 3. Respect contract §6's campaign cap.
    - You do not need to agree. Record each disagreement. If it is testable, it may become the next hypothesis.
    - Record usage with `usage_record.py` (stage `discussion-round-<k>`).
@@ -90,7 +92,7 @@ Unless contract §6 says otherwise, I001 runs the **baseline replicates** that t
   - `auto_launch.py` refuses for any reason other than `gpu busy` or budget;
   - a state you cannot classify.
 - **At either end:**
-  - run one campaign-level discussion (`--kind discussion`, iteration `campaign`);
+  - run one campaign-level discussion (`--kind discussion`, iteration `campaign`) when the claim spans iterations (an adopted candidate, or two or more discussed candidate iterations); otherwise reuse the last iteration's discussion and say so in the report;
   - run `exp_audit.py --auto-ledger <dir>/budget.jsonl --plan <dir>/ledger.jsonl --packets <dir>/runs --outcomes <dir>/outcomes --runs-root <runs-root>/<project> --eval-split val ...` on the campaign claim;
   - write `REPORT.md` from `templates/REPORT.md`;
   - copy the campaign directory into the target repo `experiments/auto/<C>/` in one records commit on a local branch;

@@ -26,6 +26,7 @@
 - `exp_audit.py` output (verbatim):
 
 ## 6. Campaign-level discussion
+<The campaign-level discussion, or: the iteration discussion it reuses, when the claim does not span iterations.>
 <File, main points, disagreements.>
 
 ## 7. Recommended next steps

@@ -222,9 +222,9 @@ The lead chooses, per hypothesis, the analyses that can confirm or refute it. No
 Plots are used whenever a curve or a time series is part of the evidence: the lead reads them as images, and they go into the discussion's evidence pack.
 
 ### 6.2 Research discussion (not a code review)
-- **When:** after the analysis of every iteration that produced run results. Iterations that failed before running get none.
+- **When (proportional to what the result can change):** after the analysis of an iteration whose runs bear on its hypothesis. No discussion, with the reason recorded in the iteration record, when it would add nothing: the evidence replicates a setup already discussed (the earlier discussion is reused by reference); every run failed for an infrastructure cause (verdict `not-tested`); or the runs were a feasibility check that decides no verdict. An iteration that adopts a candidate or changes the campaign's direction is always discussed.
 - **How:** `review_run.py run --kind discussion` with the backend of the other family (Claude lead → `--codex`). It uses a fresh process on a clean workspace of the candidate commit (D-037), so the partner can read the changed code itself.
-- **Evidence pack** (`--evidence-dir`, files named as in `skills/autonomous-research/DISCUSSION.md`): the pre-registered part of the iteration record (sections 1–7); the metric table for the candidate, incumbent and baseline per seed; learning-curve plots with the scalar series behind them; time-series plots and data of the physical quantities; frame sheets; the diff from the incumbent; the campaign digest; and, as a separate file read last, the lead's draft analysis. The partner must be able to reach its own conclusion from the raw evidence, without depending on the lead's interpretation. Images are attached to the codex prompt.
+- **Evidence pack** (`--evidence-dir analysis/I<n>/`: the iteration's analysis directory is the pack, so analysis outputs are not copied or renamed; contents as in `skills/autonomous-research/DISCUSSION.md`): the pre-registered part of the iteration record (sections 1–7); the metric table for the candidate, incumbent and baseline per seed; learning-curve plots with the scalar series behind them; time-series plots and data of the physical quantities; frame sheets; the diff from the incumbent; the campaign digest; and, as a separate file read last, the lead's draft analysis. The partner must be able to reach its own conclusion from the raw evidence, without depending on the lead's interpretation. Images are attached to the codex prompt.
 - **Output** (`discussion/1`):
   - an independent interpretation;
   - an assessment of whether the hypothesis is supported;
@@ -235,7 +235,7 @@ Plots are used whenever a curve or a time series is part of the evidence: the le
   - points of disagreement with the lead's draft analysis.
 - **Bound:** one round per iteration. At most one follow-up round, and only when the lead disagrees on a point that changes the decision. Contract §6 may set a lower campaign-wide cap.
 - **Authority:** none. The discussion is epistemic input (D-039 Level B/C). Agreement is not required. An unresolved disagreement is recorded and may become the next iteration's hypothesis. **The lead decides**, giving reasons in the iteration record.
-- **Campaign end:** one campaign-level discussion of the whole history, which feeds the report.
+- **Campaign end:** a campaign-level discussion of the whole history when the campaign's claim spans iterations (an adopted candidate, or two or more discussed candidate iterations). Otherwise the last iteration's discussion already covers the claim; the report reuses it and says so.
 
 ## 7. Stop rules and campaign end
 
@@ -261,7 +261,7 @@ Plots are used whenever a curve or a time series is part of the evidence: the le
 - every RUN, failed ones included, in all denominators;
 - the number of candidates tried, so best-of-N is disclosed;
 - budget used, with the `exp_audit.py` output;
-- the campaign-level discussion;
+- the campaign-level discussion, or the iteration discussion it reuses;
 - what a Human-directed confirmatory evaluation on held-out test should run.
 
 Campaign results are exploratory, selected on the validation split.
