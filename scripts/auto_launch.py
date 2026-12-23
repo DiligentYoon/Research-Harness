@@ -481,6 +481,8 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
         p = subprocess.Popen(sandbox_argv(job_dir, rw_extra, devices_extra, env, w, argv), stdin=subprocess.DEVNULL,
                              stdout=log, stderr=log, pass_fds=keep, start_new_session=True)
     os.close(w)
+    bw = os.pidfd_open(p.pid)  # bwrap's exit is observed here without reaping it: until p.wait() reaps it, its
+    # pid (and so its process group id) cannot be reused, so every group signal below reaches only this sandbox
     info = b""
     while not info.rstrip().endswith(b"}"):  # the child's pid, once the sandbox is set up; EOF: setup failed
         ready, _, _ = select.select([r], [], [], max(0.0, term_at - time.monotonic()))
@@ -511,19 +513,18 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
                         pass
                 if pidfd is None or sig == signal.SIGKILL:
                     signal_group(p.pid, sig)  # bwrap and its setup child (bwrap leads its own process group)
-            try:
-                p.wait(timeout=None if at is None else max(0.0, at - time.monotonic()))
+            ready, _, _ = select.select([bw], [], [], None if at is None else max(0.0, at - time.monotonic()))
+            if ready:
                 break
-            except subprocess.TimeoutExpired:
-                continue
+        if pidfd is None:  # no job pidfd (the sandbox never reported, or bwrap ended first): leave no setup child
+            signal_group(p.pid, signal.SIGKILL)  # bwrap is not reaped yet, so the group id is still its own
         code = p.wait()
         if pidfd is not None:  # bwrap may have been killed first: wait for the namespace's first process itself
             select.select([pidfd], [], [])
-        else:  # no job pidfd (the sandbox never reported, or bwrap ended first): leave no setup child behind
-            signal_group(p.pid, signal.SIGKILL)
     finally:
         if pidfd is not None:
             os.close(pidfd)
+        os.close(bw)
     wall = time.monotonic() - t0
     state = "sandbox-failed" if not info else "timeout" if timed_out else "exited"
     return {"state": state, "exit_code": code, "wall_s": wall, "started_at": started, "ended_at": stamp()}

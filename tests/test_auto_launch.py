@@ -555,6 +555,25 @@ class Recovery(AutoBase):
         left = subprocess.run(["/usr/bin/pgrep", "-f", "/bin/sleep 61"], capture_output=True, text=True).stdout.split()
         self.assertEqual(left, [])
 
+    def test_group_signals_precede_the_reap(self):  # AU7 F1: the group id is never a recycled one
+        seen = []
+        real_sig, real_bw = al.signal_group, al.BWRAP
+
+        def record(pgid, sig):
+            try:  # the sandbox's leader must still be our unreaped child when its group is signaled
+                seen.append(os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None)
+            except ChildProcessError:
+                seen.append(False)
+            real_sig(pgid, sig)
+        al.signal_group, al.BWRAP = record, "/bin/false"
+        try:
+            fin = al.run_sandboxed(["/bin/true"], {}, str(self.td), [], [], 2, 3, self.td / "out.log")
+        finally:
+            al.signal_group, al.BWRAP = real_sig, real_bw
+        self.assertEqual((fin["state"], fin["exit_code"]), ("sandbox-failed", 1))
+        self.assertTrue(seen)
+        self.assertTrue(all(seen), seen)
+
     def test_interrupted_charge_survives_a_crash_before_consume(self):  # AU4 F3
         rdir = self.runs_root / "toy" / "R001"
         rdir.mkdir(parents=True)
