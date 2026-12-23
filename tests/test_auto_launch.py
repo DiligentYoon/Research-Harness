@@ -648,9 +648,42 @@ class Recovery(AutoBase):
         (dri / "card0").write_text("")  # not a device at all
         for name in ("renderD128", "card0"):
             with self.assertRaises(al.Refused):
-                al.gpu_devices([str(dri / name)], prefixes=(str(dri) + "/",))
-        self.assertEqual(al.gpu_devices(["/dev/null", str(dri / "absent")], prefixes=("/dev/null",)),
-                         [("/dev/null", "/dev/null")])
+                al.gpu_devices([str(dri / name)], prefixes=(str(dri) + "/",), majors={1})
+        null_major = os.major(os.stat("/dev/null").st_rdev)
+        self.assertEqual(al.gpu_devices(["/dev/null", str(dri / "absent")], prefixes=("/dev/null",),
+                                        majors={null_major}), [("/dev/null", "/dev/null")])
+        with self.assertRaises(al.Refused):  # AF3 (r1:F4): a character device of another driver under the prefix
+            al.gpu_devices(["/dev/null"], prefixes=("/dev/null",), majors={null_major + 1000})
+        self.assertNotIn(null_major, al.gpu_majors(), "the host's GPU majors are DRM and NVIDIA ones only")
+
+    def test_a_device_that_fails_the_last_check_releases(self):  # AF3 F1: never charged as interrupted
+        real = al.subprocess.Popen
+
+        def swap_then_spawn(*a, **k):
+            if "_supervise" in a[0]:
+                sp = Path(a[0][a[0].index("_supervise") + 1]) / "supervisor.json"
+                spec = json.loads(sp.read_text())
+                spec["devices_extra"] = ["/dev/null"]  # what a changed alias would resolve to
+                sp.chmod(0o644)
+                sp.write_text(json.dumps(spec))
+            return real(*a, **k)
+        al.subprocess.Popen = swap_then_spawn
+        try:
+            code, out = self.run_job("ok")
+        finally:
+            al.subprocess.Popen = real
+        self.assertEqual(code, 0, out)
+        self.call("wait")
+        self.assertEqual([e["kind"] for e in self.ledger()], ["reserve", "release"])
+        self.assertFalse((self.runs_root / "toy" / out["run_id"] / "launch.json").exists())
+
+    def test_nothing_starts_once_the_expiry_has_passed(self):  # AF3 (r1:F2): checked right before the sandbox
+        marker = self.td / "started"
+        past = dt.datetime.now().astimezone() - dt.timedelta(seconds=1)
+        fin = al.run_sandboxed(["/usr/bin/touch", str(marker)], {}, str(self.td), [], [], 5, 3, self.td / "o.log",
+                               not_after=past)
+        self.assertEqual((fin["state"], fin["wall_s"], fin["exit_code"]), ("sandbox-failed", 0.0, None))
+        self.assertFalse(marker.exists())
 
     def test_a_grant_adds_only_gpu_devices(self):  # AF1 F4
         for dev in ("/dev/ttyUSB0", "/dev/input/event0", "/dev/video0"):

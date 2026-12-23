@@ -158,7 +158,7 @@ An approval used by a grant is not used in Human-directed Mode. `auto_launch.py`
 - **Consume = measured** wall time from the supervisor's monotonic clock, rounded up to 0.001 h and never capped (if teardown ever took longer, the ledger shows it). An interrupted run is charged from its start to its finalization plus one second (both are stamped to whole seconds), at most its reservation.
 - **Used** = the measured time of every finished run plus the reservation of every open run; a released run uses nothing. The reservation only holds budget for the run in flight.
 - A run is refused when `runs used + 1 > budget.runs` or when less than `kill_grace_s + 1 s` of GPU budget is left. This refusal is the normal end of a campaign (§7).
-- The campaign's grant and approval are checked at launch and again by the supervisor right before the job starts; no job starts within 60 s of their expiry, so writing the launch record cannot cross it. A run that is still going when they expire continues to its limit L (teardown past L is charged as measured, as above).
+- The campaign's grant and approval are checked at launch and again by the supervisor right before the job starts; no job starts within 60 s of their expiry, and the expiry is checked once more right before the sandbox is created (if it has passed, nothing starts: `sandbox-failed` with no wall time). A run that is still going when they expire continues to its limit L (teardown past L is charged as measured, as above).
 
 ### 5.2 `auto_launch.py run` (one call per GPU job)
 Arguments: grant, approval, campaign directory, repo, candidate commit, iteration id, arm, kind, seed, split, optional `--max-s`, slot values (`run_id`, `seed` and `split` slots are filled by the tool).
@@ -183,7 +183,7 @@ The supervisor builds a fixed `bwrap` command. The lead does not supply sandbox 
 - Writable: `<RUN>/job` (`RESEARCH_RUN_DIR`) and the grant's `rw_extra` (for example a framework cache). Read-only: `<RUN>/src`.
 - `--clearenv`, then `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR=/tmp`, `XDG_CACHE_HOME=<RUN>/job/.cache`, the approved env and the `RESEARCH_*` variables, as `research_launch.py` sets them.
 - Result: the job cannot open a socket to any non-loopback address (no robot network, no middleware traffic leaving the host), cannot reach host services through pathname sockets under `/run`, `/tmp` or `/var/tmp`, sees no serial, USB, CAN or input devices, and writes only its job directory.
-- The grant's `devices_extra` (a render node for off-screen video, or another NVIDIA node) is the only way to add a device, and it accepts only paths under `/dev/dri/` and `/dev/nvidia` that resolve, through any links, to a character device under those prefixes; the resolved node is what is bound: no other hardware reaches a job. The network namespace cannot be removed.
+- The grant's `devices_extra` (a render node for off-screen video, or another NVIDIA node) is the only way to add a device, and it accepts only paths under `/dev/dri/` and `/dev/nvidia` that resolve, through any links, to a character device under those prefixes whose major number the kernel registers for a DRM or NVIDIA driver (`/proc/devices`); the supervisor checks this again before the launch record (a device failing it releases the reservation), and the resolved node is what is bound: no other hardware reaches a job. The network namespace cannot be removed.
 
 Whether a project's simulator runs under this profile is a project fact. Probe it once per project (F-AUTO-ISO-1). Network access for a job is out of scope.
 

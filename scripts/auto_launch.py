@@ -446,7 +446,7 @@ def sandbox_argv(job_dir: str, rw_extra, devices_extra, env: dict, info_fd: int,
     for d in sorted(str(p) for p in Path("/dev").glob("nvidia*")):
         if os.path.exists(d):
             a += ["--dev-bind", d, d]
-    for d, real in gpu_devices(devices_extra):  # the resolved node, never what a link points elsewhere
+    for d, real in devices_extra:  # (path, resolved node) pairs from gpu_devices(): the node is what is bound
         a += ["--dev-bind", real, d]
     for p in [job_dir, *rw_extra]:
         a += ["--bind", p, p]
@@ -456,20 +456,37 @@ def sandbox_argv(job_dir: str, rw_extra, devices_extra, env: dict, info_fd: int,
     return a + ["--chdir", job_dir, "--info-fd", str(info_fd), "--", *argv]
 
 
-def gpu_devices(paths, prefixes=GPU_DEVICES) -> list:
+def gpu_majors() -> set:
+    """Character-device major numbers the kernel registers for DRM and NVIDIA drivers (/proc/devices)."""
+    majors, section = set(), None
+    with open("/proc/devices") as f:
+        for line in f:
+            if line.strip().endswith("devices:"):
+                section = line.split()[0]
+                continue
+            parts = line.split()
+            if section == "Character" and len(parts) == 2 and (parts[1] == "drm" or parts[1].startswith("nvidia")):
+                majors.add(int(parts[0]))
+    return majors
+
+
+def gpu_devices(paths, prefixes=GPU_DEVICES, majors=None) -> list:
     """(path, resolved node) for each existing grant device: it must resolve, through any links, to a character
-    device under a GPU prefix. Missing paths are skipped (the job sees no such device)."""
+    device under a GPU prefix whose major number belongs to a DRM or NVIDIA driver. Missing paths are skipped
+    (the job sees no such device)."""
+    majors = gpu_majors() if majors is None else majors
     out = []
     for d in paths:
         if not os.path.lexists(d):
             continue
         real = os.path.realpath(d)
         try:
-            is_chr = stat.S_ISCHR(os.stat(real).st_mode)
+            st = os.stat(real)
+            gpu = stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) in majors
         except OSError:
-            is_chr = False
-        if not real.startswith(prefixes) or not is_chr:
-            raise Refused(f"device {d} resolves to {real}, not a GPU or render character device")
+            gpu = False
+        if not real.startswith(prefixes) or not gpu:
+            raise Refused(f"device {d} resolves to {real}, not a DRM or NVIDIA character device")
         out.append((d, real))
     return out
 
@@ -493,22 +510,31 @@ def signal_group(pgid: int, sig) -> None:
         pass
 
 
-def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, log_path, lock_fd=None) -> dict:
+def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, log_path, lock_fd=None,
+                  not_after=None) -> dict:
     """Run argv in the sandbox under the wall-time limit, on absolute deadlines from the start: SIGTERM to the
     job at wall_s, SIGKILL at wall_s + grace_s - KILL_MARGIN_S (sandbox setup counts). Signals go through a
     pidfd of the job, opened and then checked to be in the pid namespace bwrap reported, so they never
     reach a recycled pid. The job is the namespace's first process; the kernel ends every other process of
     the namespace before the first one exits, so waiting for it on the pidfd means the whole sandbox has
     ended before the time is measured. The GPU lock (lock_fd) is also inherited by the job. Returns the finish fields (state exited | timeout |
-    sandbox-failed, exit code, measured wall time, unrounded)."""
+    sandbox-failed, exit code, measured wall time, unrounded). devices_extra holds gpu_devices() pairs. If
+    not_after (the grant's expiry) has passed at the last moment before the sandbox is created, nothing starts:
+    sandbox-failed with no wall time."""
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # an inherited SIG_IGN would let the kernel reap bwrap early
     r, w = os.pipe()
     started = stamp()
     t0 = time.monotonic()
     term_at, kill_at = t0 + wall_s, t0 + max(wall_s, wall_s + grace_s - KILL_MARGIN_S)
     keep = (w,) if lock_fd is None else (w, lock_fd)
+    argv_sb = sandbox_argv(job_dir, rw_extra, devices_extra, env, w, argv)
+    if not_after is not None and _dt.datetime.now().astimezone() >= not_after:
+        os.close(r)
+        os.close(w)
+        return {"state": "sandbox-failed", "exit_code": None, "wall_s": 0.0, "started_at": started,
+                "ended_at": stamp()}
     with open(log_path, "ab") as log:
-        p = subprocess.Popen(sandbox_argv(job_dir, rw_extra, devices_extra, env, w, argv), stdin=subprocess.DEVNULL,
+        p = subprocess.Popen(argv_sb, stdin=subprocess.DEVNULL,
                              stdout=log, stderr=log, pass_fds=keep, start_new_session=True)
     os.close(w)
     bw = os.pidfd_open(p.pid)  # bwrap's exit is observed here without reaping it: until p.wait() reaps it, its
@@ -805,9 +831,14 @@ def launch(ns, cfg: Config, lock: int) -> dict:
 def supervise(rdir: Path, lock_fd: int) -> int:
     """The detached supervisor: holds the GPU lock (lock_fd) until its job has exited."""
     spec = json.loads((rdir / "supervisor.json").read_text())
-    expired = (_dt.datetime.fromisoformat(spec["expires"]) - _dt.datetime.now().astimezone()).total_seconds() \
-        <= EXPIRY_MARGIN_S  # the margin covers writing launch.json before the job starts
-    if expired or (Path(spec["ledger"]).parent / "STOP").exists():  # the last moment before the job starts
+    expires = _dt.datetime.fromisoformat(spec["expires"])
+    expired = (expires - _dt.datetime.now().astimezone()).total_seconds() <= EXPIRY_MARGIN_S
+    try:
+        devices = gpu_devices(spec["devices_extra"])  # checked again before anything says the job started
+    except Refused as e:
+        print(f"not started: {e}", file=sys.stderr)
+        devices = None
+    if expired or devices is None or (Path(spec["ledger"]).parent / "STOP").exists():  # last moment before start
         with Appender(Path(spec["ledger"])) as led:
             per = cc.parse_ledger(led.text())
             if len(per.get(spec["run_id"], [])) == 1:
@@ -822,8 +853,9 @@ def supervise(rdir: Path, lock_fd: int) -> int:
         "snapshot_tree": spec["snapshot_tree"], "dependencies": spec["dependencies"], "argv": spec["argv"],
         "env_names": sorted(spec["env"]), "pid": os.getpid(), "host": socket.gethostname(), "started_at": stamp()}),
         mode=0o644)
-    fin = run_sandboxed(spec["argv"], spec["env"], spec["job_dir"], spec["rw_extra"], spec["devices_extra"],
-                        spec["term_after_s"], spec["kill_grace_s"], rdir / "output.log", lock_fd=lock_fd)
+    fin = run_sandboxed(spec["argv"], spec["env"], spec["job_dir"], spec["rw_extra"], devices,
+                        spec["term_after_s"], spec["kill_grace_s"], rdir / "output.log", lock_fd=lock_fd,
+                        not_after=expires)
     write_new(rdir / "finish.json", jbytes({"schema": "finish/1", "run_id": spec["run_id"],
                                             "run_sha256": spec["run_sha256"], **fin}))
     with Appender(Path(spec["ledger"])) as led:
@@ -878,7 +910,7 @@ def cmd_exec(ns, cfg: Config) -> dict:
         if others and not ns.gpu_shared:
             raise Busy(f"gpu busy: other compute processes use the GPU ({len(others)})")
         env = job_env({"command": {"env": dict(kv.split("=", 1) for kv in ns.env or [])}}, "exec", str(rw), "", [])
-        fin = run_sandboxed(argv, env, str(rw), [], ns.device or [], ns.wall_s, EXEC_GRACE_S, rw / "output.log",
+        fin = run_sandboxed(argv, env, str(rw), [], gpu_devices(ns.device or []), ns.wall_s, EXEC_GRACE_S, rw / "output.log",
                             lock_fd=lock)
     finally:
         os.close(lock)
