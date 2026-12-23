@@ -91,6 +91,7 @@ JOB_MARKER = "/run/research-harness-job"  # exists only inside a job sandbox's m
 EXEC_GRACE_S = 10
 KILL_MARGIN_S = 1.0  # SIGKILL goes out this long before the end of the reservation: time for the sandbox to end
 POLL_S = 30
+EXPIRY_MARGIN_S = 60  # no job starts this close to the grant's expiry, so a start never crosses it
 GPU_DEVICES = ("/dev/dri/", "/dev/nvidia")  # the only device nodes a grant may add (DC-A3: hardware stays out)
 MASKED = ("/run", "/tmp", "/var/tmp")  # fresh, empty tmpfs in the sandbox: hides host pathname sockets
 
@@ -244,8 +245,8 @@ def load(ns, cfg: Config, for_launch: bool) -> dict:
     expires = min(cc.parse_time(approval["expires"], "approval expires"),
                   cc.parse_time(grant["expires"], "grant expires"))
     if for_launch:
-        if expires <= cfg.now():
-            raise End("the grant or its approval has expired")
+        if (expires - cfg.now()).total_seconds() <= EXPIRY_MARGIN_S:
+            raise End(f"the grant or its approval has expired (or expires within {EXPIRY_MARGIN_S} s)")
         if (camp / "STOP").exists():
             raise End("the researcher's STOP file is present")
     return {"approval": approval, "grant": grant, "a_sha": a_sha, "g_sha": g_sha, "camp": camp,
@@ -442,16 +443,35 @@ def sandbox_argv(job_dir: str, rw_extra, devices_extra, env: dict, info_fd: int,
     for m in MASKED:
         a += ["--tmpfs", m]
     a += ["--dir", JOB_MARKER]  # every process of the job shares this mount namespace, whatever its env or fds
-    devices = sorted(str(p) for p in Path("/dev").glob("nvidia*")) + list(devices_extra)
-    for d in devices:
+    for d in sorted(str(p) for p in Path("/dev").glob("nvidia*")):
         if os.path.exists(d):
             a += ["--dev-bind", d, d]
+    for d, real in gpu_devices(devices_extra):  # the resolved node, never what a link points elsewhere
+        a += ["--dev-bind", real, d]
     for p in [job_dir, *rw_extra]:
         a += ["--bind", p, p]
     a += ["--clearenv"]
     for k, v in sorted(env.items()):
         a += ["--setenv", k, v]
     return a + ["--chdir", job_dir, "--info-fd", str(info_fd), "--", *argv]
+
+
+def gpu_devices(paths, prefixes=GPU_DEVICES) -> list:
+    """(path, resolved node) for each existing grant device: it must resolve, through any links, to a character
+    device under a GPU prefix. Missing paths are skipped (the job sees no such device)."""
+    out = []
+    for d in paths:
+        if not os.path.lexists(d):
+            continue
+        real = os.path.realpath(d)
+        try:
+            is_chr = stat.S_ISCHR(os.stat(real).st_mode)
+        except OSError:
+            is_chr = False
+        if not real.startswith(prefixes) or not is_chr:
+            raise Refused(f"device {d} resolves to {real}, not a GPU or render character device")
+        out.append((d, real))
+    return out
 
 
 def under_masked(path: str) -> bool:
@@ -724,6 +744,7 @@ def launch(ns, cfg: Config, lock: int) -> dict:
     grace = grant["kill_grace_s"]
     repo = Path(os.path.abspath(ns.repo))
     tree, files, deps = check_candidate(ctx, repo, ns.commit, deps=True)
+    gpu_devices(grant["sandbox"]["devices_extra"])
     with Appender(camp / "budget.jsonl") as led:
         per = cc.parse_ledger(led.text())
         u_runs, u_mh = used(per, ctx["a_sha"])
@@ -784,7 +805,8 @@ def launch(ns, cfg: Config, lock: int) -> dict:
 def supervise(rdir: Path, lock_fd: int) -> int:
     """The detached supervisor: holds the GPU lock (lock_fd) until its job has exited."""
     spec = json.loads((rdir / "supervisor.json").read_text())
-    expired = _dt.datetime.fromisoformat(spec["expires"]) <= _dt.datetime.now().astimezone()
+    expired = (_dt.datetime.fromisoformat(spec["expires"]) - _dt.datetime.now().astimezone()).total_seconds() \
+        <= EXPIRY_MARGIN_S  # the margin covers writing launch.json before the job starts
     if expired or (Path(spec["ledger"]).parent / "STOP").exists():  # the last moment before the job starts
         with Appender(Path(spec["ledger"])) as led:
             per = cc.parse_ledger(led.text())

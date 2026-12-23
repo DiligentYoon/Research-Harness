@@ -618,7 +618,8 @@ class Recovery(AutoBase):
             if "_supervise" in a[0]:
                 sp = Path(a[0][a[0].index("_supervise") + 1]) / "supervisor.json"
                 spec = json.loads(sp.read_text())
-                spec["expires"] = (NOW - dt.timedelta(seconds=1)).isoformat()
+                # still valid now, but inside the margin: writing launch.json could cross it (AF2)
+                spec["expires"] = (dt.datetime.now().astimezone() + dt.timedelta(seconds=30)).isoformat()
                 sp.chmod(0o644)
                 sp.write_text(json.dumps(spec))
             return real(*a, **k)
@@ -631,6 +632,25 @@ class Recovery(AutoBase):
         self.call("wait")
         self.assertEqual([e["kind"] for e in self.ledger()], ["reserve", "release"])
         self.assertFalse((self.runs_root / "toy" / out["run_id"] / "launch.json").exists())
+
+    def test_no_launch_inside_the_expiry_margin(self):  # AF2: a start never crosses the expiry
+        self.grant["expires"] = (dt.datetime.now().astimezone() + dt.timedelta(seconds=30)).isoformat(timespec="seconds")
+        self.write_grant()
+        code, out = self.run_job("ok")
+        self.assertEqual(code, 4, out)
+        self.assertIn("expires within", out["end"])
+        self.assertEqual(self.ledger(), [])
+
+    def test_a_device_link_must_resolve_to_a_gpu_character_device(self):  # AF2 (r1:F4)
+        dri = self.td / "dri"
+        dri.mkdir()
+        (dri / "renderD128").symlink_to("/dev/null")  # a GPU-looking name for another device
+        (dri / "card0").write_text("")  # not a device at all
+        for name in ("renderD128", "card0"):
+            with self.assertRaises(al.Refused):
+                al.gpu_devices([str(dri / name)], prefixes=(str(dri) + "/",))
+        self.assertEqual(al.gpu_devices(["/dev/null", str(dri / "absent")], prefixes=("/dev/null",)),
+                         [("/dev/null", "/dev/null")])
 
     def test_a_grant_adds_only_gpu_devices(self):  # AF1 F4
         for dev in ("/dev/ttyUSB0", "/dev/input/event0", "/dev/video0"):
