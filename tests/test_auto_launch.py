@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -655,6 +656,22 @@ class Recovery(AutoBase):
         with self.assertRaises(al.Refused):  # AF3 (r1:F4): a character device of another driver under the prefix
             al.gpu_devices(["/dev/null"], prefixes=("/dev/null",), majors={null_major + 1000})
         self.assertNotIn(null_major, al.gpu_majors(), "the host's GPU majors are DRM and NVIDIA ones only")
+
+    def test_the_expiry_check_is_the_last_step_before_the_spawn(self):  # AF4 F1: the log opens before it
+        import builtins
+        marker, log = self.td / "started", self.td / "slow.log"
+        real_open = builtins.open
+
+        def slow_open(f, *a, **k):
+            if str(f) == str(log):
+                time.sleep(0.6)  # the clock passes the expiry while the log opens
+            return real_open(f, *a, **k)
+        not_after = dt.datetime.now().astimezone() + dt.timedelta(seconds=0.3)
+        with mock.patch("builtins.open", slow_open):
+            fin = al.run_sandboxed(["/usr/bin/touch", str(marker)], {}, str(self.td), [], [], 5, 3, log,
+                                   not_after=not_after)
+        self.assertEqual(fin["state"], "sandbox-failed")
+        self.assertFalse(marker.exists())
 
     def test_a_device_that_fails_the_last_check_releases(self):  # AF3 F1: never charged as interrupted
         real = al.subprocess.Popen

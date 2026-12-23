@@ -528,12 +528,14 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
     term_at, kill_at = t0 + wall_s, t0 + max(wall_s, wall_s + grace_s - KILL_MARGIN_S)
     keep = (w,) if lock_fd is None else (w, lock_fd)
     argv_sb = sandbox_argv(job_dir, rw_extra, devices_extra, env, w, argv)
-    if not_after is not None and _dt.datetime.now().astimezone() >= not_after:
-        os.close(r)
-        os.close(w)
-        return {"state": "sandbox-failed", "exit_code": None, "wall_s": 0.0, "started_at": started,
-                "ended_at": stamp()}
     with open(log_path, "ab") as log:
+        # everything is prepared: the expiry check is the last step before the spawn itself (the fork and exec
+        # of bwrap, the gap any check before an exec leaves)
+        if not_after is not None and _dt.datetime.now().astimezone() >= not_after:
+            os.close(r)
+            os.close(w)
+            return {"state": "sandbox-failed", "exit_code": None, "wall_s": 0.0, "started_at": started,
+                    "ended_at": stamp()}
         p = subprocess.Popen(argv_sb, stdin=subprocess.DEVNULL,
                              stdout=log, stderr=log, pass_fds=keep, start_new_session=True)
     os.close(w)
