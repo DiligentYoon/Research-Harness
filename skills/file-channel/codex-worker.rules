@@ -1,0 +1,7 @@
+# Codex worker rules (D-041). Copy to <worker checkout>/.codex/rules/worker.rules, untracked.
+# Loaded only when that checkout is a trusted project in ~/.codex/config.toml and Codex starts there.
+# The workspace-write sandbox keeps .git and .codex read-only, so git add / commit need these rules,
+# and the worker cannot edit them. "allow" runs the command outside the sandbox: only these two
+# prefixes. git push, sudo and everything else keep Codex's defaults.
+prefix_rule(pattern=["git", "add"], decision="allow")
+prefix_rule(pattern=["git", "commit"], decision="allow")
