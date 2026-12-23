@@ -566,10 +566,12 @@ class Recovery(AutoBase):
                 seen.append(False)
             real_sig(pgid, sig)
         al.signal_group, al.BWRAP = record, "/bin/false"
+        old_chld = signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # AU8 F1: an inherited "ignore SIGCHLD"
         try:
             fin = al.run_sandboxed(["/bin/true"], {}, str(self.td), [], [], 2, 3, self.td / "out.log")
         finally:
             al.signal_group, al.BWRAP = real_sig, real_bw
+            signal.signal(signal.SIGCHLD, old_chld)
         self.assertEqual((fin["state"], fin["exit_code"]), ("sandbox-failed", 1))
         self.assertTrue(seen)
         self.assertTrue(all(seen), seen)

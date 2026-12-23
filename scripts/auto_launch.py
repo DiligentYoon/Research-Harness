@@ -472,6 +472,7 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
     the namespace before the first one exits, so waiting for it on the pidfd means the whole sandbox has
     ended before the time is measured. The GPU lock (lock_fd) is also inherited by the job. Returns the finish fields (state exited | timeout |
     sandbox-failed, exit code, measured wall time, unrounded)."""
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # an inherited SIG_IGN would let the kernel reap bwrap early
     r, w = os.pipe()
     started = stamp()
     t0 = time.monotonic()
