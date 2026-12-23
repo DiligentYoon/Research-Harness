@@ -18,7 +18,7 @@ You are a researcher, not a job runner. Each iteration must leave the campaign k
 Below, `AL` stands for `/usr/bin/python3 -I -S -B <harness>/scripts/auto_launch.py` and `CAMP` for `--grant <grant> --approval <approval> --campaign-dir <dir>`.
 
 ## First iteration
-Unless contract §6 says otherwise, I001 runs the **baseline replicates** that the noise rule needs (contract seed count). Later effects are judged against this seed spread, never against a single run.
+Unless contract §6 says otherwise, I001 runs the **baseline replicates** that the noise rule needs (contract seed count). Later effects are judged against this seed spread, never against a single baseline run. A candidate may run on fewer seeds than the baseline, down to one when the contract or a researcher amendment sets a single-seed design; then the baseline is also trained on that seed, so the candidate and the incumbent stay paired, and the noise band is the only guard (say so in the report).
 
 ## One iteration (no approval needed inside the grant)
 1. **DESIGN.** Copy `templates/ITERATION.md` to `iterations/I<n>.md` and set `status: designed`. Fill these sections *before any run*:
@@ -87,13 +87,13 @@ Unless contract §6 says otherwise, I001 runs the **baseline replicates** that t
   - the stagnation rule, if the contract set one;
   - `<campaign dir>/STOP` exists (finish the current run, start no new one).
 - **Boundary stop:**
-  - continuing would need a change to a primary metric, the evaluator, a frozen file, seeds, the split, the budget or a safety limit;
+  - continuing would need a change to a primary metric, the evaluator, a frozen file, seeds, the split, the budget or a safety limit, unless it is a researcher amendment inside the approval (below);
   - continuing would need the test split or hardware;
   - `auto_launch.py` refuses for any reason other than `gpu busy` or budget;
   - a state you cannot classify.
 - **At either end:**
   - run one campaign-level discussion (`--kind discussion`, iteration `campaign`) when the claim spans iterations (an adopted candidate, or two or more discussed candidate iterations); otherwise reuse the last iteration's discussion and say so in the report;
-  - run `exp_audit.py --auto-ledger <dir>/budget.jsonl --plan <dir>/ledger.jsonl --packets <dir>/runs --outcomes <dir>/outcomes --runs-root <runs-root>/<project> --eval-split val ...` on the campaign claim;
+  - run `exp_audit.py --auto-ledger <dir>/budget.jsonl --plan <dir>/ledger.jsonl --packets <dir>/runs --outcomes <dir>/outcomes --runs-root <runs-root>/<project> --eval-split val ...` on the campaign claim (`--seeds` applies to every arm in `--arms`: when arms ran on different seed sets, such as a 3-seed baseline and single-seed candidates, audit them in one call per seed set);
   - write `REPORT.md` from `templates/REPORT.md`;
   - copy the campaign directory into the target repo `experiments/auto/<C>/` in one records commit on a local branch;
   - end with `NEEDS-INPUT — campaign <C> ended (<reason>); report at ...`.
@@ -107,8 +107,11 @@ Unless contract §6 says otherwise, I001 runs the **baseline replicates** that t
    - `analyzing` → ANALYZE or DISCUSS, depending on whether a discussion file exists.
 3. Check the branch heads against the records. A RUN that was interrupted counts as a failed run. If you rerun it, use a new RUN with the reason recorded.
 
+## Researcher amendments
+The researcher may change the design during a campaign (for example the number of seeds per run) without a new approval, if the change stays inside the installed approval and grant: seeds from the approval's seed list, the approved split, budget, frozen files and evaluator. Before the next run, record it in `<campaign dir>/AMENDMENTS.md`: the date, the instruction verbatim, the contract rules it replaces, and its limitations. Follow it from then on, and list it in `REPORT.md`. A change outside the approval (a frozen file, the evaluator, a metric, the split, the budget) still needs a new approval.
+
 ## Never
 - Touch the held-out test split, hardware, the robot network, `sudo`, the protected store, or the researcher's GPU processes (never signal a process the harness did not start).
-- Change a primary metric, the evaluator, frozen files, seeds, the split or the budget. That is a boundary stop.
+- Change a primary metric, the evaluator, frozen files, seeds, the split or the budget on your own. That is a boundary stop (a researcher amendment inside the approval is not).
 - Run a GPU job outside `auto_launch.py`, or two GPU jobs at once.
 - Delete or hide a run, a candidate, or a failed iteration. Never report a subset of seeds, or a best-of-N without saying N.
