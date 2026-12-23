@@ -40,6 +40,7 @@ Unless contract §6 says otherwise, I001 runs the **baseline replicates** that t
    - **Who implements.** Make small changes (weights, configuration, a few lines) yourself. Delegate a Standard-size change (a new reward term or component, an analysis tool, a clear feature) to Codex through the `file-channel`. Give it a task on the iteration branch in its own checkout, and include the hypothesis, the editable prefixes and acceptance criteria fixed before coding. Accept it with `channel_accept.py accept`. Delegate only when Codex can commit in that checkout without a prompt; otherwise the researcher would have to act during the campaign, so implement it yourself. One code writer per checkout. A candidate inside the editable surface needs no code review gate (D-040 P8): the boundary check, the tests and the research discussion cover it.
    - Diagnostic logging is allowed there. If a diagnostic would need a frozen file, compute it after the run from logs or rollouts instead.
    - Run the project's CPU tests (project `AGENTS.md`), commit, then run `auto_launch.py check --commit <sha> ...`.
+   - **Kinds of change.** `auto_launch.py check` sees paths only. When contract §6 or an amendment restricts the kind of change further, run the campaign's scope check on the candidate before every `AL run`. Examples: coefficients of existing terms only, parameters held fixed, probe-only factors. The check is a short script in the campaign directory that compares the candidate with its base.
    - If a check fails, fix it (it does not consume budget). If the iteration cannot be built, set `status: abandoned` and record why.
    - Set `status: built`.
 3. **RUN.** For each planned run (seeds from the contract count, smoke first if the change is risky):
@@ -115,6 +116,15 @@ Unless contract §6 says otherwise, I001 runs the **baseline replicates** that t
 
 ## Researcher amendments
 The researcher may change the design during a campaign (for example the number of seeds per run) without a new approval, if the change stays inside the installed approval and grant: seeds from the approval's seed list, the approved split, budget, frozen files and evaluator. Before the next run, record it in `<campaign dir>/AMENDMENTS.md`: the date, the instruction verbatim, the contract rules it replaces, and its limitations. Follow it from then on, and list it in `REPORT.md`. A change outside the approval (a frozen file, the evaluator, a metric, the split, the budget) still needs a new approval.
+- **Narrowing the kind of change** (for example "only coefficients of the existing terms, no new terms") is an amendment.
+  - Write the allowed changes as a rule a script can check, and add the scope check (BUILD).
+  - An iteration already built or running outside the new scope is abandoned. Stop its run if it is still live, and record why. A stopped run is not an infrastructure failure.
+  - Earlier iterations stay valid if they fit the new scope.
+- **Probe-only factors.** The researcher may allow a factor to be varied to measure its effect while fixing its final value. A candidate with that factor away from its final value is never adopted: its result is evidence only, and the next adoptable candidate returns the factor to its final value.
+- **Identity refactors.** A refactor the researcher allows, such as splitting a shared parameter into per-group ones with the shared value as the default, does not change the measured behaviour.
+  - Commit it on its own and confirm it with the project's baseline-equality tests.
+  - Use it as the base for later candidates and for the scope check.
+  - The incumbent keeps its measured commit.
 
 ## Never
 - Touch the held-out test split, hardware, the robot network, `sudo`, the protected store, or the researcher's GPU processes (never signal a process the harness did not start).

@@ -39,7 +39,7 @@
 - Diagnostic metrics: free for the lead (not frozen); may be added per iteration.
 - Seeds per candidate:  ; noise rule (e.g. baseline replicates in the first iteration, band = <k> × seed SD):
 - Adoption rule (when a candidate becomes the incumbent):
-- Kinds of change allowed inside the editable prefixes (or "any"):
+- Kinds of change allowed inside the editable prefixes (or "any"). When the question needs a narrower space, state it precisely: what may change (e.g. coefficients of existing terms only), what stays fixed inside it (e.g. term-internal parameters), probe-only factors (may be varied to measure their effect, with the value the final configuration must have), and how a candidate is checked against it before each launch:
 - Held-out test: not used by the campaign (Human-directed only). The approval's argv template reaches it only through slot values the grant excludes:
 - Stop rules: max_iterations:  ; consecutive infrastructure failures k:  ; stagnation rule (optional):  ; deadline:
 - Discussion limits: one round per iteration with run results, at most one follow-up round; campaign-wide cap (optional):
