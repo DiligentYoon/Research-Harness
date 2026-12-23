@@ -192,7 +192,7 @@ class RunnerBase(unittest.TestCase):
         self.req.write_text("# Review request\n\nTarget: commit " + "0" * 40 + "\nIntended change: x = 1.\n")
         self.work = self.td / "tmp"  # where review_run makes its temporary directories
         self.work.mkdir()
-        self.env = mock.patch.dict(os.environ, {"HERDR_ENV": "0", "FAKE_LOG": str(self.log), "FAKE_MODE": "ok",
+        self.env = mock.patch.dict(os.environ, {"FAKE_LOG": str(self.log), "FAKE_MODE": "ok",
                                                 "CODEX_HOME": str(self.codex_home), "FAKE_REVIEW": "",
                                                 "CLAUDE_CONFIG_DIR": str(self.claude_home)})
         self.env.start()

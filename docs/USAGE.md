@@ -14,13 +14,6 @@ Prerequisites, once per machine: `docs/SETUP.md` (AppArmor bwrap profile, status
    Codex reads `AGENTS.md` and runs inside its workspace-write sandbox.
 4. Check with `herdr agent list`: both agents are present and `idle`.
 
-When the lead starts a background Codex review or discussion from Herdr, each run opens
-an unfocused observer pane. Its heading includes the round, output filename and, for discussions,
-the evidence directory name. The pane follows public Codex messages and tool events and shows the
-published result when the run ends. It can be closed at any time. The lead can keep working or
-open the result at `--out` later. Outside Herdr, or if the socket is unavailable, the same command
-runs in the background as usual.
-
 ## 2. Connect a target repository (once per repository, with the human's approval)
 The target repository owns its context. The harness only reads it.
 1. Copy what you need from `templates/project-overlay/` without overwriting anything:
