@@ -365,8 +365,8 @@ The installed digests of the three protected tools are recorded in SETUP.md and 
     - an installer dry run on a real approval draft into a temporary store;
     - T045, a delegated task the worker committed itself without a prompt, accepted through `channel_accept.py` (`final: true`). It also added the missing installer test for the grant's `approval_sha256` re-check.
   - **Not run yet:**
-    - the full `test_auto_launch`: deferred while campaign C001 holds the GPU lock; never bypassed. Every other module passed on 2026-12-24 at 70cc709 (11 modules, 353 tests: channel_accept 37, contract_check 76, experiment_tools 33, harness_generic 5, install_campaign 15, parallel_checks 17, review_check 70, review_git 5, review_run 64, sealed_entry 18, usage_record 13);
+    - the full `test_auto_launch`: passed on 2026-12-24 at ece5ada (47 tests), run at a C001 iteration boundary with the GPU idle and no campaign job live, without bypassing the lock. Every other module passed on 2026-12-24 at 70cc709 (11 modules, 353 tests: channel_accept 37, contract_check 76, experiment_tools 33, harness_generic 5, install_campaign 15, parallel_checks 17, review_check 70, review_git 5, review_run 64, sealed_entry 18, usage_record 13);
     - a real privileged install with `install_campaign.py` (sudo into `/var/lib/research-approvals`): first real use at the next campaign sign-off.
-  - Pushed on 2026-12-24 at the researcher's request, before the two open items; `test_auto_launch` runs after C001 releases the GPU lock, and a failure there is fixed in a new commit.
+  - Pushed on 2026-12-24 at the researcher's request; the full harness suite has passed (400 tests). Open: a real privileged install with `install_campaign.py`, at the next campaign sign-off.
   - The running campaign C001 keeps its contract, approval, grant, budget, incumbent and records. Harness changes reach it only at an iteration boundary, after a compatibility check.
 
