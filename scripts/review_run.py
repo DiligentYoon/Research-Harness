@@ -369,6 +369,12 @@ def record_check(data: bytes, pre: dict) -> list:
     got = sorted((q["round"], q["id"]) for q in rec["prior_findings"])
     if got != want:
         problems.append(f"prior_findings lists {got}, the open BLOCKING/MAJOR findings are {want}")
+    serious = any(f["severity"] in rc.SERIOUS for f in rec["findings"]) or \
+        any(q["status"] == "unresolved" for q in rec["prior_findings"])
+    if rec["verdict"] == "reject" and not serious:
+        problems.append("verdict reject without a BLOCKING or MAJOR finding (new or unresolved): MINOR alone is approve")
+    if rec["round"] >= 3 and rec["extra_round_reason"] is None:
+        problems.append("a round after the second needs extra_round_reason")
     return problems
 
 
@@ -617,7 +623,8 @@ def manifest(ns, backend, exe, files, obs, ws: Path, review: bytes, code, starte
                   "review_procedure_sha256": sha["review-procedure.md"],
                   "previous_review_sha256": sha.get("previous-review.md"),
                   "previous_disposition_sha256": sha.get("previous-disposition.md"),
-                  "evidence": [{"name": n, "sha256": s} for n, s in sha.items() if n.startswith("evidence-")]}
+                  "evidence": [{"name": n, "sha256": s} for n, s in sha.items()
+                               if n.startswith("evidence-") or n == "review-prefill.json"]}
     head = {"schema": "review-run/1", **({"kind": "discussion"} if ns.kind == "discussion" else {})}
     return {**head, "round": ns.round, "target_commit": ns.commit, "target_tree": ns.tree,
             "author_family": ns.author_family,

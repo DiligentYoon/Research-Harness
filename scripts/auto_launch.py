@@ -33,11 +33,13 @@ the supervisor and the job have both exited (bwrap runs with --die-with-parent a
 sandbox also ends when either of them ends). Without grant.gpu_shared, `run` also refuses while any compute process is
 listed by nvidia-smi; the harness never stops or alters a process it did not start.
 
+The campaign directory is ~/.research-harness/<project>/campaigns/<C> (one ledger, one STOP per campaign).
 Budget (campaign ledger <campaign-dir>/budget.jsonl, budget/1 lines, appended under flock): there is
 no per-run time cap. Jobs run one at a time, so a run reserves the whole remaining GPU budget (or
 --max-s + kill_grace_s if the lead set a shorter limit for this run); the limit L is that reservation in
 seconds. SIGTERM goes to the job at L - kill_grace_s and SIGKILL at L - 1 s, so the grace period is
-paid from the budget and the sandbox has a second to end inside it. Consume = the measured wall time of
+paid from the budget and the sandbox has a second to end inside it (kernel teardown past L cannot be
+bounded from user space and is charged as measured). Consume = the measured wall time of
 the job (from start to exit, sandbox setup included), rounded up to 0.001 h, never capped. Used = the
 consumed time of every finished RUN plus the reservation of every open RUN; a released RUN uses
 nothing. (Human-directed Mode charges the larger of reserved and declared time because a person
@@ -89,6 +91,7 @@ JOB_MARKER = "/run/research-harness-job"  # exists only inside a job sandbox's m
 EXEC_GRACE_S = 10
 KILL_MARGIN_S = 1.0  # SIGKILL goes out this long before the end of the reservation: time for the sandbox to end
 POLL_S = 30
+GPU_DEVICES = ("/dev/dri/", "/dev/nvidia")  # the only device nodes a grant may add (DC-A3: hardware stays out)
 MASKED = ("/run", "/tmp", "/var/tmp")  # fresh, empty tmpfs in the sandbox: hides host pathname sockets
 
 
@@ -108,8 +111,9 @@ class Config:
     """Locations and host commands. Tests inject their own (trusted_uid = their uid, temporary roots)."""
 
     def __init__(self, trusted_uid=0, approval_root=cc.APPROVAL_ROOT, gpu_lock=None, nvidia_smi=NVIDIA_SMI,
-                 now=None):
+                 now=None, campaigns_root=None):
         self.trusted_uid = trusted_uid
+        self.campaigns_root = Path(campaigns_root) if campaigns_root else None  # None: the lead store's
         self.approval_root = Path(approval_root)
         self.gpu_lock = Path(gpu_lock) if gpu_lock else Path.home() / ".research-harness" / "gpu.lock"
         self.nvidia_smi = nvidia_smi
@@ -167,6 +171,9 @@ def validate_grant(g) -> None:
         if not isinstance(paths, list) or not all(isinstance(p, str) and p.startswith(prefix)
                                                   and os.path.normpath(p) == p for p in paths):
             raise Refused(f"grant: sandbox.{key} must list normalized absolute paths under {prefix}")
+    if not all(p.startswith(GPU_DEVICES) for p in g["sandbox"]["devices_extra"]):
+        raise Refused("grant: sandbox.devices_extra may list only GPU and render nodes "
+                      f"({', '.join(d + '...' for d in GPU_DEVICES)}): no other hardware reaches a job")
     if any(under_masked(p) for p in g["sandbox"]["rw_extra"]):
         raise Refused(f"grant: sandbox.rw_extra may not lie under {', '.join(MASKED)} (masked in the sandbox)")
     if not isinstance(g["gpu_shared"], bool):
@@ -230,17 +237,19 @@ def load(ns, cfg: Config, for_launch: bool) -> dict:
         if any(seq[0]["approval_sha256"] == a_sha for seq in cc.parse_ledger(text).values()):
             raise Refused("this approval has runs in the Human-directed ledger; an approval serves one mode")
     camp = Path(os.path.abspath(ns.campaign_dir))
-    if camp.name != grant["campaign"]:
-        raise Refused(f"the campaign directory must be named {grant['campaign']}")
+    root = cfg.campaigns_root or Path.home() / ".research-harness" / approval["project"] / "campaigns"
+    if camp.name != grant["campaign"] or os.path.realpath(camp) != os.path.join(os.path.realpath(root), camp.name):
+        raise Refused(f"the campaign directory must be {root / grant['campaign']}: one directory, one ledger "
+                      "and one STOP file per campaign")
+    expires = min(cc.parse_time(approval["expires"], "approval expires"),
+                  cc.parse_time(grant["expires"], "grant expires"))
     if for_launch:
-        expires = min(cc.parse_time(approval["expires"], "approval expires"),
-                      cc.parse_time(grant["expires"], "grant expires"))
         if expires <= cfg.now():
             raise End("the grant or its approval has expired")
         if (camp / "STOP").exists():
             raise End("the researcher's STOP file is present")
     return {"approval": approval, "grant": grant, "a_sha": a_sha, "g_sha": g_sha, "camp": camp,
-            "project": approval["project"]}
+            "project": approval["project"], "expires": expires}
 
 
 def check_candidate(ctx: dict, repo: Path, commit: str, deps: bool) -> tuple[str, dict, list]:
@@ -557,7 +566,8 @@ def interrupted_units(started, finalized, reserved: int) -> int:
         elapsed = (cc.parse_time(finalized, "finalized_at") - cc.parse_time(started, "started_at")).total_seconds()
     except (ValueError, TypeError, cc.Reject):
         return reserved
-    return min(reserved, milli_hours(max(0.0, elapsed)))
+    # both times are stamped to whole seconds: one second more never charges less than the true elapsed time
+    return min(reserved, milli_hours(max(0.0, elapsed) + 1))
 
 
 def finalize_open(ctx: dict, runs_dir: Path) -> list[str]:
@@ -760,7 +770,7 @@ def launch(ns, cfg: Config, lock: int) -> dict:
             "argv": argv, "env": job_env(approval, rid, str(job), str(src), deps), "job_dir": str(job),
             "rw_extra": grant["sandbox"]["rw_extra"], "devices_extra": grant["sandbox"]["devices_extra"],
             "term_after_s": limit_s - grace, "kill_grace_s": grace, "max_s": ns.max_s, "reservation_units": res_units,
-            "ledger": str(camp / "budget.jsonl")}
+            "ledger": str(camp / "budget.jsonl"), "expires": ctx["expires"].isoformat()}
     write_new(rdir / "supervisor.json", jbytes(spec))
     with open(rdir / "supervisor.log", "ab") as log:
         sup = subprocess.Popen([sys.executable, "-I", "-S", "-B", os.path.abspath(__file__), "_supervise",
@@ -774,7 +784,8 @@ def launch(ns, cfg: Config, lock: int) -> dict:
 def supervise(rdir: Path, lock_fd: int) -> int:
     """The detached supervisor: holds the GPU lock (lock_fd) until its job has exited."""
     spec = json.loads((rdir / "supervisor.json").read_text())
-    if (Path(spec["ledger"]).parent / "STOP").exists():  # the last moment before the job starts
+    expired = _dt.datetime.fromisoformat(spec["expires"]) <= _dt.datetime.now().astimezone()
+    if expired or (Path(spec["ledger"]).parent / "STOP").exists():  # the last moment before the job starts
         with Appender(Path(spec["ledger"])) as led:
             per = cc.parse_ledger(led.text())
             if len(per.get(spec["run_id"], [])) == 1:

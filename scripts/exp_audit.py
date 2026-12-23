@@ -321,6 +321,11 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
     for rid, p in sorted(plan.items()):
         if not auto and p["kind"] == "eval" and p["split"] == eval_split and p["selected_on"] == eval_split:
             reasons.append(f"{rid}: checkpoint selected on the evaluation split {eval_split!r}; not held-out evidence")
+    if auto:  # every launched RUN of a claimed arm belongs in its denominator, so none may sit on another split
+        for rid, s in sorted(state.items()):
+            if plan[rid]["arm"] in arms and plan[rid]["split"] != eval_split and s[0] in ("launch-failed", "ok", "failed"):
+                reasons.append(f"{rid}: arm {plan[rid]['arm']} ran on split {plan[rid]['split']!r}; every RUN of a "
+                               f"claimed arm is on {eval_split!r} so that none drops out of the denominator")
     for arm in arms:
         counted = {rid: s for rid, s in state.items()
                    if plan[rid]["arm"] == arm and plan[rid]["kind"] in kinds and plan[rid]["split"] == eval_split

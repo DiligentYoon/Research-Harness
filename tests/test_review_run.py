@@ -515,7 +515,8 @@ class Provenance(RunnerBase):
         self.assertEqual(i["review_format_sha256"], ca.sha256((rr.HARNESS / "schemas" / "README.md").read_bytes()))
         self.assertEqual(i["review_procedure_sha256"],
                          ca.sha256((rr.HARNESS / "skills" / "cross-model-review" / "SKILL.md").read_bytes()))
-        self.assertEqual((i["previous_review_sha256"], i["previous_disposition_sha256"], i["evidence"]), (None, None, []))
+        self.assertEqual((i["previous_review_sha256"], i["previous_disposition_sha256"]), (None, None))
+        self.assertEqual([e["name"] for e in i["evidence"]], ["review-prefill.json"], "the prefill is bound (AF1 F8)")
         self.assertEqual(m["review_sha256"], ca.sha256((self.store / "r1.review.md").read_bytes()))
         rc.validate_run(m)
         self.assertEqual(oct((self.store / "r1.review.md.run.json").stat().st_mode & 0o777), "0o444")
@@ -531,7 +532,8 @@ class Provenance(RunnerBase):
         self.assertEqual(code, 0, err)
         i = self.manifest()["inputs"]
         self.assertEqual((i["previous_review_sha256"], i["previous_disposition_sha256"]), (sha[review], sha[disposition]))
-        self.assertEqual(i["evidence"], [{"name": "evidence-1-log.txt", "sha256": sha[ev]}])
+        self.assertEqual([e for e in i["evidence"] if e["name"] != "review-prefill.json"],
+                         [{"name": "evidence-1-log.txt", "sha256": sha[ev]}])
         self.assertEqual(self.manifest()["round"], 2)
 
     def test_every_round_is_a_new_session(self):
@@ -1017,6 +1019,28 @@ class Prefill(RunnerBase):
         del bad["coverage"]
         s, _ = self.publish(bad, "r1.review.md", commit=c1, tree=t1)
         self.assertTrue(s["record_check"]["record_errors"][0].startswith("format:"), s["record_check"])
+
+    def test_the_manifest_binds_the_prefill(self):  # AF1 F8
+        (s1, pre1), _, _, _ = self.two_rounds([(1, "F1", "resolved")])
+        man = json.loads((self.store / "r1.review.md.run.json").read_text())
+        sent = self.calls()[0]["inputs"]["review-prefill.json"][0].encode()
+        self.assertIn({"name": "review-prefill.json", "sha256": ca.sha256(sent)}, man["inputs"]["evidence"])
+
+    def test_record_check_reports_a_minor_reject_and_a_missing_third_round_reason(self):  # AF1 F9
+        (self.repo / "src" / "a.py").write_text("x = 3\n")
+        c1, t1 = commit_all(self.repo, "change")
+        r = self.rec(1, c1, t1, self.commit, findings=[("F1", "MINOR")])
+        self.assertEqual(r["verdict"], "reject")
+        s, _ = self.publish(r, "r1.review.md", commit=c1, tree=t1)
+        self.assertIn("verdict reject without a BLOCKING or MAJOR finding", " ".join(s["record_check"]["record_errors"]))
+        prev = self.store / "r1.review.md"
+        dp = self.dispose(prev, r, [])
+        r3 = self.rec(3, c1, t1, c1, previous={"review_sha256": ca.sha256(prev.read_bytes()),
+                                               "disposition_sha256": ca.sha256(dp.read_bytes())})
+        s, _ = self.publish(r3, "r3.review.md", "--round", "3", "--previous-review", str(prev),
+                            ca.sha256(prev.read_bytes()), "--previous-disposition", str(dp), ca.sha256(dp.read_bytes()),
+                            commit=c1, tree=t1)
+        self.assertIn("needs extra_round_reason", " ".join(s["record_check"]["record_errors"]))
 
     def test_a_discussion_gets_no_prefill(self):
         ev = self.td / "pack"

@@ -232,7 +232,7 @@ These records are used only by Autonomous Research Mode. Human-directed records 
 | kill_grace_s | int 5…600 | Time between TERM and KILL, paid from the budget: a run gets SIGTERM `kill_grace_s` before its reservation ends. There is no per-run time cap; a run reserves the remaining budget (or the lead's `--max-s` + grace) |
 | kinds | non-empty subset of `["train", "eval"]` | Run kinds the lead may launch |
 | slots | object `{name: regex}` | Narrowing only: each name is a slot of the approval's template, and a value must full-match both regexes. Used, for example, to exclude held-out test evaluation |
-| sandbox | `{"rw_extra": [abs path], "devices_extra": [abs path under /dev]}` | Extra writable paths (e.g. a framework cache; never under `/run`, `/tmp` or `/var/tmp`, which are masked in the sandbox) and extra device nodes (e.g. a render node). The network namespace cannot be relaxed |
+| sandbox | `{"rw_extra": [abs path], "devices_extra": [abs path under /dev]}` | Extra writable paths (e.g. a framework cache; never under `/run`, `/tmp` or `/var/tmp`, which are masked in the sandbox) and extra device nodes, only under `/dev/dri/` or `/dev/nvidia` (e.g. a render node). The network namespace cannot be relaxed |
 | gpu_shared | bool | false: refuse to launch while any other compute process uses the GPU |
 | expires | time | The effective expiry is the earlier of this and the approval's |
 | approved_by, approved_at | string, time | As in `approval/1` (`approved_by` not empty or `PENDING-HUMAN`) |

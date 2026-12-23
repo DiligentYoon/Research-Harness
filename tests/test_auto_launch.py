@@ -121,7 +121,7 @@ class AutoBase(unittest.TestCase):
         (smi / "nvidia-smi").chmod(0o755)
         self.apps = smi / "apps"
         self.cfg = al.Config(trusted_uid=UID, approval_root=td / "approvals", gpu_lock=td / "gpu.lock",
-                             nvidia_smi=str(smi / "nvidia-smi"))
+                             nvidia_smi=str(smi / "nvidia-smi"), campaigns_root=td / "store" / "campaigns")
 
     def tearDown(self):
         with contextlib.suppress(Exception):
@@ -408,7 +408,7 @@ class Gate(AutoBase):
                  ({"budget": {"runs": 21, "gpu_hours": 0.5}}, "exceeds the approval budget", 1),
                  ({"approved_by": "PENDING-HUMAN"}, "not signed off", 1),
                  ({"slots": {"nope": "x"}}, "narrows slots", 1),
-                 ({"campaign": "C002"}, "must be named C002", 1),
+                 ({"campaign": "C002"}, "campaigns/C002: one directory", 1),
                  ({"kill_grace_s": 1}, "kill_grace_s", 1),
                  ({"sandbox": {"rw_extra": ["/run/user/x"], "devices_extra": []}}, "masked", 1),
                  ({"sandbox": {"rw_extra": [str(self.alias)], "devices_extra": []}}, "masked", 1)]
@@ -591,7 +591,57 @@ class Recovery(AutoBase):
             "ended_at": None, "finalized_at": t0.isoformat(timespec="seconds")}))
         code, st = self.call("status", *self.campaign_args())
         self.assertEqual(code, 0, st)
-        self.assertEqual([(e["kind"], e["gpu_hours"]) for e in self.ledger()], [("reserve", 0.1), ("consume", 0.002)])
+        # 7 s between whole-second stamps, plus one second for the truncation: 8 s -> 3 milli-hours
+        self.assertEqual([(e["kind"], e["gpu_hours"]) for e in self.ledger()], [("reserve", 0.1), ("consume", 0.003)])
+
+    def test_interrupted_charge_rounds_whole_second_stamps_up(self):  # AF1 F6
+        # a run from 00:00:00.100 to 00:00:03.900 (3.8 s = 2 milli-hours) is stamped 00:00:00 .. 00:00:03
+        self.assertEqual(al.interrupted_units("2026-12-23T00:00:00+09:00", "2026-12-23T00:00:03+09:00", 9), 2)
+        self.assertEqual(al.interrupted_units("2026-12-23T00:00:00+09:00", "2026-12-23T01:00:00+09:00", 9), 9)
+
+    def test_the_campaign_directory_is_the_lead_store_one(self):  # AF1 F1: one directory, one ledger
+        other = self.td / "staging" / "campaigns" / "C001"
+        other.mkdir(parents=True)
+        code, out = self.call("run", "--grant", str(self.store / "autonomy-1.json"), "--approval",
+                              str(self.store / "approval-1.json"), "--campaign-dir", str(other), "--runs-root",
+                              str(self.runs_root), "--repo", str(self.repo), "--commit", self.commit, "--iteration",
+                              "I001", "--arm", "cand", "--kind", "train", "--seed", "1", "--split", "val",
+                              "--slot", "mode=ok")
+        self.assertEqual(code, 1, out)
+        self.assertIn("one directory, one ledger", out["refused"])
+        self.assertFalse((other / "budget.jsonl").exists())
+
+    def test_expiry_before_the_job_starts_releases(self):  # AF1 F2: the supervisor checks expiry last
+        real = al.subprocess.Popen
+
+        def expire_then_spawn(*a, **k):
+            if "_supervise" in a[0]:
+                sp = Path(a[0][a[0].index("_supervise") + 1]) / "supervisor.json"
+                spec = json.loads(sp.read_text())
+                spec["expires"] = (NOW - dt.timedelta(seconds=1)).isoformat()
+                sp.chmod(0o644)
+                sp.write_text(json.dumps(spec))
+            return real(*a, **k)
+        al.subprocess.Popen = expire_then_spawn
+        try:
+            code, out = self.run_job("ok")
+        finally:
+            al.subprocess.Popen = real
+        self.assertEqual(code, 0, out)
+        self.call("wait")
+        self.assertEqual([e["kind"] for e in self.ledger()], ["reserve", "release"])
+        self.assertFalse((self.runs_root / "toy" / out["run_id"] / "launch.json").exists())
+
+    def test_a_grant_adds_only_gpu_devices(self):  # AF1 F4
+        for dev in ("/dev/ttyUSB0", "/dev/input/event0", "/dev/video0"):
+            self.grant["sandbox"]["devices_extra"] = [dev]
+            self.write_grant()
+            code, out = self.run_job("ok")
+            self.assertEqual(code, 1, out)
+            self.assertIn("only GPU and render nodes", out["refused"])
+        self.grant["sandbox"]["devices_extra"] = ["/dev/dri/renderD128"]
+        self.write_grant()
+        al.validate_grant(self.grant)
 
     def test_a_job_still_ending_blocks_every_launch(self):  # AU2 F2, AU3 F2: no receipt needed, host-wide
         r, w = os.pipe()
@@ -675,6 +725,30 @@ class Recovery(AutoBase):
 
 
 class Audit(AutoBase):
+    def test_a_claimed_arm_run_on_another_split_is_an_objection(self):  # AF1 F7
+        code, ok = self.run_job("ok", seed=1)
+        self.finish(ok["run_id"])
+        code, bad = self.run_job("ignore_term:60", seed=2, split="train", max_s=2)
+        self.finish(bad["run_id"])
+        outcomes = self.td / "outcomes"
+        outcomes.mkdir()
+        rid = ok["run_id"]
+        art = self.runs_root / "toy" / rid / "job" / "out.json"
+        (outcomes / f"{rid}.json").write_text(json.dumps({
+            "schema": "outcome/1", "run_id": rid, "run_sha256": sha((self.camp / "runs" / f"{rid}.json").read_bytes()),
+            "exit_code": 0, "metric": "val_return", "value": 0.8,
+            "artifacts": [{"path": "job/out.json", "sha256": sha(art.read_bytes())}]}))
+        cp = self.td / "claim.json"
+        cp.write_text(json.dumps({"metric": "val_return", "arms": ["cand"], "n": {"cand": 1}, "values": {"cand": {rid: 0.8}}}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = ea.main(["--plan", str(self.camp / "ledger.jsonl"), "--packets", str(self.camp / "runs"),
+                            "--outcomes", str(outcomes), "--auto-ledger", str(self.camp / "budget.jsonl"),
+                            "--runs-root", str(self.runs_root / "toy"), "--primary-metric", "val_return",
+                            "--eval-split", "val", "--arms", "cand", "--seeds", "1", "2", "--claim", str(cp)])
+        self.assertEqual(code, 1)
+        self.assertIn(f"{bad['run_id']}: arm cand ran on split 'train'", " ".join(json.loads(out.getvalue())["reasons"]))
+
     def test_campaign_audit(self):  # F-AUTO-AUD-1
         rids = {}
         for mode, seed in (("ok", 1), ("fail", 2), ("ignore_term:60", 3)):
