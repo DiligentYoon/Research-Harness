@@ -371,7 +371,8 @@ def live_jobs() -> list[str]:
     """Pids of this user's processes that belong to a harness job: those whose mount namespace holds
     JOB_MARKER, which only the job sandbox creates (under the masked /run, which the host's /run never
     holds). A child inherits the mount namespace whatever environment or descriptors it keeps, so this
-    finds a job whose supervisor is gone or that closed its lock fd, in any campaign or exec."""
+    finds a job whose supervisor is gone or that closed its lock fd, in any campaign or exec. Every
+    thread is checked, since a thread may outlive its group leader."""
     found, me = [], os.getuid()
     for entry in os.listdir("/proc"):
         if not entry.isdigit() or int(entry) == os.getpid():
@@ -379,10 +380,11 @@ def live_jobs() -> list[str]:
         try:
             if os.stat(f"/proc/{entry}").st_uid != me:
                 continue
-            if os.path.isdir(f"/proc/{entry}/root{JOB_MARKER}"):
-                found.append(entry)
+            tasks = os.listdir(f"/proc/{entry}/task")  # a thread can outlive its group leader
         except OSError:
             continue
+        if any(os.path.isdir(f"/proc/{entry}/task/{tid}/root{JOB_MARKER}") for tid in tasks):
+            found.append(entry)
     return found
 
 
@@ -455,6 +457,13 @@ def pid_namespace(pid: int):
         return None
 
 
+def signal_group(pgid: int, sig) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+
+
 def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, log_path, lock_fd=None) -> dict:
     """Run argv in the sandbox under the wall-time limit, on absolute deadlines from the start: SIGTERM to the
     job at wall_s, SIGKILL at wall_s + grace_s - KILL_MARGIN_S (sandbox setup counts). Signals go through a
@@ -501,7 +510,7 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
                     except ProcessLookupError:
                         pass
                 if pidfd is None or sig == signal.SIGKILL:
-                    p.send_signal(sig)  # bwrap itself; with --die-with-parent its sandbox dies with it
+                    signal_group(p.pid, sig)  # bwrap and its setup child (bwrap leads its own process group)
             try:
                 p.wait(timeout=None if at is None else max(0.0, at - time.monotonic()))
                 break
@@ -510,6 +519,8 @@ def run_sandboxed(argv, env, job_dir, rw_extra, devices_extra, wall_s, grace_s, 
         code = p.wait()
         if pidfd is not None:  # bwrap may have been killed first: wait for the namespace's first process itself
             select.select([pidfd], [], [])
+        elif timed_out:  # stopped before the sandbox reported: leave no setup child behind
+            signal_group(p.pid, signal.SIGKILL)
     finally:
         if pidfd is not None:
             os.close(pidfd)

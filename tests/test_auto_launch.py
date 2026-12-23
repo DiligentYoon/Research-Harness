@@ -503,6 +503,44 @@ class Recovery(AutoBase):
         self.assertEqual((code, out2["run_id"]), (0, "R002"))
         self.finish("R002")
 
+    def test_a_thread_outliving_its_leader_is_found(self):  # AU5 F1
+        code = ("import threading, time, ctypes\n"
+                "threading.Thread(target=time.sleep, args=(30,)).start()\n"
+                "time.sleep(0.2)\n"
+                "ctypes.CDLL(None).pthread_exit(None)\n")
+        proc = subprocess.Popen([al.BWRAP, "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/run",
+                                 "--dir", al.JOB_MARKER, "--", "/usr/bin/python3", "-I", "-S", "-c", code],
+                                start_new_session=True)
+        try:
+            leader_gone = False
+            for _ in range(100):
+                time.sleep(0.05)
+                pids = subprocess.run(["/usr/bin/pgrep", "-g", str(proc.pid), "-x", "python3"], capture_output=True,
+                                      text=True).stdout.split()
+                if pids and not os.path.isdir(f"/proc/{pids[0]}/root{al.JOB_MARKER}"):
+                    leader_gone = True  # the leader's view is gone; only its other thread still sees the marker
+                    break
+            self.assertTrue(leader_gone, "the python leader did not exit first")
+            self.assertTrue(al.live_jobs())
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+    def test_a_sandbox_stopped_during_setup_leaves_nothing(self):  # AU5 F2
+        fake = self.td / "fake-bwrap"
+        fake.write_text("#!/bin/sh\n/bin/sleep 60 &\nexec /bin/sleep 60\n")  # a setup child; no metadata
+        fake.chmod(0o755)
+        real, al.BWRAP = al.BWRAP, str(fake)
+        try:
+            fin = al.run_sandboxed(["/bin/true"], {}, str(self.td), [], [], 1, 3, self.td / "out.log")
+        finally:
+            al.BWRAP = real
+        self.assertEqual(fin["state"], "sandbox-failed")
+        self.assertLess(fin["wall_s"], 3)
+        time.sleep(0.2)
+        left = subprocess.run(["/usr/bin/pgrep", "-f", "/bin/sleep 60"], capture_output=True, text=True).stdout.split()
+        self.assertEqual(left, [])
+
     def test_interrupted_charge_survives_a_crash_before_consume(self):  # AU4 F3
         rdir = self.runs_root / "toy" / "R001"
         rdir.mkdir(parents=True)
