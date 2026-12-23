@@ -43,4 +43,4 @@
 - Held-out test: not used by the campaign (Human-directed only). The approval's argv template reaches it only through slot values the grant excludes:
 - Stop rules: max_iterations:  ; consecutive infrastructure failures k:  ; stagnation rule (optional):  ; deadline:
 - Discussion limits: one round per iteration with run results, at most one follow-up round; campaign-wide cap (optional):
-- Grant values (written into autonomy/1): RUN range; runs and GPU-hours; max_wall_s; kill_grace_s; kinds; slot narrowing; sandbox extras (writable caches, extra devices); gpu_shared:
+- Grant values (written into autonomy/1): RUN range; runs and GPU-hours (no per-run time cap); kill_grace_s; kinds; slot narrowing; sandbox extras (writable caches, extra devices); gpu_shared:

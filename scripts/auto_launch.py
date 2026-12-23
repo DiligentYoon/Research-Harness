@@ -7,9 +7,11 @@ Run by the lead, as the ordinary user, from the harness checkout (never as root)
   check   --grant G --approval A --campaign-dir D --repo R --commit C
           Grant, approval and candidate boundary checks; reserves nothing.
   run     --grant G --approval A --campaign-dir D --repo R --commit C --iteration I### --arm NAME
-          --kind train|eval --seed N --split train|val --wall-s S [--selected-on val]
+          --kind train|eval --seed N --split train|val [--max-s S] [--selected-on val]
           [--slot NAME=VALUE ...] [--runs-root DIR]
           Launch one job. Returns at once; a detached supervisor runs the job in the job sandbox.
+          The job runs until it ends by itself, or until the campaign's remaining GPU budget (or the
+          lead's optional --max-s for this run) is used up.
   status  --grant G --approval A --campaign-dir D [--runs-root DIR]
           Finalize RUNs a stopped supervisor left open (when no job runs), then print every RUN's
           state and the remaining budget.
@@ -31,14 +33,15 @@ the supervisor and the job have both exited (bwrap runs with --die-with-parent a
 sandbox also ends when either of them ends). Without grant.gpu_shared, `run` also refuses while any compute process is
 listed by nvidia-smi; the harness never stops or alters a process it did not start.
 
-Budget (campaign ledger <campaign-dir>/budget.jsonl, budget/1 lines, appended under flock):
-reservation = wall_s + kill_grace_s, rounded up to 0.001 h; consume = the measured wall time of the
-job (from start to exit, sandbox setup included), rounded up, never capped. SIGTERM goes to the job at
-wall_s and SIGKILL at wall_s + kill_grace_s - 1 s, so the sandbox has a second to end inside the
-reservation. Used = the
-consumed (measured) time of every finished RUN plus the reservation of every open RUN; a released RUN
-uses nothing. A run cannot exceed its reservation, so the cap holds. (Human-directed Mode charges
-the larger of reserved and declared time because a person declares it; here the tool measures it.)
+Budget (campaign ledger <campaign-dir>/budget.jsonl, budget/1 lines, appended under flock): there is
+no per-run time cap. Jobs run one at a time, so a run reserves the whole remaining GPU budget (or
+--max-s + kill_grace_s if the lead set a shorter limit for this run); the limit L is that reservation in
+seconds. SIGTERM goes to the job at L - kill_grace_s and SIGKILL at L - 1 s, so the grace period is
+paid from the budget and the sandbox has a second to end inside it. Consume = the measured wall time of
+the job (from start to exit, sandbox setup included), rounded up to 0.001 h, never capped. Used = the
+consumed time of every finished RUN plus the reservation of every open RUN; a released RUN uses
+nothing. (Human-directed Mode charges the larger of reserved and declared time because a person
+declares it; here the tool measures it.)
 
 Exit codes: 0 done; 1 refused (a boundary: report and stop); 2 usage or input error;
 3 gpu busy (wait and retry); 4 normal end (budget, RUN range, expiry, or the STOP file).
@@ -76,13 +79,14 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 CAMPAIGN = re.compile(r"C[0-9]{3,}")
 ITERATION = re.compile(r"I[0-9]{3,}")
 ARM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
-GRANT_KEYS = {"schema", "project", "campaign", "approval_sha256", "run_ids", "budget", "max_wall_s", "kill_grace_s",
+GRANT_KEYS = {"schema", "project", "campaign", "approval_sha256", "run_ids", "budget", "kill_grace_s",
               "kinds", "slots", "sandbox", "gpu_shared", "expires", "approved_by", "approved_at"}
 BWRAP = "/usr/bin/bwrap"
 NVIDIA_SMI = "/usr/bin/nvidia-smi"
 EXEC_MAX_WALL_S = 900  # D-031
+MIN_RUN_S = 1  # a run must have at least this long before its SIGTERM
 EXEC_GRACE_S = 10
-KILL_MARGIN_S = 1.0  # SIGKILL goes out this long before wall_s + kill_grace_s: time for the sandbox to end
+KILL_MARGIN_S = 1.0  # SIGKILL goes out this long before the end of the reservation: time for the sandbox to end
 POLL_S = 30
 MASKED = ("/run", "/tmp", "/var/tmp")  # fresh, empty tmpfs in the sandbox: hides host pathname sockets
 
@@ -144,8 +148,6 @@ def validate_grant(g) -> None:
     if not cc.is_int(g["budget"]["runs"]) or g["budget"]["runs"] < 1:
         raise Refused("grant: budget.runs must be an integer >= 1")
     cc.units(g["budget"]["gpu_hours"], "grant budget")
-    if not cc.is_int(g["max_wall_s"]) or not 60 <= g["max_wall_s"] <= 86400:
-        raise Refused("grant: max_wall_s must be an integer in 60..86400")
     if not cc.is_int(g["kill_grace_s"]) or not 5 <= g["kill_grace_s"] <= 600:
         raise Refused("grant: kill_grace_s must be an integer in 5..600")
     if not isinstance(g["kinds"], list) or not g["kinds"] or len(set(g["kinds"])) != len(g["kinds"]) \
@@ -537,7 +539,8 @@ def make_read_only(root: Path) -> None:
 # ------------------------------------------------------------------ finalization and status
 def finalize_open(ctx: dict, runs_dir: Path) -> list[str]:
     """With the GPU lock held (so no supervisor is alive), finish what a stopped run left open:
-    launched without finish.json -> interrupted, consumed at the full reservation; finish.json without its
+    launched without finish.json -> interrupted, consumed from the job's start until now (the job ended with
+    its supervisor, at the latest now), at most the reservation; finish.json without its
     consume -> consume the measured time; reserved without launch.json -> release (never started)."""
     done = []
     with Appender(ctx["camp"] / "budget.jsonl") as led:
@@ -557,11 +560,17 @@ def finalize_open(ctx: dict, runs_dir: Path) -> list[str]:
                 led.append(ledger_line("consume", rid, res["approval_sha256"], res["run_sha256"], units_))
                 done.append(f"{rid}: consume recorded from finish.json")
             elif launch_p.exists():
+                started = cc.loads(cc.read_plain(launch_p, "launch.json").decode("utf-8")).get("started_at")
+                try:
+                    elapsed = (_dt.datetime.now().astimezone() - cc.parse_time(started, "launch started_at")).total_seconds()
+                    units_ = min(res["units"], milli_hours(max(0.0, elapsed)))
+                except (ValueError, TypeError, cc.Reject):
+                    units_ = res["units"]
                 write_new(fin_p, jbytes({"schema": "finish/1", "run_id": rid, "run_sha256": res["run_sha256"],
                                          "state": "interrupted", "exit_code": None, "wall_s": None,
-                                         "started_at": None, "ended_at": None, "finalized_at": stamp()}))
-                led.append(ledger_line("consume", rid, res["approval_sha256"], res["run_sha256"], res["units"]))
-                done.append(f"{rid}: interrupted (supervisor gone); consumed at the full reservation")
+                                         "started_at": started, "ended_at": None, "finalized_at": stamp()}))
+                led.append(ledger_line("consume", rid, res["approval_sha256"], res["run_sha256"], units_))
+                done.append(f"{rid}: interrupted (supervisor gone); consumed from its start until now")
             else:
                 led.append(ledger_line("release", rid, res["approval_sha256"], res["run_sha256"], res["units"]))
                 done.append(f"{rid}: never started; released")
@@ -677,19 +686,23 @@ def launch(ns, cfg: Config, lock: int) -> dict:
         raise Refused(f"kind {ns.kind} is not allowed by the grant")
     if ns.seed not in approval["seeds"][ns.kind]:
         raise Refused(f"seed {ns.seed} is not in the approved {ns.kind} seed list")
-    if not 1 <= ns.wall_s <= grant["max_wall_s"]:
-        raise Refused(f"--wall-s must be 1..{grant['max_wall_s']} (grant max_wall_s)")
+    if ns.max_s is not None and ns.max_s < 1:
+        raise Refused("--max-s must be a positive number of seconds")
+    grace = grant["kill_grace_s"]
     repo = Path(os.path.abspath(ns.repo))
     tree, files, deps = check_candidate(ctx, repo, ns.commit, deps=True)
-    res_units = milli_hours(ns.wall_s + grant["kill_grace_s"])
     with Appender(camp / "budget.jsonl") as led:
         per = cc.parse_ledger(led.text())
         u_runs, u_mh = used(per, ctx["a_sha"])
         cap_mh = cc.units(grant["budget"]["gpu_hours"], "grant")
-        if u_runs + 1 > grant["budget"]["runs"] or u_mh + res_units > cap_mh:
+        limit_s = max(0, cap_mh - u_mh) * 3.6  # the whole remaining budget, in seconds
+        if ns.max_s is not None:
+            limit_s = min(limit_s, ns.max_s + grace)
+        res_units = milli_hours(limit_s)
+        if u_runs + 1 > grant["budget"]["runs"] or limit_s - grace < MIN_RUN_S:
             raise End(f"budget exhausted: {u_runs}/{grant['budget']['runs']} runs, "
-                      f"{cc.hours_out(u_mh)}/{cc.hours_out(cap_mh)} GPU-h used; this run reserves "
-                      f"{cc.hours_out(res_units)} GPU-h")
+                      f"{cc.hours_out(u_mh)}/{cc.hours_out(cap_mh)} GPU-h used; a run needs at least "
+                      f"{MIN_RUN_S} s plus the {grace} s kill grace")
         rid = next_run_id(ctx, per, runs_dir)
         packet = {"schema": "run/1", "run_id": rid, "task_id": ns.iteration, "project": ctx["project"],
                   "kind": ns.kind, "approval_sha256": ctx["a_sha"], "snapshot_commit": ns.commit,
@@ -723,7 +736,7 @@ def launch(ns, cfg: Config, lock: int) -> dict:
             "grant_sha256": ctx["g_sha"], "snapshot_commit": ns.commit, "snapshot_tree": tree, "dependencies": deps,
             "argv": argv, "env": job_env(approval, rid, str(job), str(src), deps), "job_dir": str(job),
             "rw_extra": grant["sandbox"]["rw_extra"], "devices_extra": grant["sandbox"]["devices_extra"],
-            "wall_s": ns.wall_s, "kill_grace_s": grant["kill_grace_s"], "reservation_units": res_units,
+            "term_after_s": limit_s - grace, "kill_grace_s": grace, "max_s": ns.max_s, "reservation_units": res_units,
             "ledger": str(camp / "budget.jsonl")}
     write_new(rdir / "supervisor.json", jbytes(spec))
     with open(rdir / "supervisor.log", "ab") as log:
@@ -731,7 +744,8 @@ def launch(ns, cfg: Config, lock: int) -> dict:
                                 str(rdir), "--lock-fd", str(lock)], stdin=subprocess.DEVNULL, stdout=log,
                                stderr=log, pass_fds=(lock,), start_new_session=True, cwd=str(rdir))
     return {"run_id": rid, "run_dir": str(rdir), "supervisor_pid": sup.pid, "run_sha256": r_sha,
-            "reserved_gpu_hours": cc.hours_out(res_units), "finalized": finalized}
+            "reserved_gpu_hours": cc.hours_out(res_units), "sigterm_after_s": round(limit_s - grace, 3),
+            "finalized": finalized}
 
 
 def supervise(rdir: Path, lock_fd: int) -> int:
@@ -753,7 +767,7 @@ def supervise(rdir: Path, lock_fd: int) -> int:
         "env_names": sorted(spec["env"]), "pid": os.getpid(), "host": socket.gethostname(), "started_at": stamp()}),
         mode=0o644)
     fin = run_sandboxed(spec["argv"], spec["env"], spec["job_dir"], spec["rw_extra"], spec["devices_extra"],
-                        spec["wall_s"], spec["kill_grace_s"], rdir / "output.log", lock_fd=lock_fd)
+                        spec["term_after_s"], spec["kill_grace_s"], rdir / "output.log", lock_fd=lock_fd)
     write_new(rdir / "finish.json", jbytes({"schema": "finish/1", "run_id": spec["run_id"],
                                             "run_sha256": spec["run_sha256"], **fin}))
     with Appender(Path(spec["ledger"])) as led:
@@ -828,7 +842,7 @@ def cmd_draft_grant(ns, cfg: Config) -> dict:
     grant = {"schema": "autonomy/1", "project": approval["project"], "campaign": ns.campaign,
              "approval_sha256": sha(abytes), "run_ids": {"from": ns.run_from, "to": ns.run_to},
              "budget": {"runs": ns.runs, "gpu_hours": float(ns.gpu_hours) if "." in ns.gpu_hours else int(ns.gpu_hours)},
-             "max_wall_s": ns.max_wall_s, "kill_grace_s": ns.kill_grace_s, "kinds": ns.kinds, "slots": slots,
+             "kill_grace_s": ns.kill_grace_s, "kinds": ns.kinds, "slots": slots,
              "sandbox": {"rw_extra": ns.rw_extra or [], "devices_extra": ns.device_extra or []},
              "gpu_shared": ns.gpu_shared, "expires": ns.expires, "approved_by": "PENDING-HUMAN",
              "approved_at": stamp()}
@@ -863,7 +877,8 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("--seed", required=True, type=int)
     r.add_argument("--split", required=True, choices=["train", "val", "test"])
     r.add_argument("--selected-on", choices=["val"], default=None)
-    r.add_argument("--wall-s", required=True, type=int)
+    r.add_argument("--max-s", type=float, default=None,
+                   help="optional limit for this run (e.g. a feasibility study); default: the remaining budget")
     r.add_argument("--slot", action="append", metavar="NAME=VALUE")
     s = sub.add_parser("status")
     campaign(s)
@@ -883,7 +898,6 @@ def parser() -> argparse.ArgumentParser:
     d.add_argument("--run-to", required=True, type=int)
     d.add_argument("--runs", required=True, type=int)
     d.add_argument("--gpu-hours", required=True)
-    d.add_argument("--max-wall-s", required=True, type=int)
     d.add_argument("--kill-grace-s", type=int, default=30)
     d.add_argument("--kinds", nargs="+", default=["train", "eval"])
     d.add_argument("--slot", action="append", metavar="NAME=REGEX")

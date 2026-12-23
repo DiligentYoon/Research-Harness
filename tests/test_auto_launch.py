@@ -107,7 +107,7 @@ class AutoBase(unittest.TestCase):
         self.write_approval()
         self.grant = {"schema": "autonomy/1", "project": "toy", "campaign": "C001", "approval_sha256": self.a_sha,
                       "run_ids": {"from": 1, "to": 50}, "budget": {"runs": 10, "gpu_hours": 0.5},
-                      "max_wall_s": 600, "kill_grace_s": 5, "kinds": ["train", "eval"],
+                      "kill_grace_s": 5, "kinds": ["train", "eval"],
                       "slots": {"split": "(train|val)"}, "sandbox": {"rw_extra": [], "devices_extra": []},
                       "gpu_shared": False, "expires": LATER, "approved_by": "researcher",
                       "approved_at": NOW.isoformat(timespec="seconds")}
@@ -164,11 +164,12 @@ class AutoBase(unittest.TestCase):
         return ["--grant", str(self.store / "autonomy-1.json"), "--approval", str(self.store / "approval-1.json"),
                 "--campaign-dir", str(self.camp), "--runs-root", str(self.runs_root)]
 
-    def run_job(self, mode="ok", commit=None, kind="train", seed=1, split="val", wall=30, arm="cand", it="I001",
+    def run_job(self, mode="ok", commit=None, kind="train", seed=1, split="val", max_s=None, arm="cand", it="I001",
                 extra=()):
+        limit = () if max_s is None else ("--max-s", str(max_s))
         return self.call("run", *self.campaign_args(), "--repo", str(self.repo), "--commit", commit or self.commit,
                          "--iteration", it, "--arm", arm, "--kind", kind, "--seed", str(seed), "--split", split,
-                         "--wall-s", str(wall), "--slot", f"mode={mode}", *extra)
+                         *limit, "--slot", f"mode={mode}", *extra)
 
     def finish(self, rid):
         self.assertEqual(self.call("wait")[0], 0)
@@ -200,7 +201,7 @@ class Run(AutoBase):
         self.assertEqual((plan[0]["arm"], plan[0]["split"], plan[0]["run_sha256"]), ("cand", "val", sha(packet)))
         led = self.ledger()
         self.assertEqual([e["kind"] for e in led], ["reserve", "consume"])
-        self.assertEqual(led[0]["gpu_hours"], 0.01)  # (30 + 5) s -> 0.0097 h -> rounded up to 0.010
+        self.assertEqual(led[0]["gpu_hours"], 0.5)  # no per-run cap: the whole remaining budget is reserved
         self.assertLessEqual(led[1]["gpu_hours"], led[0]["gpu_hours"])
         job = self.job_out(rid)
         self.assertEqual((job["net"], job["split"], job["cwd"]), ("W = 1\n", "val", str(rdir / "job")))
@@ -218,11 +219,11 @@ class Run(AutoBase):
         self.assertEqual([e["kind"] for e in self.ledger()], ["reserve", "consume"])
 
     def test_timeout_kills_a_job_that_ignores_term(self):  # F-AUTO-TIME-1
-        code, out = self.run_job("ignore_term:60", wall=2)
+        code, out = self.run_job("ignore_term:60", max_s=2)  # the lead's own limit for this run
         self.assertEqual(code, 0)
         fin = self.finish(out["run_id"])
         self.assertEqual(fin["state"], "timeout")
-        self.assertLessEqual(fin["wall_s"], 2 + 5)  # SIGKILL 1 s before wall + grace: inside the reservation
+        self.assertLessEqual(fin["wall_s"], 2 + 5)  # SIGKILL 1 s before max_s + grace: inside the reservation
         self.assertGreaterEqual(fin["wall_s"], 2 + 5 - al.KILL_MARGIN_S - 0.2)
         led = self.ledger()
         self.assertEqual(led[1]["gpu_hours"] * 1000, al.milli_hours(fin["wall_s"]))
@@ -323,7 +324,7 @@ class Run(AutoBase):
         self.finish(out["run_id"])
 
     def test_budget_end_is_a_normal_end(self):  # F-AUTO-BUD-1
-        self.grant["budget"] = {"runs": 10, "gpu_hours": 0.025}  # 25 mh; a 30 s run reserves 10 mh
+        self.grant["budget"] = {"runs": 10, "gpu_hours": 0.006}  # 6 mh = 21.6 s
         self.write_grant()
         for seed in (1, 2):
             code, out = self.run_job("ok", seed=seed)
@@ -331,16 +332,23 @@ class Run(AutoBase):
             self.finish(out["run_id"])
         led = self.ledger()
         spent = sum(round(e["gpu_hours"] * 1000) for e in led if e["kind"] == "consume")
-        self.assertLessEqual(spent, 4)  # measured execution time is charged, not the reservations (20 mh)
+        self.assertLessEqual(spent, 2)  # measured execution time is charged, not the reservations
         code, st = self.call("status", *self.campaign_args())
         self.assertEqual(round(st["budget"]["gpu_hours_used"] * 1000), spent)
-        code, out = self.run_job("ok", seed=3, wall=600)  # 605 s -> 169 mh > what is left
+        left_s = (6 - spent) * 3.6
+        code, out = self.run_job("ignore_term:120", seed=3)  # runs longer than the budget allows
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out["reserved_gpu_hours"] * 1000, 6 - spent)
+        fin = self.finish(out["run_id"])
+        self.assertEqual(fin["state"], "timeout")  # stopped when the remaining budget ran out
+        self.assertLessEqual(fin["wall_s"], left_s)  # SIGTERM at left - grace, SIGKILL 1 s before the end
+        self.assertGreaterEqual(fin["wall_s"], left_s - al.KILL_MARGIN_S - 0.3)
+        led = self.ledger()
+        self.assertLessEqual(sum(round(e["gpu_hours"] * 1000) for e in led if e["kind"] == "consume"), 6)
+        code, out = self.run_job("ok", seed=4)
         self.assertEqual(code, 4)
         self.assertIn("budget exhausted", out["end"])
         self.assertEqual(self.ledger(), led)
-        code, out = self.run_job("ok", seed=3, wall=60)  # 65 s -> 19 mh fits
-        self.assertEqual(code, 0, out)
-        self.finish(out["run_id"])
 
     def test_run_count_cap(self):
         self.grant["budget"] = {"runs": 1, "gpu_hours": 0.5}
@@ -412,7 +420,7 @@ class Gate(AutoBase):
         self.write_grant()
         self.refused("outside the grant", mode="probe")
         self.refused("seed 9 is not in the approved", seed=9)
-        self.refused("--wall-s must be", wall=601)
+        self.refused("--max-s must be", max_s=0)
         self.grant["kinds"] = ["train"]
         self.write_grant()
         self.refused("kind eval is not allowed", kind="eval", seed=101)
@@ -450,7 +458,7 @@ class Gate(AutoBase):
         draft = self.td / "draft.json"
         code, out = self.call("draft-grant", "--approval", str(self.store / "approval-1.json"), "--campaign", "C001",
                               "--run-from", "1", "--run-to", "9", "--runs", "4", "--gpu-hours", "0.5",
-                              "--max-wall-s", "600", "--slot", "split=(train|val)", "--expires", LATER,
+                              "--slot", "split=(train|val)", "--expires", LATER,
                               "--out", str(draft))
         self.assertEqual(code, 0, out)
         g = json.loads(draft.read_text())
@@ -478,7 +486,9 @@ class Recovery(AutoBase):
         self.assertEqual(st["runs"][0]["state"], "interrupted")
         led = self.ledger()
         self.assertEqual([e["kind"] for e in led], ["reserve", "consume"])
-        self.assertEqual(led[1]["gpu_hours"], led[0]["gpu_hours"])
+        self.assertLessEqual(led[1]["gpu_hours"], 0.01)  # from its start until now, not the whole reservation
+        self.assertEqual(json.loads((rdir / "finish.json").read_text())["started_at"],
+                         json.loads((rdir / "launch.json").read_text())["started_at"])
         code, out2 = self.run_job("ok", seed=2)
         self.assertEqual((code, out2["run_id"]), (0, "R002"))
         self.finish("R002")
@@ -566,7 +576,7 @@ class Audit(AutoBase):
     def test_campaign_audit(self):  # F-AUTO-AUD-1
         rids = {}
         for mode, seed in (("ok", 1), ("fail", 2), ("ignore_term:60", 3)):
-            code, out = self.run_job(mode, seed=seed, wall=2 if mode.startswith("ignore") else 30)
+            code, out = self.run_job(mode, seed=seed, max_s=2 if mode.startswith("ignore") else None)
             self.assertEqual(code, 0, out)
             rids[mode] = out["run_id"]
             self.finish(out["run_id"])

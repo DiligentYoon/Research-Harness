@@ -81,7 +81,7 @@ echo "$REVIEWED_A  $A/$V" | sha256sum -c -                            # this dig
 Installing a new version does **not** revoke an earlier unexpired one. Budgets are counted per approval digest, so each version has its own cap. To withdraw a version, let it expire or ask for a superseding procedure; never edit or delete it.
 
 ## 2b. Per autonomous campaign: the grant (D-040, `docs/AUTONOMOUS.md`)
-An autonomous campaign needs an approval installed as above, used for nothing else, and an `autonomy/1` grant beside it. The lead prints a draft with `scripts/auto_launch.py draft-grant` (`approved_by` is `PENDING-HUMAN`). Review it against contract §6: campaign id, the approval digest, the RUN range, runs and GPU-hours (each at most the approval's), `max_wall_s`, `kill_grace_s`, kinds, the slot narrowing (held-out test must be unreachable), sandbox extras (writable caches, extra device nodes such as a render node), `gpu_shared` and expiry. Set `approved_by` to your name, then record the digest of the edited file.
+An autonomous campaign needs an approval installed as above, used for nothing else, and an `autonomy/1` grant beside it. The lead prints a draft with `scripts/auto_launch.py draft-grant` (`approved_by` is `PENDING-HUMAN`). Review it against contract §6: campaign id, the approval digest, the RUN range, runs and GPU-hours (each at most the approval's; there is no per-run time cap, a run may use what is left), `kill_grace_s`, kinds, the slot narrowing (held-out test must be unreachable), sandbox extras (writable caches, extra device nodes such as a render node), `gpu_shared` and expiry. Set `approved_by` to your name, then record the digest of the edited file.
 ```bash
 set -euo pipefail
 P=toy; [[ "$P" =~ ^[a-z0-9][a-z0-9_-]*$ ]]

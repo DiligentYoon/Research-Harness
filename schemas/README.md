@@ -229,8 +229,7 @@ These records are used only by Autonomous Research Mode. Human-directed records 
 | approval_sha256 | hex | The approval this grant extends, in the same store directory. That approval must have no line in the protected ledger (one approval, one mode) |
 | run_ids | `{"from": int, "to": int}` | Inclusive range of RUN numbers (`R<from>`…`R<to>`, ≥ 3 digits). Must not overlap another grant of the project |
 | budget | `{"runs": int ≥ 1, "gpu_hours": number}` | Each ≤ the approval's budget. GPU-hours are job wall time |
-| max_wall_s | int 60…86400 | Upper bound for a run's chosen `wall_s` |
-| kill_grace_s | int 5…600 | Time between TERM and KILL. Part of every reservation |
+| kill_grace_s | int 5…600 | Time between TERM and KILL, paid from the budget: a run gets SIGTERM `kill_grace_s` before its reservation ends. There is no per-run time cap; a run reserves the remaining budget (or the lead's `--max-s` + grace) |
 | kinds | non-empty subset of `["train", "eval"]` | Run kinds the lead may launch |
 | slots | object `{name: regex}` | Narrowing only: each name is a slot of the approval's template, and a value must full-match both regexes. Used, for example, to exclude held-out test evaluation |
 | sandbox | `{"rw_extra": [abs path], "devices_extra": [abs path under /dev]}` | Extra writable paths (e.g. a framework cache; never under `/run`, `/tmp` or `/var/tmp`, which are masked in the sandbox) and extra device nodes (e.g. a render node). The network namespace cannot be relaxed |
@@ -247,8 +246,8 @@ Location: `~/.research-harness/<project>/campaigns/<C>/budget.jsonl`. Written on
 
 ### finish/1 (`<runs-root>/<project>/<RUN>/finish.json`, create-only)
 `{"schema": "finish/1", "run_id", "run_sha256", "state": "exited" | "timeout" | "sandbox-failed" | "interrupted", "exit_code": int | null, "wall_s": number | null, "started_at": time | null, "ended_at": time | null}`, plus `finalized_at` for `interrupted`.
-- The supervisor writes it when the job ends. `exit_code` is the sandbox's exit status (a job ended by signal n shows 128 + n). `timeout` means the wall-time limit ended the job (SIGTERM at `wall_s`, SIGKILL after `kill_grace_s`). `sandbox-failed` means the sandbox never started the job.
-- `interrupted` is written later by `auto_launch.py` when it finds a launched RUN whose supervisor is gone (`exit_code`, `wall_s`, `started_at` and `ended_at` null; consumed at the full reservation).
+- The supervisor writes it when the job ends. `exit_code` is the sandbox's exit status (a job ended by signal n shows 128 + n). `timeout` means the run's limit L ended the job (the remaining budget or `--max-s` + grace: SIGTERM at L − `kill_grace_s`, SIGKILL at L − 1 s). `sandbox-failed` means the sandbox never started the job.
+- `interrupted` is written later by `auto_launch.py` when it finds a launched RUN whose supervisor is gone (`exit_code`, `wall_s` and `ended_at` null, `started_at` from `launch.json`; consumed from that start until the finalization, at most the reservation).
 - `exp_audit.py --auto-ledger` requires `finish.json` for every launched RUN and counts every state except `exited` with exit code 0 as a failed run (value null, an outcome value for it blocks), in every denominator. A seed may repeat within an arm (a rerun is a new RUN; every attempt counts).
 
 ### iteration/1 (lead writes; `<campaign dir>/iterations/I<n>.md`)

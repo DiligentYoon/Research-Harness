@@ -38,8 +38,10 @@ Unless contract §6 says otherwise, I001 runs the **baseline replicates** that t
    - If a check fails, fix it (it does not consume budget). If the iteration cannot be built, set `status: abandoned` and record why.
    - Set `status: built`.
 3. **RUN.** For each planned run (seeds from the contract count, smoke first if the change is risky):
-   `AL run CAMP --repo <repo> --commit <sha> --iteration I<n> --arm <name> --kind train|eval --seed <s> --split val --wall-s <s> [--slot name=value ...]`
-   - Choose `wall_s` from the expected duration plus a margin. The reservation is `wall_s` + grace; only the measured time is charged once the run ends.
+   `AL run CAMP --repo <repo> --commit <sha> --iteration I<n> --arm <name> --kind train|eval --seed <s> --split val [--max-s <s>] [--slot name=value ...]`
+   - The run's scale and stop condition are yours: training length, early stopping, a short **feasibility study** (`--max-s`, or a small iteration count) before a long **full training**. There is no per-run cap; a run may use all that is left.
+   - Before launching, compare the expected duration (written in DESIGN) with the remaining budget from `AL status`, and keep enough for the runs the iteration and the campaign still need (seeds, baseline replicates). A run that outruns the remaining budget is stopped (SIGTERM `kill_grace_s` before the budget ends): save checkpoints and metrics periodically so a stopped run still leaves evidence.
+   - Only the measured time is charged once the run ends.
    - Start `AL wait` as a background command to be notified when the job ends. Set `status: running`.
    - Exit 3 (`gpu busy`): a harness job or another GPU process is running. Start `AL wait --gpu-idle` in the background and retry; never touch the other process. Exit 4: a normal end (go to Stop rules). Exit 1 or 2: a boundary stop.
    - **While the GPU runs, work on CPU only:** analyze earlier runs, write records, design or build the next iteration on its own branch. Never start another GPU process; D-031 checks go through `AL exec`.

@@ -32,7 +32,8 @@
 <Why it should hold: mechanism, derivation (link a math-verification ledger if any), physical argument.>
 
 ## 4. Changes
-<Code and configuration changes (files under the editable prefixes) and training settings. The commit fills candidate_commit.>
+<Code and configuration changes (files under the editable prefixes) and training settings. The commit fills candidate_commit.
+Run plan: feasibility study and/or full training, training length, expected duration per run and in total, against the remaining budget.>
 
 ## 5. Metrics
 - Primary (contract §6, validation split): <names>
@@ -49,7 +50,7 @@
 - Otherwise: inconclusive.
 
 ## 8. Runs
-<RUN ids, arm, kind, seed, split, wall_s, finish state. Failed and interrupted runs included.>
+<RUN ids, arm, kind, seed, split, --max-s if any, expected vs measured duration, finish state. Failed and interrupted runs included.>
 
 ## 9. Results
 <Values from outcome records and tool output only. Primary metrics vs incumbent and baseline, with seed spread.>

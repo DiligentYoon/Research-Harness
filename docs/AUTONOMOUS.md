@@ -153,19 +153,21 @@ An approval used by a grant is not used in Human-directed Mode. `auto_launch.py`
 
 ### 5.1 Budget
 - **GPU-hours are execution time**: the wall-clock time of the job process, from start to exit, startup included. Training and GPU evaluation or recording runs share one ledger.
-- **Reservation = `wall_s + kill_grace_s`**, rounded up to 0.001 h, where `wall_s ≤ grant.max_wall_s` is chosen per run. Deadlines are absolute from the job's start (sandbox setup counts): SIGTERM to the job at `wall_s`, SIGKILL at `wall_s + kill_grace_s − 1 s`, which ends the whole sandbox and leaves one second for teardown inside the reservation.
+- **No per-run time cap.** A real training run may take hours; how long a run trains and when it stops is the lead's research decision (its own iteration count, an early-stop rule in the editable code, or an optional `--max-s` for a short feasibility study). The expected duration is planning information written in the iteration record, not a limit.
+- **Reservation = the whole remaining GPU budget** (jobs run one at a time, so nothing else needs it), or `--max-s + kill_grace_s` if the lead set a shorter limit for this run. Call this limit L. Deadlines are absolute from the job's start (sandbox setup counts): SIGTERM to the job at `L − kill_grace_s`, SIGKILL at `L − 1 s`. So a job that would outrun the budget is stopped when the budget is used up, and the grace period is paid from the budget.
 - **Consume = measured** wall time from the supervisor's monotonic clock, rounded up to 0.001 h and never capped (if teardown ever took longer, the ledger shows it).
 - **Used** = the measured time of every finished run plus the reservation of every open run; a released run uses nothing. The reservation only holds budget for the run in flight.
-- A reservation is refused when `runs used + 1 > budget.runs` or `hours used + reservation > budget.gpu_hours`. This refusal is the normal end of a campaign (§7).
+- A run is refused when `runs used + 1 > budget.runs` or when less than `kill_grace_s + 1 s` of GPU budget is left. This refusal is the normal end of a campaign (§7).
+- The campaign's grant and approval are checked at launch. A run that is still going when they expire finishes within its reservation.
 
 ### 5.2 `auto_launch.py run` (one call per GPU job)
-Arguments: grant, approval, campaign directory, repo, candidate commit, iteration id, arm, kind, seed, split, `wall_s`, slot values (`run_id`, `seed` and `split` slots are filled by the tool).
+Arguments: grant, approval, campaign directory, repo, candidate commit, iteration id, arm, kind, seed, split, optional `--max-s`, slot values (`run_id`, `seed` and `split` slots are filled by the tool).
 1. Refuse `--split test`. Take the host GPU lock `~/.research-harness/gpu.lock` (`flock`, non-blocking). If it is held, exit 3 (`gpu busy`).
 2. Read the grant and approval as root-owned trusted files. Check that the grant binds the approval digest, that both are signed and unexpired, that the grant budget ≤ the approval budget, that the protected ledger has no line for this approval, and that the campaign directory has the grant's campaign name and no `STOP` file.
 3. If `grant.gpu_shared` is false, `nvidia-smi --query-compute-apps` must list nothing; otherwise exit 3 (`gpu busy`). The lead waits (`wait --gpu-idle`) and retries. This is not a stop, and the harness never touches that process.
 4. Finalize any open RUN of this campaign left by an earlier session (§5.4).
-5. Check the kind, seed, `wall_s` and the candidate boundary on verified git objects: frozen files, the contract digest, the editable surface and gitlinks against `base_tree`, and dependency checkouts.
-6. Under the ledger lock: check the budget, take the next free RUN ID in the grant's range, build the packet (`run/1`, `task_id` = iteration id) with the slots filled and checked (`check_argv` and the grant's narrowing).
+5. Check the kind, seed and the candidate boundary on verified git objects: frozen files, the contract digest, the editable surface and gitlinks against `base_tree`, and dependency checkouts.
+6. Under the ledger lock: check the budget and compute the limit L, take the next free RUN ID in the grant's range, build the packet (`run/1`, `task_id` = iteration id) with the slots filled and checked (`check_argv` and the grant's narrowing).
 7. Create `<runs-root>/<project>/<RUN>/` exclusively, export the commit to `src/` from verified git blobs, check that it re-hashes to the commit's tree, make it read-only, create `job/`.
 8. Write the packet to `<campaign>/runs/<RUN>.json` (create-only), append the `plan/1` line, then the `reserve` line (fsync).
 9. Start the detached supervisor (new session), handing it the locked GPU lock. It writes `launch.json` (`launch/1` with `mode: "auto"` and `grant_sha256`), runs the job in the sandbox, writes `finish.json` (`finish/1`), appends `consume`, and exits, which releases the lock. `run` returns at once with the RUN ID and the supervisor pid.
