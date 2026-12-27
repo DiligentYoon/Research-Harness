@@ -14,7 +14,7 @@ Design in brief:
 - A workspace-local file channel carries tasks and results, because Codex's sandbox cannot reach the Herdr socket. Acceptance records live in a lead store outside every worker checkout.
 - Delegated work is accepted only after deterministic re-runs of every mandatory check in the Codex sandbox (independent checks in parallel). Critical and research-critical work also needs a structured review by a different model family on the same immutable commit; the two run independently. Review findings are claims the lead validates (CONFIRMED / FALSE / UNVERIFIED) before anything is fixed.
 - Token usage is recorded per stage from what each agent interface reports; it is observed, not yet optimized.
-- Superpowers (allowlist) supplies engineering method. Thin harness skills supply the rest: implementation, cross-model-review, file-channel, research-contract, experiment-loop, math-verification.
+- Superpowers (allowlist) supplies engineering method. Thin harness skills supply the rest: implementation, cross-model-review, file-channel, research-contract, experiment-loop, math-verification, research-discussion (an advisory cross-family research discussion).
 - Human-approved contract payloads and the checker are root-owned and never root-executed.
 - Every research simulator or GPU launch is human-operated; bounded implementation checks are the only exceptions.
 - Hardware is never operated by an agent.

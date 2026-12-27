@@ -41,20 +41,6 @@ Rules:
   - per arm, no duplicate seed, every seed is in --seeds, and every --seeds entry is covered;
   - split rules: kind train must not use split test; selected_on is null or "val"; an eval run on
     "test" with selected_on "val" or null is an authorized held-out evaluation.
-Autonomous mode (D-040): --auto-ledger PATH replaces --budget. PATH is the campaign ledger that
-auto_launch.py keeps in the lead store (user-owned, read as a plain file). Then:
-  - --eval-split must be val; any plan line on the test split blocks (held-out test is Human-directed);
-  - evidence counts runs of kind train and eval on val (a train run's outcome metric is computed on the
-    split named in its plan line);
-  - every launched RUN needs its <runs-root>/<RUN>/finish.json (finish/1, bound to the packet); until
-    it exists the RUN holds (`auto_launch.py status` finalizes a stopped one). A RUN whose finish.json is
-    not "exited" with exit code 0 (timeout, sandbox-failed, interrupted, or a non-zero exit) counts as
-    failed, value null, with or without an outcome record; an outcome claiming a value for such a RUN
-    blocks. A reservation without launch.json holds until `auto_launch.py status` finalizes it;
-  - a seed may appear more than once in an arm: a rerun after a failure is a new RUN, and every attempt
-    stays in the denominator;
-  - selection on val is the campaign's design (results are exploratory), so the same-split
-    selection rule is not applied.
 This checks structure and accounting only. Statistics, intervals, and the decision are reviewed
 separately (experiment-loop step 7-8). Exit 0 = admissible; 1 = blocked or held; 2 = input error.
 """
@@ -168,8 +154,7 @@ def read(path: str, what: str) -> bytes | None:
         raise Bad(f"{what}: {e}") from None
 
 
-def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str,
-           auto: bool = False) -> tuple[dict, list[str]]:
+def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str) -> tuple[dict, list[str]]:
     """Return ({RUN: (state, value)} for reserved RUNs, reasons)."""
     reasons, state = [], {}
     for rid, p in sorted(plan.items()):
@@ -206,10 +191,6 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
             else:
                 state[rid] = ("released", None)
             continue
-        if lj is None and auto:
-            reasons.append(f"{rid}: reserved without launch.json; run auto_launch.py status to finalize it; hold")
-            state[rid] = ("ambiguous", None)
-            continue
         if lj is None:
             reasons.append(f"{rid}: reserved without launch.json: ambiguous, hold for the human "
                            "(never relaunch or release on the agent side)")
@@ -232,30 +213,6 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
             else:
                 state[rid] = ("launch-failed", None)
             continue
-        if auto:
-            try:
-                fj = read_under(runs_root, [rid, "finish.json"], f"{rid} finish.json")
-            except Bad as e:
-                reasons.append(f"{rid}: {e}; hold")
-                continue
-            if fj is None:
-                reasons.append(f"{rid}: launched without finish.json: live or not finalized "
-                               "(run auto_launch.py status); hold")
-                state[rid] = ("pending", None)
-                continue
-            fin = jtry(fj, f"{rid} finish.json")
-            if not isinstance(fin, dict) or fin.get("schema") != "finish/1" \
-                    or fin.get("run_id") != rid or fin.get("run_sha256") != p["run_sha256"]:
-                reasons.append(f"{rid}: finish.json is malformed or not bound to this packet; hold")
-                continue
-            if not (fin.get("state") == "exited" and fin.get("exit_code") == 0):
-                o = jtry(oc, f"outcome {rid}") if oc is not None else None
-                if isinstance(o, dict) and o.get("value") is not None:
-                    reasons.append(f"{rid}: outcome claims a value but finish.json records "
-                                   f"{fin.get('state')} (exit {fin.get('exit_code')}); a failed run has no value")
-                    continue
-                state[rid] = ("failed", None, None)
-                continue
         if oc is None:
             reasons.append(f"{rid}: launched without an outcome record: pending, hold")
             state[rid] = ("pending", None)
@@ -289,7 +246,7 @@ def derive(plan: dict, budget: dict, packets: str, outcomes: str, runs_root: str
 
 
 def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, arms, seeds,
-          eval_split="test", auto=False) -> list[str]:
+          eval_split="test") -> list[str]:
     plan = parse_plan(plan_text)
     if budget_text and not budget_text.endswith("\n"):
         raise Bad("budget ledger does not end with a newline (interrupted append?); reconcile first")
@@ -297,11 +254,8 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
         budget = cc.parse_ledger(budget_text)
     except cc.Reject as e:
         raise Bad(f"budget ledger: {e}") from None
-    state, reasons = derive(plan, budget, packets, outcomes, runs_root, auto)
-    kinds = ("train", "eval") if auto else ("eval",)
+    state, reasons = derive(plan, budget, packets, outcomes, runs_root)
     for rid, p in sorted(plan.items()):
-        if auto and p["split"] == "test":
-            reasons.append(f"{rid}: autonomous campaigns never use the test split (Human-directed only)")
         if p["selected_on"] not in (None, "val"):
             reasons.append(f"{rid}: selected_on {p['selected_on']!r}; checkpoints are selected on val only")
         if p["kind"] == "train" and p["split"] == "test":
@@ -319,16 +273,11 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
     if sorted(claim["n"]) != sorted(arms) or sorted(claim["values"]) != sorted(arms):
         reasons.append("claim n and values must have exactly the contract arms as keys")
     for rid, p in sorted(plan.items()):
-        if not auto and p["kind"] == "eval" and p["split"] == eval_split and p["selected_on"] == eval_split:
+        if p["kind"] == "eval" and p["split"] == eval_split and p["selected_on"] == eval_split:
             reasons.append(f"{rid}: checkpoint selected on the evaluation split {eval_split!r}; not held-out evidence")
-    if auto:  # every launched RUN of a claimed arm belongs in its denominator, so none may sit on another split
-        for rid, s in sorted(state.items()):
-            if plan[rid]["arm"] in arms and plan[rid]["split"] != eval_split and s[0] in ("launch-failed", "ok", "failed"):
-                reasons.append(f"{rid}: arm {plan[rid]['arm']} ran on split {plan[rid]['split']!r}; every RUN of a "
-                               f"claimed arm is on {eval_split!r} so that none drops out of the denominator")
     for arm in arms:
         counted = {rid: s for rid, s in state.items()
-                   if plan[rid]["arm"] == arm and plan[rid]["kind"] in kinds and plan[rid]["split"] == eval_split
+                   if plan[rid]["arm"] == arm and plan[rid]["kind"] == "eval" and plan[rid]["split"] == eval_split
                    and s[0] in ("launch-failed", "ok", "failed")}
         vals = claim["values"].get(arm)
         if not isinstance(vals, dict):
@@ -351,7 +300,7 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
                 reasons.append(f"{rid}: claimed value {v} differs from the evidence value {s[1]}")
         run_seeds = [plan[r]["seed"] for r in counted]
         dup = sorted({s for s in run_seeds if run_seeds.count(s) > 1})
-        if dup and not auto:
+        if dup:
             reasons.append(f"arm {arm}: duplicate seeds {dup}")
         if set(run_seeds) - set(seeds):
             reasons.append(f"arm {arm}: seeds {sorted(set(run_seeds) - set(seeds))} are not contract seeds")
@@ -363,11 +312,9 @@ def audit(plan_text, budget_text, packets, outcomes, runs_root, claim, primary, 
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for k in ("--plan", "--packets", "--outcomes", "--runs-root", "--primary-metric", "--eval-split", "--claim"):
+    for k in ("--plan", "--packets", "--outcomes", "--budget", "--runs-root", "--primary-metric", "--eval-split",
+              "--claim"):
         ap.add_argument(k, required=True)
-    ledger = ap.add_mutually_exclusive_group(required=True)
-    ledger.add_argument("--budget", help="the protected budget/1 ledger (Human-directed Mode)")
-    ledger.add_argument("--auto-ledger", help="an autonomous campaign's ledger (D-040)")
     ap.add_argument("--arms", nargs="+", required=True)
     ap.add_argument("--seeds", nargs="+", type=int, required=True)
     return ap
@@ -391,10 +338,6 @@ def read_budget(path: str, trusted_uid: int) -> bytes:
 
 def main(argv=None, trusted_uid: int = 0) -> int:
     ns = parser().parse_args(argv)
-    auto = ns.auto_ledger is not None
-    if auto and ns.eval_split != "val":
-        print(json.dumps({"error": "autonomous campaigns are evaluated on val (--eval-split val)"}), file=sys.stderr)
-        return 2
     if ns.eval_split not in ("val", "test"):
         print(json.dumps({"error": "--eval-split must be a held-out split: val or test (never train)"}),
               file=sys.stderr)
@@ -403,14 +346,9 @@ def main(argv=None, trusted_uid: int = 0) -> int:
         plan, claim = read(ns.plan, "plan"), read(ns.claim, "claim")
         if plan is None or claim is None:
             raise Bad("plan and claim files must exist")
-        if auto:
-            budget = read(ns.auto_ledger, "campaign ledger")
-            if budget is None:
-                raise Bad("the campaign ledger must exist")
-        else:
-            budget = read_budget(ns.budget, trusted_uid)
+        budget = read_budget(ns.budget, trusted_uid)
         reasons = audit(plan.decode("utf-8"), budget.decode("utf-8"), ns.packets, ns.outcomes, ns.runs_root,
-                        jload(claim, "claim"), ns.primary_metric, ns.arms, ns.seeds, ns.eval_split, auto)
+                        jload(claim, "claim"), ns.primary_metric, ns.arms, ns.seeds, ns.eval_split)
     except (Bad, UnicodeDecodeError) as e:
         print(json.dumps({"error": str(e)}), file=sys.stderr)
         return 2

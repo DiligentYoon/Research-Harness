@@ -80,24 +80,6 @@ echo "$REVIEWED_A  $A/$V" | sha256sum -c -                            # this dig
 ```
 Installing a new version does **not** revoke an earlier unexpired one. Budgets are counted per approval digest, so each version has its own cap. To withdraw a version, let it expire or ask for a superseding procedure; never edit or delete it.
 
-## 2b. Per autonomous campaign: the grant (D-040, `docs/AUTONOMOUS.md`)
-An autonomous campaign needs an approval installed as above, used for nothing else, and an `autonomy/1` grant beside it. The lead prints a draft with `scripts/auto_launch.py draft-grant` (`approved_by` is `PENDING-HUMAN`). Review it against contract §6: campaign id, the approval digest, the RUN range, runs and GPU-hours (each at most the approval's; there is no per-run time cap, a run may use what is left), `kill_grace_s`, kinds, the slot narrowing (held-out test must be unreachable), sandbox extras (writable caches, extra device nodes such as a render node), `gpu_shared` and expiry. Set `approved_by` to your name, then record the digest of the edited file.
-```bash
-set -euo pipefail
-P=toy; [[ "$P" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
-A=/var/lib/research-approvals/$P
-G=autonomy-1.json; [[ "$G" =~ ^autonomy-[0-9]+\.json$ ]]
-REVIEWED_G=""   # paste: sha256 you recorded after reviewing and signing the draft
-[[ "$REVIEWED_G" =~ ^[0-9a-f]{64}$ ]]
-echo "$REVIEWED_G  $HOME/grant.reviewed.json" | sha256sum -c -
-test ! -e "$A/$G"
-sudo /usr/bin/install -o root -g root -m 0644 ~/grant.reviewed.json "$A/$G"
-echo "$REVIEWED_G  $A/$G" | sha256sum -c -
-```
-**One sign-off (D-041, preferred).** The lead instead prepares one `scripts/install_campaign.py` invocation in a small shell file. It names the reviewed approval draft with its sha256, the approval and grant file names, the grant parameters, and optionally the previous approval with its sha256 for a diff. You run it as the ordinary user (`bash <file>`). It checks every pin and refuses existing targets. It validates the approval and the grant with the same validators as above before it asks anything. It then shows the scope, including the diff from the previous approval, and asks your name and a final `yes`. Finally it signs, installs both files root-owned with `sudo /usr/bin/install`, and verifies the installed digests and the binding. It never overwrites or deletes and grants no standing sudo. `--init-project` also creates the project directory and an empty ledger, as in §2. The manual blocks above remain valid.
-
-Nothing else is installed for a campaign: the campaign ledger and records live in the lead store, and `auto_launch.py` runs from the harness checkout as the ordinary user. To stop a campaign early, create `<campaign dir>/STOP` (the running job finishes; no new job starts).
-
 ## 3. Per run: export, seal, reserve, launch (step 3.6; every simulator/GPU run, D-012)
 The lead prepares `experiments/runs/<RUN>.json` (`run/1`) and states its RUN, commit, tree and packet sha256 in its report. **Operator rules:**
 - One human operator handles a given project's ledger at a time: reserve, launch and finalize are never interleaved by two people.

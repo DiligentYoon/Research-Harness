@@ -17,10 +17,11 @@ round starts, the previous review and disposition must pass the gate's own recor
 (validate_review, validate_disposition, the disposition bound to that review with an entry per
 finding); otherwise the run is refused, so a formatting error is fixed in its own round.
 
---kind discussion (D-040) runs a research discussion instead of a code review, with the same runner
-guarantees: the reviewer gets the discussion procedure (skills/autonomous-research/DISCUSSION.md)
-and format (schemas/README.md), must answer with a discussion/1 record for exactly --commit and
---tree, and the manifest carries "kind": "discussion". Image evidence (.png, .jpg, .jpeg, .webp) is
+--kind discussion (D-042) runs a research discussion instead of a code review, with the same runner
+guarantees: the partner gets the discussion procedure (skills/research-discussion/PARTNER.md) and
+format (schemas/README.md), must answer with a discussion/1 record for exactly --commit and --tree,
+and the manifest carries "kind": "discussion". The subject is free (a result, an algorithm design, a
+derivation, a research direction); the request says what it is. Image evidence (.png, .jpg, .jpeg, .webp) is
 also attached to the codex prompt with -i; the claude backend reads images from inputs/ itself.
 review_check.py never consumes a discussion: it is advisory (D-039 Level B/C).
 --evidence-dir DIR adds every regular file under DIR (no symlinks; at most 300 files, 512 MiB) as
@@ -240,8 +241,8 @@ EVIDENCE_DIR_MAX_BYTES = 512 << 20
 DISCUSSION_KEYS = {"schema", "id", "iteration", "round", "target_commit", "target_tree", "reviewer_family",
                    "interpretation", "hypothesis_assessment", "expected_vs_actual", "alternative_explanations",
                    "proposals", "next_hypotheses", "disagreements", "evidence_used"}
-ASSESSMENTS = ("supported", "refuted", "inconclusive", "cannot-tell")
-PROPOSAL_KINDS = ("reward", "algorithm", "analysis", "experiment")
+ASSESSMENTS = ("supported", "refuted", "inconclusive", "cannot-tell", "not-applicable")
+PROPOSAL_KINDS = ("reward", "algorithm", "analysis", "experiment", "math", "direction")
 
 
 def evidence_dir(root, start: int) -> dict:
@@ -270,7 +271,7 @@ def evidence_dir(root, start: int) -> dict:
     return out
 
 
-ITERATION_ID = re.compile(r"I[0-9]{3,}|campaign")
+SUBJECT_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # discussion/1 "iteration": a free label
 
 
 def is_discussion(data: bytes, commit: str, tree: str, rnd: int) -> bool:
@@ -284,7 +285,7 @@ def is_discussion(data: bytes, commit: str, tree: str, rnd: int) -> bool:
     lists = ("alternative_explanations", "next_hypotheses", "disagreements", "evidence_used")
     return (rec["target_commit"] == commit and rec["target_tree"] == tree
             and type(rec["round"]) is int and rec["round"] == rnd and rec["hypothesis_assessment"] in ASSESSMENTS
-            and isinstance(rec["iteration"], str) and ITERATION_ID.fullmatch(rec["iteration"]) is not None
+            and isinstance(rec["iteration"], str) and SUBJECT_LABEL.fullmatch(rec["iteration"]) is not None
             and all(isinstance(rec[k], str) for k in ("id", "iteration", "reviewer_family", "interpretation",
                                                       "expected_vs_actual"))
             and all(isinstance(rec[k], list) and all(isinstance(x, str) for x in rec[k]) for k in lists)
@@ -302,8 +303,8 @@ def discussion_prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
         *(f"- {path} sha256 {digest}" for path, digest in listed),
         "discussion-procedure.md says how to work, discussion-format.md (section discussion/1) what to return, "
         "request.md what this discussion is about. Image inputs are attached to this prompt as well.",
-        "Form your own reading of the raw evidence (curves, metrics, time series, frames, code) before you read the "
-        "lead's draft analysis.",
+        "Form your own reading of the raw evidence (metrics, curves, time series, frames, derivations, code) before "
+        "you read the lead's draft analysis.",
         "Do not modify any file. Do not request approval for any command.",
         "Your final message is the result: a discussion/1 record as the first ```json block, then free text.",
     ])
@@ -744,12 +745,12 @@ def run_held(ns) -> int:
         check_links(repo, ns.commit)
         if ns.kind == "discussion":
             if ns.round not in (1, 2):
-                raise Refused("a discussion has round 1 or 2 (D-040)")
+                raise Refused("a discussion has round 1 or 2 (D-042)")
             if ns.previous_disposition:
                 raise Refused("a discussion has no disposition; give the earlier round with --previous-review")
             files = {"request.md": read(ns.request, "--request"),
                      "discussion-format.md": read(HARNESS / "schemas" / "README.md", "discussion format"),
-                     "discussion-procedure.md": read(HARNESS / "skills" / "autonomous-research" / "DISCUSSION.md",
+                     "discussion-procedure.md": read(HARNESS / "skills" / "research-discussion" / "PARTNER.md",
                                                      "discussion procedure")}
         else:
             files = {"request.md": read(ns.request, "--request"),

@@ -51,7 +51,6 @@ The lead sets the tier. Raising it is free; lowering a Critical item needs a wri
 | Core algorithm or math | cross-model review |
 | Evaluator, dataset, primary metric | strict cross-model review (research-critical routing) |
 | Hardware command path, safety boundary | the full Critical gate |
-| A candidate inside an approved autonomous editable surface | boundary check, tests, research discussion (D-040) |
 
 Run the full suite only when a shared runner, a shared interface, a protection or a core validator changed.
 

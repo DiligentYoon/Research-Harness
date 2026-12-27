@@ -367,7 +367,7 @@ class DraftApproval(Gate):
             self.draft(**{"--commit": "no-such-rev"})
 
     def test_a_sealed_entry_command_is_checked_as_it_runs(self):
-        """A first campaign run once failed at sealed_entry: the script was given as {snapshot}/..., which
+        """A run once failed at sealed_entry: the script was given as {snapshot}/..., which
         the launcher renders absolute. The draft applies sealed_entry's own rules before approval."""
         def tpl(*mid, script="policy/run.py"):
             return json.dumps(["/usr/bin/python3", "-I", str(ROOT / "scripts" / "sealed_entry.py"), *mid, "--",

@@ -101,15 +101,14 @@ Rules:
 ```
 Research_harness/
   README.md  AGENTS.md  CLAUDE.md (@AGENTS.md + Claude notes)
-  docs/      ARCHITECTURE · DECISIONS · USAGE · SETUP · PROTECTED_OPS · AUTONOMOUS (D-040)
+  docs/      ARCHITECTURE · DECISIONS · USAGE · SETUP · PROTECTED_OPS
   schemas/   record formats (task, result, acceptance, approval, run, budget, ...) + examples
   skills/    implementation · cross-model-review · file-channel ·
-             research-contract · experiment-loop · math-verification ·
-             autonomous-research (D-040) ·
+             research-contract · experiment-loop · math-verification · research-discussion ·
              vendor/ (pinned third-party skills, INVENTORY.jsonl)
-  scripts/   channel_accept.py (lead acceptance) · review_run.py (one review round) · review_check.py (review gate) ·
+  scripts/   channel_accept.py (lead acceptance) · review_run.py (one review or discussion round) · review_check.py (review gate) ·
              usage_record.py ·
-             exp_audit.py · redact.py · auto_launch.py (autonomous campaign jobs, D-040) ·
+             exp_audit.py · redact.py ·
              draft_approval.py · protected: contract_check.py, research_launch.py, sealed_entry.py
   templates/ project-overlay/ (placeholder files for a target repository) · status line
   envs/      the CPU analysis environment for math checks (resolution + self-check)
@@ -166,8 +165,6 @@ Dependencies outside the snapshot (interpreters, frameworks, submodules managed 
 
 **Long-term direction (human, 2026-12-14):** human-operated launches are an initial restriction. Budget-constrained agent-launched experiments need an isolated runner with no hardware access and passing fixtures first, and a separate human decision. Not implemented.
 
-**Autonomous Research Mode (D-040, accepted 2026-12-22; `docs/AUTONOMOUS.md`):** a researcher-approved campaign (contract §6, approval, `autonomy/1` grant) inside which the lead runs the research loop and launches single-GPU jobs through `auto_launch.py` in a no-network job sandbox. Threat model A (trusted lead). This section describes Human-directed Mode, which applies outside a campaign.
-
 ### Recovery
 A RUN reserved but without a job identity is **ambiguous**. It is held for the human; budget is never reclaimed on a missing PID alone.
 
@@ -203,6 +200,9 @@ Each round runs through `review_run.py` (D-037): identity from `--commit`/`--tre
 | Review, disposition and gate records | durable (lead store) |
 | Commit and tree | the immutable identity of what was reviewed |
 | `review_check.py` | the semantic authority |
+
+### W5 Research discussion (skill `research-discussion`, D-042)
+An advisory cross-family reading of a research question: an experiment result, a hypothesis, an algorithm design, a derivation or a research direction. `review_run.py --kind discussion` runs it with the same runner guarantees as a review round (fresh process, exact commit and tree, inputs and evidence bound by digest, create-only `discussion/1` plus a `review-run/1` manifest with `"kind": "discussion"`); images in the evidence are attached to the prompt. At most two rounds. It is never an acceptance gate: `review_check.py` does not read it, and the lead records where it follows or overrules it.
 
 ### Final gate: verification and review in parallel
 ```
@@ -260,4 +260,4 @@ Each item is a question with a test pattern. Projects pick the relevant ones; th
 Fixture specs: `evals/fixtures/README.md`. The single-agent vs multi-agent comparison (`evals/README.md`) is separate from the gate and assumes no superiority.
 
 ## 13. Deliberately absent
-No custom orchestrator, scheduler, DB, tracker, dashboard, MCP server, auto-retry daemon, signatures, theorem-prover toolchain, or experiment-tracking server (D-009). No agent-launched research runs outside an autonomous campaign (D-012, D-040; `docs/AUTONOMOUS.md`).
+No custom orchestrator, scheduler, DB, tracker, dashboard, MCP server, auto-retry daemon, signatures, theorem-prover toolchain, or experiment-tracking server (D-009). No agent-launched research runs (D-012; D-040 withdrawn by D-042).
