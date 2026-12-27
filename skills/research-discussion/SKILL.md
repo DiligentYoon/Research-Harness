@@ -19,14 +19,17 @@ Do not discuss what the result cannot change: a replicate of a setup already dis
 - Write analysis outputs straight into that directory, so nothing is copied or renamed. Keep raw series (CSV, NPZ) next to their plots so the partner can check them. Keep exploratory output it does not need elsewhere.
 - Images (`.png`, `.jpg`, `.jpeg`, `.webp`) are attached to the codex prompt with `-i`; the claude backend reads them from its inputs. Neither model takes video: turn video into frame sheets (`ffmpeg ... -vf "fps=1,scale=480:-1,tile=4x2" -frames:v 1 <sheet>.png`) and name the time of each frame.
 - For a result, include what was written before the run (hypothesis, predictions, criteria) as its own file. For a design or derivation, include the design note or the derivation ledger. Put your draft interpretation in a separate file named to be read last (e.g. `90-lead-analysis.md`).
-- Numbers come from records and tools, never typed from memory. Run `redact.py --check` on the evidence directory before the run.
+- Numbers come from records and tools, never typed from memory. Before the run, check every file the runner will send; `redact.py --check` takes file paths, not a directory (with no path it checks nothing):
+  `find <evidence dir> -type f -print0 | xargs -0 -r /usr/bin/python3 -I -S -B <harness>/scripts/redact.py --check`
+  A non-zero exit (a file that would be redacted, or an unreadable one) stops the run until the file is fixed.
 
 ## Split the analysis, not the conclusion
 Give the partner a lens of its own in the request: for example, you take the decision metric and the learning trends, and the partner takes the physical behaviour, failure modes and anomalies in the time series and frames. Do not have both run the same analysis. On the point that decides the question, both still judge from the raw evidence.
 
 ## Run
-Write the request from `templates/DISCUSSION-REQUEST.md`: the subject label, the context, the evidence list and the question, without your answer. Then:
+Write the request from `templates/DISCUSSION-REQUEST.md`: the subject label, the context, the evidence list and the question, without your answer. Then (the `--out` directory must exist):
 ```
+mkdir -p <store>/discussions
 /usr/bin/python3 -I -S -B <harness>/scripts/review_run.py run --kind discussion --repo <repo> \
   --commit <40-hex> --tree <40-hex> --request <request.md> --out <store>/discussions/<label>.r1.md \
   --author-family claude --codex <abs native codex path> --evidence-dir <evidence dir>
