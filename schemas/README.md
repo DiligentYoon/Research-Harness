@@ -92,9 +92,9 @@ Markdown file whose first block is a ```json record; free text may follow. Templ
 | risk_surfaces | list | Distinct values of `interface`, `state`, `concurrency`, `timing`, `resource-lifetime`, `persistence`, `security`, `safety`, `hardware-command-path`, `research-integrity` |
 | findings | list | `{"id": "F<n>", "severity": "BLOCKING" \| "MAJOR" \| "MINOR", "location", "rule": "R-<nn>" \| null, "invariant", "scenario", "evidence"}` |
 | coverage | list | `{"criterion", "verifier": str \| null}`; null = not covered |
-| prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of any earlier round not yet closed, `{"round", "id", "status": "resolved" \| "unresolved" \| "withdrawn"}`. `resolved` needs a reviewed tree that differs from the one the finding was made on; `withdrawn` is refused for a CONFIRMED finding; `unresolved` carries it to the next round |
+| prior_findings | list | Round ≥ 2: every BLOCKING/MAJOR finding of any earlier round not yet closed, `{"round", "id", "status": "resolved" \| "unresolved" \| "withdrawn"}`. `resolved` needs a reviewed tree that differs from the one the finding was made on; `withdrawn` is refused for a CONFIRMED finding; `unresolved` carries it to the next round. `review_run.py` lists these findings for the reviewer in `review-prefill.json` |
 | reproduction | null or object | `{"quantity", "reported", "reproduced", "match": bool}`; the first three are non-empty strings; writing numbers with their unit (e.g. `"81,521 tokens"`) is recommended, not required |
-| verdict | `"approve"` \| `"reject"` | |
+| verdict | `"approve"` \| `"reject"` | `reject` only for a BLOCKING or MAJOR finding (new, or an earlier one still `unresolved`); MINOR findings alone give `approve` |
 
 ## review-run/1 (`scripts/review_run.py`; published create-only at `<--out>.run.json` before the review itself; D-038, D-039)
 
@@ -214,3 +214,20 @@ Identity never changes: a second line for the same RUN is refused. Status is der
 `value` is null unless the run succeeded. Every artifact must exist under the run dir with that digest.
 
 Examples: `schemas/examples/{valid,invalid}/`. Every invalid example states the rule it violates in its filename.
+
+## discussion/1 (`review_run.py --kind discussion`; skill `research-discussion`, D-042; written where the lead keeps the decision it informs, e.g. the lead store `discussions/<label>.r<k>.md`)
+A Markdown file whose first block is a fenced ```json record with exactly the fields below. The runner publishes it with a `review-run/1` manifest that carries `"kind": "discussion"` and, as `inputs`, `request_sha256`, `format_sha256`, `procedure_sha256`, `previous_round_sha256` and the evidence list. `review_check.py` never consumes discussions: they are advisory (D-039 Level B/C).
+
+| Field | Type | Rule |
+|---|---|---|
+| schema, id, iteration, round | `"discussion/1"`, string, string `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, 1 or 2 | `iteration` is the subject label the request gives (an EXP note, a design, a derivation, a topic; records written under D-040 carry an iteration id). Round 2 only on a decision-relevant disagreement |
+| target_commit, target_tree | 40-hex | Equal the runner's `--commit` and `--tree` |
+| reviewer_family | string | As in `review/1`; the manifest is authoritative |
+| interpretation | string | Independent reading of the evidence |
+| hypothesis_assessment | `supported` \| `refuted` \| `inconclusive` \| `cannot-tell` \| `not-applicable` | `not-applicable` when no hypothesis is under test (a design, a derivation, a direction) |
+| expected_vs_actual | string | Where the results differ from the recorded predictions, and why; without predictions, where a design or derivation departs from its claim |
+| alternative_explanations | list of strings | |
+| proposals | list `{"kind": "reward" \| "algorithm" \| "analysis" \| "experiment" \| "math" \| "direction", "text"}` | |
+| next_hypotheses | list of strings | Each falsifiable |
+| disagreements | list of strings | Points where the reviewer disagrees with the lead's draft analysis |
+| evidence_used | list of strings | Input names the reviewer actually examined (frame sheets included) |

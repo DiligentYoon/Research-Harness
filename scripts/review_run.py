@@ -4,7 +4,29 @@
   review_run.py run --repo DIR --commit OID --tree OID --request FILE --out FILE --author-family LABEL
                     (--codex PATH | --claude PATH | [--backend B] --exe PATH) [--model NAME] [--round N]
                     [--previous-review FILE SHA256] [--previous-disposition FILE SHA256]
-                    [--evidence FILE SHA256]... [--timeout S]
+                    [--evidence FILE SHA256]... [--evidence-dir DIR] [--timeout S]
+                    [--kind review|discussion] [--review-id ID] [--diff-base OID] [--extra-round-reason TEXT]
+
+A code review (the default kind) also gets review-prefill.json: the review/1 fields the runner
+determines (round, target, families, previous digests, diff_base, project_rules path and digest, and
+the id and extra_round_reason when given) to copy verbatim, and exactly the BLOCKING/MAJOR findings
+still open after the previous review for the reviewer to give a status. After publication the
+summary's record_check reports, apart from code findings, whether the record meets the review/1 rules
+and the prefill; it never decides publication, and review_check.py stays the gate. Before a later
+round starts, the previous review and disposition must pass the gate's own record validators
+(validate_review, validate_disposition, the disposition bound to that review with an entry per
+finding); otherwise the run is refused, so a formatting error is fixed in its own round.
+
+--kind discussion (D-042) runs a research discussion instead of a code review, with the same runner
+guarantees: the partner gets the discussion procedure (skills/research-discussion/PARTNER.md) and
+format (schemas/README.md), must answer with a discussion/1 record for exactly --commit and --tree,
+and the manifest carries "kind": "discussion". The subject is free (a result, an algorithm design, a
+derivation, a research direction); the request says what it is. Image evidence (.png, .jpg, .jpeg, .webp) is
+also attached to the codex prompt with -i; the claude backend reads images from inputs/ itself.
+review_check.py never consumes a discussion: it is advisory (D-039 Level B/C).
+--evidence-dir DIR adds every regular file under DIR (no symlinks; at most 300 files, 512 MiB) as
+evidence, named by its relative path; the runner reads each file once and binds its sha256 in the
+prompt and the manifest.
 
 Identity comes only from --commit and --tree, full 40-hex object ids: --commit must be a commit of
 --repo whose tree is --tree. The request is content for the reviewer; nothing in it is parsed.
@@ -101,6 +123,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import channel_accept as ca  # noqa: E402
+import review_check as rc  # noqa: E402  (record rules only: the gate itself stays review_check.py's)
 import usage_record as ur  # noqa: E402
 
 OID = re.compile(r"[0-9a-f]{40}")
@@ -212,6 +235,178 @@ def materialize(repo: Path, commit: str, tree: str, ws: Path) -> None:
         raise Refused("the workspace is not at the candidate commit and tree")
 
 
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+EVIDENCE_DIR_MAX_FILES = 300
+EVIDENCE_DIR_MAX_BYTES = 512 << 20
+DISCUSSION_KEYS = {"schema", "id", "iteration", "round", "target_commit", "target_tree", "reviewer_family",
+                   "interpretation", "hypothesis_assessment", "expected_vs_actual", "alternative_explanations",
+                   "proposals", "next_hypotheses", "disagreements", "evidence_used"}
+ASSESSMENTS = ("supported", "refuted", "inconclusive", "cannot-tell", "not-applicable")
+PROPOSAL_KINDS = ("reward", "algorithm", "analysis", "experiment", "math", "direction")
+
+
+def evidence_dir(root, start: int) -> dict:
+    """{name: bytes} for every regular file under root (relative path, '/' as '__'), read without
+    following links; the digest bound is the digest of the bytes read here."""
+    root = Path(os.path.abspath(root))
+    ca.real_dir(root, "--evidence-dir")
+    out, total = {}, 0
+
+    def unreadable(e):
+        raise Refused(f"--evidence-dir: cannot read {e.filename}: {e.strerror}")
+
+    for d, dirs, names in os.walk(root, followlinks=False, onerror=unreadable):
+        dirs.sort()
+        for n in sorted(names):
+            rel = os.path.relpath(os.path.join(d, n), root)
+            data = read(os.path.join(d, n), f"--evidence-dir file {rel}")
+            total += len(data)
+            if len(out) >= EVIDENCE_DIR_MAX_FILES or total > EVIDENCE_DIR_MAX_BYTES:
+                raise Refused(f"--evidence-dir holds more than {EVIDENCE_DIR_MAX_FILES} files or "
+                              f"{EVIDENCE_DIR_MAX_BYTES >> 20} MiB")
+            out[f"evidence-{start + len(out)}-{rel.replace('/', '__')}"] = data
+        for sub in dirs:
+            if os.path.islink(os.path.join(d, sub)):
+                raise Refused(f"--evidence-dir has a symlinked directory: {os.path.relpath(os.path.join(d, sub), root)}")
+    return out
+
+
+SUBJECT_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # discussion/1 "iteration": a free label
+
+
+def is_discussion(data: bytes, commit: str, tree: str, rnd: int) -> bool:
+    """A first ```json block holding a discussion/1 record for exactly this commit, tree and round."""
+    try:
+        rec, _ = ca.read_record(data, "discussion")
+    except (Refused, ValueError):
+        return False
+    if not isinstance(rec, dict) or set(rec) != DISCUSSION_KEYS or rec["schema"] != "discussion/1":
+        return False
+    lists = ("alternative_explanations", "next_hypotheses", "disagreements", "evidence_used")
+    return (rec["target_commit"] == commit and rec["target_tree"] == tree
+            and type(rec["round"]) is int and rec["round"] == rnd and rec["hypothesis_assessment"] in ASSESSMENTS
+            and isinstance(rec["iteration"], str) and SUBJECT_LABEL.fullmatch(rec["iteration"]) is not None
+            and all(isinstance(rec[k], str) for k in ("id", "iteration", "reviewer_family", "interpretation",
+                                                      "expected_vs_actual"))
+            and all(isinstance(rec[k], list) and all(isinstance(x, str) for x in rec[k]) for k in lists)
+            and isinstance(rec["proposals"], list)
+            and all(isinstance(x, dict) and set(x) == {"kind", "text"} and x["kind"] in PROPOSAL_KINDS
+                    and isinstance(x["text"], str) for x in rec["proposals"]))
+
+
+def discussion_prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
+    return "\n".join([
+        f"You are an independent research colleague from another model family, in research discussion round {rnd}. "
+        f"This is not a code review. Your working directory is a fresh checkout of the candidate commit {commit} "
+        f"(tree {tree}); check it with git rev-parse.",
+        "Your inputs are read-only files outside the checkout, each checked against the sha256 shown:",
+        *(f"- {path} sha256 {digest}" for path, digest in listed),
+        "discussion-procedure.md says how to work, discussion-format.md (section discussion/1) what to return, "
+        "request.md what this discussion is about. Image inputs are attached to this prompt as well.",
+        "Form your own reading of the raw evidence (metrics, curves, time series, frames, derivations, code) before "
+        "you read the lead's draft analysis.",
+        "Do not modify any file. Do not request approval for any command.",
+        "Your final message is the result: a discussion/1 record as the first ```json block, then free text.",
+    ])
+
+
+def prefill(ns, repo: Path, backend: str, files: dict) -> dict:
+    """The review/1 fields the runner can determine from its own arguments and the previous round, so the
+    reviewer copies them instead of composing them. prior_findings lists exactly the BLOCKING/MAJOR
+    findings still open after the previous round (its unresolved prior findings plus its own serious
+    findings), each for the reviewer to give a status. Values the runner cannot know stay out."""
+    fixed = {"round": ns.round, "target_commit": ns.commit, "target_tree": ns.tree,
+             "author_family": ns.author_family, "reviewer_family": BACKENDS[backend]["family"]}
+    if ns.review_id:
+        fixed["id"] = ns.review_id
+    if ns.extra_round_reason:
+        fixed["extra_round_reason"] = ns.extra_round_reason
+    elif ns.round <= 2:
+        fixed["extra_round_reason"] = None
+    rules_sha, _ = rc.review_rules_at(repo, ns.commit)
+    fixed["project_rules"] = {"path": "REVIEW.md" if rules_sha else None, "sha256": rules_sha}
+    assess = []
+    if "previous-review.md" in files:
+        try:  # the runner checks bytes, not meaning: an unreadable previous review just prefills less
+            prev, _ = ca.read_record(files["previous-review.md"], "previous review")
+        except (Refused, ValueError):
+            prev = None
+        prev = prev if isinstance(prev, dict) else {}
+        fixed["previous"] = {"review_sha256": ca.sha256(files["previous-review.md"]),
+                             "disposition_sha256": ca.sha256(files["previous-disposition.md"])
+                             if "previous-disposition.md" in files else None}
+        if prev.get("target_commit"):
+            fixed["diff_base"] = prev["target_commit"]
+        for q in prev.get("prior_findings") or []:
+            if isinstance(q, dict) and q.get("status") == "unresolved":
+                assess.append({"round": q.get("round"), "id": q.get("id")})
+        for f in prev.get("findings") or []:
+            if isinstance(f, dict) and f.get("severity") in rc.SERIOUS:
+                assess.append({"round": prev.get("round"), "id": f.get("id"), "severity": f.get("severity"),
+                               "summary": f.get("scenario")})
+    else:
+        fixed["previous"] = None
+        if ns.diff_base:
+            fixed["diff_base"] = ns.diff_base
+    return {"schema": "review-prefill/1", "copy_verbatim": fixed, "prior_findings_to_assess": assess,
+            "note": "Copy every copy_verbatim field as given. prior_findings must hold exactly one entry "
+                    "{round, id, status} per prior_findings_to_assess item (status resolved | unresolved | "
+                    "withdrawn) and nothing else; MINOR and NIT findings are never listed."}
+
+
+def check_previous(files: dict) -> None:
+    """Before a later round starts, the records it builds on must already meet the gate's own record rules
+    (review_check.validate_review / validate_disposition): a formatting error is fixed in its round, never
+    discovered at the final gate. Meaning (chain, targets, findings carried) stays the gate's to decide."""
+    if "previous-disposition.md" in files and "previous-review.md" not in files:
+        raise Refused("--previous-disposition needs the --previous-review it disposes of")
+    if "previous-review.md" not in files:
+        return
+    try:
+        prev, _ = ca.read_record(files["previous-review.md"], "previous review")
+        rc.validate_review(prev)
+    except (Refused, ValueError, rc.Reject) as e:
+        raise Refused(f"the previous review is not a valid review/1 record ({e}); rerun that round "
+                      "before building on it") from None
+    if "previous-disposition.md" not in files:
+        return
+    try:
+        disp, _ = ca.read_record(files["previous-disposition.md"], "previous disposition")
+        rc.validate_disposition(disp, prev)
+    except (Refused, ValueError, rc.Reject) as e:
+        raise Refused(f"the previous disposition is not valid ({e}); fix it before the next round") from None
+    if disp["review_sha256"] != ca.sha256(files["previous-review.md"]):
+        raise Refused("the previous disposition's review_sha256 is not the previous review's sha256")
+
+
+def record_check(data: bytes, pre: dict) -> list:
+    """Problems of the published review/1 record against the record rules and the prefill: reported at once
+    as record errors, separate from code findings. Never a reason to publish or not; the gate decides."""
+    try:
+        rec, _ = ca.read_record(data, "review")
+        rc.validate_review(rec)
+    except (Refused, ValueError, rc.Reject) as e:
+        return [f"format: {e}"]
+    def differs(k, v):
+        got = rec.get(k)
+        if isinstance(v, dict) and isinstance(got, dict) and k == "project_rules":  # considered is the reviewer's
+            got = {x: got.get(x) for x in v}
+        return got != v
+    problems = [f"{k}: {rec.get(k)!r} differs from the runner's {v!r}"
+                for k, v in pre["copy_verbatim"].items() if differs(k, v)]
+    want = sorted((a["round"], a["id"]) for a in pre["prior_findings_to_assess"])
+    got = sorted((q["round"], q["id"]) for q in rec["prior_findings"])
+    if got != want:
+        problems.append(f"prior_findings lists {got}, the open BLOCKING/MAJOR findings are {want}")
+    serious = any(f["severity"] in rc.SERIOUS for f in rec["findings"]) or \
+        any(q["status"] == "unresolved" for q in rec["prior_findings"])
+    if rec["verdict"] == "reject" and not serious:
+        problems.append("verdict reject without a BLOCKING or MAJOR finding (new or unresolved): MINOR alone is approve")
+    if rec["round"] >= 3 and rec["extra_round_reason"] is None:
+        problems.append("a round after the second needs extra_round_reason")
+    return problems
+
+
 def prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
     return "\n".join([
         f"You are the independent reviewer of review round {rnd}. Your working directory is a fresh checkout of "
@@ -219,6 +414,8 @@ def prompt(commit: str, tree: str, rnd: int, listed: list) -> str:
         "Your inputs are read-only files outside the checkout, each checked against the sha256 shown:",
         *(f"- {path} sha256 {digest}" for path, digest in listed),
         "request.md says what to review. review-format.md (review/1) and review-procedure.md (the five passes) say how.",
+        "review-prefill.json holds the review/1 fields the runner already determined: copy them verbatim, and give "
+        "each listed prior finding a status. Spend your effort on the findings and the verdict.",
         "Do not modify any file. Do not request approval for any command.",
         "Your final message is the result: a review/1 record as the first ```json block, then free text.",
     ])
@@ -320,9 +517,10 @@ def find_log(backend: str, session):
 # ---------------------------------------------------------------- backends
 # command(exe, ws, inputs, result, prompt, session, model) -> (argv, stdin bytes or None)
 # observe(events bytes, result path, session) -> observation dict (see run_held())
-def codex_command(exe, ws, inputs, result, text, session, model):
+def codex_command(exe, ws, inputs, result, text, session, model, images=()):
+    attach = [a for img in images for a in ("-i", str(img))]
     return [exe, "exec", "-C", str(ws), "-s", "read-only", "--json", "-o", str(result),
-            *(["-m", model] if model else []), text], None
+            *(["-m", model] if model else []), *attach, *(["--"] if attach else []), text], None
 
 
 def session_of(events: bytes):
@@ -377,7 +575,7 @@ def codex_observe(events: bytes, result: Path, session_hint):
     return observe_log(obs, "codex")
 
 
-def claude_command(exe, ws, inputs, result, text, session, model):
+def claude_command(exe, ws, inputs, result, text, session, model, images=()):
     git = " ".join(REVIEW_GIT)
     return [exe, "-p", "--output-format", "json", "--session-id", session,
             "--restricted", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", f"Bash({git} *)",
@@ -444,17 +642,26 @@ def resolve_exe(given: str) -> str:
 
 def manifest(ns, backend, exe, files, obs, ws: Path, review: bytes, code, started) -> dict:
     sha = {name: ca.sha256(data) for name, data in files.items()}
-    return {"schema": "review-run/1", "round": ns.round, "target_commit": ns.commit, "target_tree": ns.tree,
+    if ns.kind == "discussion":
+        inputs = {"request_sha256": sha["request.md"], "format_sha256": sha["discussion-format.md"],
+                  "procedure_sha256": sha["discussion-procedure.md"],
+                  "previous_round_sha256": sha.get("previous-review.md"),
+                  "evidence": [{"name": n, "sha256": s} for n, s in sha.items() if n.startswith("evidence-")]}
+    else:
+        inputs = {"request_sha256": sha["request.md"], "review_format_sha256": sha["review-format.md"],
+                  "review_procedure_sha256": sha["review-procedure.md"],
+                  "previous_review_sha256": sha.get("previous-review.md"),
+                  "previous_disposition_sha256": sha.get("previous-disposition.md"),
+                  "evidence": [{"name": n, "sha256": s} for n, s in sha.items()
+                               if n.startswith("evidence-") or n == "review-prefill.json"]}
+    head = {"schema": "review-run/1", **({"kind": "discussion"} if ns.kind == "discussion" else {})}
+    return {**head, "round": ns.round, "target_commit": ns.commit, "target_tree": ns.tree,
             "author_family": ns.author_family,
             "reviewer": {"backend": backend, **BACKENDS[backend], "executable": exe, "requested_model": ns.model,
                          "session_id": obs["session_id"], "fresh_session": True, "workspace": str(ws),
                          "models": obs["models"],
                          "model_provider": obs["model_provider"], "session_log": obs["session_log"]},
-            "inputs": {"request_sha256": sha["request.md"], "review_format_sha256": sha["review-format.md"],
-                       "review_procedure_sha256": sha["review-procedure.md"],
-                       "previous_review_sha256": sha.get("previous-review.md"),
-                       "previous_disposition_sha256": sha.get("previous-disposition.md"),
-                       "evidence": [{"name": n, "sha256": s} for n, s in sha.items() if n.startswith("evidence-")]},
+            "inputs": inputs,
             "review_sha256": ca.sha256(review), "exit_code": code, "started_at": started, "finished_at": ca.now()}
 
 
@@ -536,15 +743,33 @@ def run_held(ns) -> int:
         ca.real_dir(out.parent, "--out directory")
         check_identity(repo, ns.commit, ns.tree)
         check_links(repo, ns.commit)
-        files = {"request.md": read(ns.request, "--request"),
-                 "review-format.md": read(HARNESS / "schemas" / "README.md", "review format"),
-                 "review-procedure.md": read(HARNESS / "skills" / "cross-model-review" / "SKILL.md", "review procedure")}
+        if ns.kind == "discussion":
+            if ns.round not in (1, 2):
+                raise Refused("a discussion has round 1 or 2 (D-042)")
+            if ns.previous_disposition:
+                raise Refused("a discussion has no disposition; give the earlier round with --previous-review")
+            files = {"request.md": read(ns.request, "--request"),
+                     "discussion-format.md": read(HARNESS / "schemas" / "README.md", "discussion format"),
+                     "discussion-procedure.md": read(HARNESS / "skills" / "research-discussion" / "PARTNER.md",
+                                                     "discussion procedure")}
+        else:
+            files = {"request.md": read(ns.request, "--request"),
+                     "review-format.md": read(HARNESS / "schemas" / "README.md", "review format"),
+                     "review-procedure.md": read(HARNESS / "skills" / "cross-model-review" / "SKILL.md",
+                                                 "review procedure")}
         if ns.previous_review:
             files.update(given("previous-review.md", ns.previous_review, "--previous-review"))
         if ns.previous_disposition:
             files.update(given("previous-disposition.md", ns.previous_disposition, "--previous-disposition"))
         for n, pair in enumerate(ns.evidence or [], 1):
             files.update(given(f"evidence-{n}-{Path(pair[0]).name}", pair, f"--evidence {n}"))
+        if ns.evidence_dir:
+            files.update(evidence_dir(ns.evidence_dir, len(ns.evidence or []) + 1))
+        pre = None
+        if ns.kind == "review":
+            check_previous(files)
+            pre = prefill(ns, repo, backend, files)
+            files["review-prefill.json"] = (json.dumps(pre, indent=2) + "\n").encode()
         exe = resolve_exe(given_exe)
         orphan = set_aside(man) if os.path.lexists(man) else None  # a stopped run's: no publisher holds the lock
         root = Path(tempfile.mkdtemp(prefix="review-run-"))
@@ -555,6 +780,7 @@ def run_held(ns) -> int:
     command, observe = COMMANDS[backend]
     ws, inputs, events, result = root / "workspace", root / "inputs", root / "events.jsonl", root / "result.md"
     code = error = None
+    checked = None
     obs = {"session_id": None, "session_log": None, "models": [], "problems": []}
     usage = ur.build("none", None, None, None, None)
     published = False
@@ -567,8 +793,11 @@ def run_held(ns) -> int:
         inputs.chmod(0o500)
         listed = [(str(inputs / name), ca.sha256(data)) for name, data in files.items()]
         session = str(uuid.uuid4())  # the claude backend's new session; codex reports its own
-        text = prompt(ns.commit, ns.tree, ns.round, listed)
-        cmd, stdin = command(exe, ws, inputs, result, text, session, ns.model)
+        discussion = ns.kind == "discussion"
+        text = (discussion_prompt if discussion else prompt)(ns.commit, ns.tree, ns.round, listed)
+        images = [inputs / n for n in files if discussion and n.startswith("evidence-")
+                  and n.lower().endswith(IMAGE_SUFFIXES)]
+        cmd, stdin = command(exe, ws, inputs, result, text, session, ns.model, images)
         launched = time.monotonic()
         with open(events, "xb") as ev:
             try:
@@ -585,7 +814,10 @@ def run_held(ns) -> int:
             obs["problems"].append("no session id was observed")
         if code == 0 and error is None:
             data = obs["message"] or b""
-            if not is_review(data):
+            if discussion and not is_discussion(data, ns.commit, ns.tree, ns.round):
+                error = ("the final message is missing or does not start with a discussion/1 record for this "
+                         "commit and tree")
+            elif not discussion and not is_review(data):
                 error = "the reviewer's final message is missing or does not start with a review/1 record"
             elif obs["problems"]:
                 error = "the reviewer invocation is not the fresh session the runner started: " + "; ".join(obs["problems"])
@@ -601,6 +833,8 @@ def run_held(ns) -> int:
                             os.unlink(man)
                     raise
                 published = True
+                if pre is not None:
+                    checked = record_check(data, pre)
         elif error is None:
             error = f"the reviewer exited with {code}"
     except (Refused, OSError) as e:
@@ -613,6 +847,7 @@ def run_held(ns) -> int:
                       "inputs": {name: ca.sha256(data) for name, data in files.items()},
                       "session_id": obs["session_id"], "session_log": obs["session_log"], "models": obs["models"],
                       "problems": obs["problems"], "orphan_manifest_set_aside": orphan,
+                      "record_check": None if checked is None else {"ok": not checked, "record_errors": checked},
                       "usage": {k: usage[k] for k in ("usage_available", "reason", *ur.FIELDS)},
                       "started_at": started, "finished_at": ca.now(), "left": left}, indent=2))
     return 0 if published else 1
@@ -641,6 +876,11 @@ def main(argv=None) -> int:
     r.add_argument("--previous-disposition", nargs=2, metavar=("FILE", "SHA256"))
     r.add_argument("--evidence", nargs=2, action="append", metavar=("FILE", "SHA256"))
     r.add_argument("--timeout", type=int, default=1800)
+    r.add_argument("--kind", choices=["review", "discussion"], default="review")
+    r.add_argument("--evidence-dir")
+    r.add_argument("--review-id", help="the review/1 id (prefilled for the reviewer)")
+    r.add_argument("--diff-base", help="round 1: the change base (prefilled); later rounds use the previous target")
+    r.add_argument("--extra-round-reason", help="round 3 and later: the recorded reason (prefilled)")
     return run(ap.parse_args(argv))
 
 

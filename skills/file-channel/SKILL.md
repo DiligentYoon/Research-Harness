@@ -8,6 +8,13 @@ description: Use when delegating a task between the lead and a worker agent thro
 The channel is the **only** record of delegated work. Herdr status is a wake-up signal, never evidence.
 
 ## Lead
+0. **Worker checkout (once per worker, D-041).** A worker commits its own work without a pane prompt only through project rules in its checkout:
+   - create the checkout as its own git worktree on a worker branch;
+   - copy `codex-worker.rules` (this directory) to `<checkout>/.codex/rules/worker.rules`, and keep `/.codex/` in the repository's `.git/info/exclude` so it is never committed;
+   - add `[projects."<checkout>"] trust_level = "trusted"` to `~/.codex/config.toml` (project rules load only for a trusted project);
+   - start the worker with that checkout as its working directory, in a pane of its own: `herdr pane split ... --cwd <checkout> --no-focus`, then `herdr agent start <name> --kind codex --pane <id>`.
+
+   The rules allow only `git add` and `git commit`. Codex's workspace-write sandbox keeps `.git` and `.codex` read-only, so the worker cannot change the rules or the repository's hooks or config. `git push` and everything else keep their prompts. Reviewers never run in a worker checkout: `review_run.py` uses a fresh workspace, so the rules do not reach them.
 1. Write a `task/1` record (`schemas/README.md`) as a Markdown file whose first block is a ```json fence. In v1: `research: null`, every check has `runs_in: "codex-sandbox"`, and checks are argv lists that run from the repo root of a materialized tree (no `.git`).
    - Mark a check `"parallel_safe": true` only if it touches nothing outside its own tree except shared resources named in `"resources"`: a GPU, a fixed port, a simulator or network domain, a file outside the tree, a device. It must never read another check's tree (the sandbox does not isolate reads between concurrent checks). Checks that share a label never overlap, so two GPU checks labelled `gpu` run one after the other while unrelated checks run beside them. Mark nothing you are unsure about; unmarked checks run alone, one at a time, as before (D-035). `"timeout_s"` (default 900, at most 3600) bounds each re-run.
    - Hardware is never a check.

@@ -24,6 +24,34 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import channel_accept as ca  # noqa: E402  (check_relpath)
 import contract_check as cc  # noqa: E402  (verified git enumeration, validate_approval)
 import redact as rd  # noqa: E402  (secret detection)
+import sealed_entry as se  # noqa: E402  (its own argument rules, for the preflight below)
+
+
+def check_entry(argv_template: list, listing: dict) -> None:
+    """Preflight of the operational path: when the command goes through sealed_entry, render it the way
+    the launchers do ({snapshot} and {run_dir} become absolute paths; slots stay placeholders) and apply
+    sealed_entry's own argument rules, so a template it would refuse at the first run is refused here.
+    The script and the --src / --cwd-link roots must exist in the commit."""
+    at = [n for n, a in enumerate(argv_template) if os.path.basename(a) == "sealed_entry.py"]
+    if not at:
+        return
+    def render(a: str) -> str:  # a leading builtin becomes an absolute path, as at run time
+        b = next((x for x in cc.BUILTIN if a.startswith(x)), None)
+        return a if b is None else "/run-time/" + b.strip("{}") + a[len(b):]
+    rendered = [render(a) for a in argv_template[at[0] + 1:]]
+    try:
+        opts, rest = se.parse(rendered)
+        roots = [se.relpath(r, k) for k in ("--src", "--cwd-link") for r in opts[k]]
+        script = se.relpath(rest[0], "script")
+    except se.Refuse as e:
+        raise ca.Reject(f"sealed_entry would refuse this command at run time: {e}") from None
+    dirs = {p.rsplit("/", 1)[0] for p in listing if "/" in p}
+    dirs |= {d.rsplit("/", i)[0] for d in list(dirs) for i in range(1, d.count("/") + 1)}
+    for r in roots:
+        if r.rstrip("/") not in dirs and r not in listing:
+            raise ca.Reject(f"sealed_entry root {r!r} is not in the commit")
+    if not cc.SLOT.search(script) and script not in listing:
+        raise ca.Reject(f"sealed_entry script {script!r} is not a file in the commit")
 
 
 def refuse_secrets(argv_template, slots, env) -> None:
@@ -62,6 +90,7 @@ def build(ns) -> dict:
     if not isinstance(argv_template, list) or not isinstance(slots, dict) or not isinstance(env, dict):
         raise ca.Reject("argv-template must be a JSON list; slots and env JSON objects")
     refuse_secrets(argv_template, slots, env)
+    check_entry(argv_template, listing)
     approval = {
         "schema": "approval/1", "project": ns.project, "contract_path": ns.contract, "contract_sha256": h(ns.contract),
         "base_tree": tree, "frozen": [{"path": p, "sha256": h(p)} for p in frozen_paths],

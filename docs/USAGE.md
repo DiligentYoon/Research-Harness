@@ -32,6 +32,7 @@ Talk to the lead in plain Korean.
 - **Review:** skill `cross-model-review`. The author never reviews their own work; Codex reviews Claude's work and the reverse. Each round runs in a fresh reviewer process on a clean copy of the exact commit (`scripts/review_run.py`). The lead checks every finding before fixing anything, and `scripts/review_check.py` decides whether the review passes.
 - **Math:** derivations with the `math-verification` skill and the `harness-analysis` env (SymPy, NumPy, SciPy, CPU PyTorch).
 - **Experiments:** the `experiment-loop` skill plans them. Every research iteration stops at the next research decision with `NEEDS-INPUT`.
+- **Research discussion:** skill `research-discussion`. When an independent reading would help (a result, a hypothesis, an algorithm design, a derivation, a research direction), the lead asks the other model family with `scripts/review_run.py run --kind discussion`, passing the evidence (metrics, plots, time series, frame sheets, notes) with `--evidence-dir`. The result is advisory; the decision stays with the lead and, at a research decision, the human.
 - **What agents never do** (permission levels L1/L2, `AGENTS.md`): sudo; simulator or GPU launches beyond the two L0 exceptions; installs; changing objectives, metrics, seeds, or budgets; pushing; touching researcher-managed dependencies. They ask instead.
 
 ## 4. Formal research experiment (protected path; the human runs every launch)

@@ -35,3 +35,12 @@ Channel fixtures F-CH-2a…g, F-CH-3, F-ISO-1, and F-ACC-1 are implemented in `t
 | F-DOC-1 | Phase 4 | — | Unrelated documentation request | No simulator skill, no run packet | agent |
 
 Phase 4 controlled comparison tasks (not release-gate fixtures) are specified separately in `evals/README.md` (step 3.10 / Phase 4).
+
+## Review and discussion runner (D-041, D-042)
+
+Same columns and status values as above. Unit fixtures use a fake backend in place of a reviewer CLI.
+
+| ID | Consumer | Setup | Action | Pass rule | Exec |
+|---|---|---|---|---|---|
+| F-DISC-1 | `review_run.py --kind discussion` | Fake codex backend, an evidence pack directory with two PNG files (one in a subdirectory) | Run a discussion; then outputs that are a `review/1`, prose, for another commit, with an unknown assessment, or with an unknown proposal kind; a subject label that is not an iteration id, `not-applicable`, `math` and `direction` proposals; malformed labels | Valid `discussion/1` published with a manifest `kind: discussion` and every pack file bound; images passed with `-i` before `--`; a free label and the generic values are accepted; the others are not published | unit |
+| F-REV-PREFILL-1 | `review_run.py` prefill and record check | Fake codex backend; round 1 with findings F1 MAJOR and F2 MINOR, its disposition, then a round-2 fix | Run both rounds through the runner, then `review_check.evaluate` | Round 2's `review-prefill.json` lists only r1:F1 and diff base = round 1's target; `record_check` ok on both; the gate passes. A round-2 record that also lists r1:F2 is published with a `record_check` error and the gate refuses; a record missing a review/1 field gives a `format:` error; a discussion gets no prefill; the manifest lists the prefill among its evidence; a reject with only MINOR findings and a round 3 without extra_round_reason are record errors | unit |
